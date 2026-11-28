@@ -157,7 +157,7 @@ describe('the scan of this computer', () => {
   // Claude: a message written per content block (partial usage first), and a resumed session copying it.
   put('.claude/projects/proj/s1.jsonl', [J({ type: 'user', message: { content: 'hello' } }), claude({ usage: { input_tokens: 10, output_tokens: 1 } }), claude({ usage: { input_tokens: 10, output_tokens: 50 } }), claude({ id: 'msg_2', req: 'req_2', usage: { input_tokens: 5, output_tokens: 5 } })].join('\n'));
   put('.claude/projects/proj/s2.jsonl', [claude({ session: 's2', usage: { input_tokens: 10, output_tokens: 50 } }), claude({ session: 's2', id: 'msg_3', req: 'req_3', usage: { input_tokens: 100, output_tokens: 100 } })].join('\n'));
-  // Untouched for 200 days: outside the window.
+  // Untouched for 200 days: still counted (all of the logs since 0.1.57), and the days start on its day.
   const old = put('.claude/projects/old/s0.jsonl', claude({ id: 'msg_old', req: 'req_old', minutesAgo: 200 * 24 * 60 }));
   utimesSync(old, new Date(now - 200 * 864e5), new Date(now - 200 * 864e5));
   // A link out of the folder isn't followed.
@@ -184,16 +184,19 @@ describe('the scan of this computer', () => {
   it('finds each app and counts each request once', async () => {
     first = await scan({ home, dataDir: data, env: {}, now });
     expect(Object.fromEntries(first.apps.map((a) => [a.id, a.found]))).toEqual({ 'claude-code': true, codex: true, 'grok-build': true, antigravity: false, opencode: true });
-    // msg_1 (largest of its copies: 60), msg_2 (10), msg_3 (200); not the old file or the linked one.
-    expect(sum(first, 'claude-code')).toBe(270);
+    // msg_1 (largest of its copies: 60), msg_2 (10), msg_3 (200), msg_old (1260); not the linked one.
+    expect(sum(first, 'claude-code')).toBe(1530);
     expect(sum(first, 'codex')).toBe(110);
     expect(sum(first, 'grok-build')).toBe(44);
     expect(first.rows.find((x) => x.app === 'grok-build')?.costUsd).toBe(1);
     expect(sum(first, 'opencode')).toBe(22);
     expect(first.sessions.filter(([a]) => a === 'claude-code')).toHaveLength(2);
-    expect(first.days).toHaveLength(90);
+    expect(first.allTime).toBe(true);
+    expect(first.days[0]).toBe(localDay(now - 200 * 864e5));
     expect(first.days.at(-1)).toBe(localDay(now));
-    expect(first.apps.find((a) => a.id === 'claude-code')?.files).toBe(2);
+    expect(new Set(first.days).size).toBe(first.days.length);
+    expect(first.days.length).toBeGreaterThanOrEqual(200);
+    expect(first.apps.find((a) => a.id === 'claude-code')?.files).toBe(3);
   });
 
   it('keeps a cache that never holds message text, and rereads only changed files', async () => {
@@ -201,10 +204,10 @@ describe('the scan of this computer', () => {
     expect(cache).not.toContain('secret words');
     expect(cache).not.toContain('do-not-read');
     const again = await scan({ home, dataDir: data, env: {}, now });
-    expect(sum(again, 'claude-code')).toBe(270);
+    expect(sum(again, 'claude-code')).toBe(1530);
     put('.claude/projects/proj/s3.jsonl', claude({ session: 's3', id: 'msg_4', req: 'req_4', usage: { input_tokens: 1, output_tokens: 1 } }));
     const grown = await scan({ home, dataDir: data, env: {}, now });
-    expect(sum(grown, 'claude-code')).toBe(272);
+    expect(sum(grown, 'claude-code')).toBe(1532);
   });
 
   it('days and prompt tiers', () => {

@@ -6,7 +6,7 @@ import { Button, Card, EmptyState, formatTokens, Skeleton } from '@/components/u
 import { AppLogo } from './app-logo';
 import type { LimitWindow, LocalApp, LocalUsageReport, PlanLimitsReport, WrenDesktop } from '@/lib/client/desktop';
 import { cx } from '@/lib/cx';
-import { appLabel, formatUsd, LOCAL_APPS, summarize, type Amount, type LocalSummary } from '@/lib/local-usage';
+import { appLabel, byWeek, formatUsd, LOCAL_APPS, summarize, WEEKLY_AFTER_DAYS, type Amount, type LocalSummary } from '@/lib/local-usage';
 import type { PriceTable } from '@/lib/model-prices';
 import { limitPace, paceText, whenText } from '@/lib/plan-limits';
 import { dayLabel } from '@/lib/usage-days';
@@ -16,7 +16,8 @@ import { dayLabel } from '@/lib/usage-days';
 // says how much of each app's plan limits is used (window.wren.planLimits), as the app itself reports it: the
 // Limits view beside Tokens and Cost (as T3 Code has it), asked only while that view is open.
 
-const RANGES = [7, 30, 90] as const;
+/** `all`: every day the logs go back (desktop 0.1.57+; older ones read 90 days, and don't offer it). */
+const RANGES = [7, 30, 90, 'all'] as const;
 type Range = (typeof RANGES)[number];
 type Measure = 'tokens' | 'cost' | 'limits';
 /** Each app keeps one shade of ink: colour on Wren's screens is the agents' own. */
@@ -27,7 +28,8 @@ const SHOW_KEY = 'wren-local-usage-show';
 function storedRange(): Range {
   try {
     const n = Number(localStorage.getItem(RANGE_KEY));
-    return (RANGES as readonly number[]).includes(n) ? (n as Range) : 30;
+    if (localStorage.getItem(RANGE_KEY) === 'all') return 'all';
+    return (RANGES as readonly unknown[]).includes(n) ? (n as Range) : 30;
   } catch {
     return 30;
   }
@@ -111,7 +113,8 @@ export function LocalUsage({ bridge, place }: { bridge: Required<Pick<WrenDeskto
   };
 
   const table = prices && prices !== 'none' ? prices.models : null;
-  const s = useMemo(() => (report ? summarize(report, range, table) : null), [report, range, table]);
+  // "All time" from a desktop that reads only 90 days (before 0.1.57) is those 90 days.
+  const s = useMemo(() => (report ? summarize(report, range === 'all' ? (report.allTime ? report.days.length : 90) : range, table) : null), [report, range, table]);
   const priced = table !== null;
   const showCost = measure === 'cost' && priced;
   const checked = (at: number | string) => new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
@@ -119,7 +122,14 @@ export function LocalUsage({ bridge, place }: { bridge: Required<Pick<WrenDeskto
   const toolbar = (
     <div className="mb-4 flex flex-wrap items-center gap-2">
       {/* Limits are as they are now, so they have no range. */}
-      {!limitsView && <Pills value={range} onChange={pickRange} items={RANGES.map((r) => ({ value: r, label: `${r} days` }))} label="Range" />}
+      {!limitsView && (
+        <Pills
+          value={range === 'all' && report && !report.allTime ? 90 : range}
+          onChange={pickRange}
+          items={RANGES.filter((r) => r !== 'all' || !report || report.allTime).map((r) => ({ value: r, label: r === 'all' ? 'All time' : `${r} days` }))}
+          label="Range"
+        />
+      )}
       <span className="flex-1" />
       <div className="flex items-center gap-2">
         {/* Cost is listed while prices load too, so Limits doesn't move when they arrive. */}
@@ -169,7 +179,7 @@ export function LocalUsage({ bridge, place }: { bridge: Required<Pick<WrenDeskto
       <div aria-busy="true">
         {toolbar}
         <p className="mb-4 text-sm text-muted" role="status">
-          Reading the AI apps’ logs on this {place}… The first time takes a few seconds.
+          Reading the AI apps’ logs on this {place}… The first time can take half a minute.
         </p>
         <Skeleton className="h-64 rounded-2xl" />
         <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-5 sm:gap-4">
@@ -429,25 +439,33 @@ function LimitRow({ w, now }: { w: LimitWindow; now: number }) {
 }
 
 function DailyChart({ s, value, fmt, showCost }: { s: LocalSummary; value: (a: Amount) => number; fmt: (n: number) => string; showCost: boolean }) {
-  const max = Math.max(1e-9, ...s.daily.map((d) => value(d.total)));
-  const peak = s.daily.reduce((p, d) => (value(d.total) > value(p.total) ? d : p), s.daily[0]);
+  // A long range (All time) by week: a bar a day would be too thin to read.
+  const weekly = s.daily.length > WEEKLY_AFTER_DAYS;
+  const bars = weekly ? byWeek(s.daily) : s.daily;
+  const unit = weekly ? 'week' : 'day';
+  const when = (day: string) => (weekly ? `Week of ${dayLabel(day)}` : dayLabel(day));
+  const max = Math.max(1e-9, ...bars.map((d) => value(d.total)));
+  const peak = bars.reduce((p, d) => (value(d.total) > value(p.total) ? d : p), bars[0]);
   const order = LOCAL_APPS.map((a) => a.id);
+  const first = bars[0]?.day;
+  // The first bar's date, with its year when that isn't this year.
+  const start = first ? (first.slice(0, 4) !== String(new Date().getFullYear()) ? `${dayLabel(first)} ${first.slice(0, 4)}` : dayLabel(first)) : '';
   return (
     <div className="flex min-w-0 flex-col">
       <div className="mb-3 flex items-baseline justify-between gap-3">
-        <p className="text-sm font-medium">{showCost ? 'Daily cost (est.)' : 'Daily tokens'}</p>
+        <p className="text-sm font-medium">{showCost ? `${weekly ? 'Weekly' : 'Daily'} cost (est.)` : `${weekly ? 'Weekly' : 'Daily'} tokens`}</p>
         {peak && value(peak.total) > 0 && (
           <p className="text-[12px] text-faint">
-            Busiest: {dayLabel(peak.day)} · {fmt(value(peak.total))}
+            Busiest: {when(peak.day)} · {fmt(value(peak.total))}
           </p>
         )}
       </div>
       <div
-        className={cx('flex h-44 items-end lg:h-auto lg:min-h-44 lg:flex-1', s.daily.length > 40 ? 'gap-px' : 'gap-[3px]')}
+        className={cx('flex h-44 items-end lg:h-auto lg:min-h-44 lg:flex-1', bars.length > 40 ? 'gap-px' : 'gap-[3px]')}
         role="img"
-        aria-label={`${showCost ? 'Estimated cost' : 'Tokens'} per day over the last ${s.daily.length} days, by app.${peak && value(peak.total) > 0 ? ` Busiest day ${dayLabel(peak.day)} with ${fmt(value(peak.total))}.` : ''}`}
+        aria-label={`${showCost ? 'Estimated cost' : 'Tokens'} per ${unit} over the last ${s.daily.length} days, by app.${peak && value(peak.total) > 0 ? ` Busiest ${unit}: ${when(peak.day)}, with ${fmt(value(peak.total))}.` : ''}`}
       >
-        {s.daily.map((d) => {
+        {bars.map((d) => {
           const v = value(d.total);
           return (
             <div key={d.day} className="group relative h-full flex-1">
@@ -463,15 +481,15 @@ function DailyChart({ s, value, fmt, showCost }: { s: LocalSummary; value: (a: A
                 )}
               </div>
               <span className="pointer-events-none absolute bottom-full left-1/2 z-10 mb-1 hidden -translate-x-1/2 rounded-md bg-primary px-2 py-1 text-[11px] whitespace-nowrap text-primary-fg group-hover:block">
-                {dayLabel(d.day)}: {fmt(v)}
+                {when(d.day)}: {fmt(v)}
               </span>
             </div>
           );
         })}
       </div>
       <div className="mt-2 flex justify-between text-[11px] text-faint tabular-nums" aria-hidden>
-        <span>{s.daily[0] && dayLabel(s.daily[0].day)}</span>
-        <span>Today</span>
+        <span>{start}</span>
+        <span>{weekly ? 'This week' : 'Today'}</span>
       </div>
     </div>
   );

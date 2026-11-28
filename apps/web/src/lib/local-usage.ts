@@ -92,6 +92,33 @@ export function summarize(report: LocalUsageReport, days: number, prices: PriceT
   };
 }
 
+/** A range longer than this is charted by week (a bar a day would be too thin to read). */
+export const WEEKLY_AFTER_DAYS = 120;
+
+/** The days grouped into weeks from Monday (`day` is the week's Monday, or the range's first day for the first week). */
+export function byWeek(daily: LocalSummary['daily']): LocalSummary['daily'] {
+  const out: LocalSummary['daily'] = [];
+  let at = '';
+  for (const d of daily) {
+    const date = new Date(`${d.day}T00:00:00Z`);
+    const monday = new Date(date.getTime() - ((date.getUTCDay() + 6) % 7) * 864e5).toISOString().slice(0, 10);
+    if (monday !== at || !out.length) {
+      at = monday;
+      out.push({ day: out.length ? monday : d.day, total: zero(), apps: {} });
+    }
+    const w = out[out.length - 1];
+    sum(w.total, d.total);
+    for (const [id, a] of Object.entries(d.apps) as [LocalApp, Amount][]) sum((w.apps[id] ??= zero()), a);
+  }
+  return out;
+}
+
+function sum(into: Amount, a: Amount) {
+  into.tokens += a.tokens;
+  into.cost += a.cost;
+  into.unpriced += a.unpriced;
+}
+
 export function formatUsd(n: number): string {
   if (n === 0) return '$0';
   if (n < 0.01) return '<$0.01';

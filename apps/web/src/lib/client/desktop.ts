@@ -59,8 +59,10 @@ export interface LocalUsageRow {
 export interface LocalUsageReport {
   version: 1;
   generatedAt: number;
-  /** This computer's calendar days, oldest first; the last is today (90 of them). */
+  /** This computer's calendar days, oldest first; the last is today: 90 of them, or (desktop 0.1.57+, `allTime`) every day since the first one any app was used. */
   days: string[];
+  /** The report covers all of the logs (desktop 0.1.57+), so the page offers "All time". */
+  allTime?: true;
   apps: { id: LocalApp; found: boolean; files: number; unreadable: number }[];
   rows: LocalUsageRow[];
   /** A session's app and the last day it used a model. */

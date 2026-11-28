@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { LocalUsageReport, LocalUsageRow } from '../src/lib/client/desktop';
-import { summarize } from '../src/lib/local-usage';
+import { byWeek, summarize } from '../src/lib/local-usage';
 import { buildPriceTable, cacheSavings, estimateCost, lookupPrice } from '../src/lib/model-prices';
 
 // Usage → This Mac (desktop 0.1.53): local usage priced in the browser with LiteLLM's price list.
@@ -113,5 +113,29 @@ describe('the summary for a range', () => {
     expect(s.total.cost).toBe(0);
     expect(s.total.unpriced).toBe(4e6);
     expect(s.total.sessions).toBe(3);
+  });
+});
+
+describe('All time (desktop 0.1.57+)', () => {
+  const row = (day: string, input: number): LocalUsageRow => ({ day, app: 'claude-code', model: 'm', speed: 'standard', tier: 0, requests: 1, input, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, output: 0, reasoning: 0, costUsd: null });
+  const days = Array.from({ length: 200 }, (_, i) => new Date(Date.UTC(2026, 4, 13) + i * 864e5).toISOString().slice(0, 10));
+  const report: LocalUsageReport = { version: 1, generatedAt: 0, days, allTime: true, apps: [], rows: [row(days[0], 5), row(days[1], 7), row(days[199], 11)], sessions: [['claude-code', days[0]]], seconds: 0 };
+
+  it('sums every day of the logs', () => {
+    const s = summarize(report, report.days.length, null);
+    expect(s.total.tokens).toBe(23);
+    expect(s.total.sessions).toBe(1);
+    expect(summarize(report, 90, null).total.tokens).toBe(11);
+  });
+
+  it('charts a long range by week from Monday', () => {
+    const weeks = byWeek(summarize(report, report.days.length, null).daily);
+    // 13 May 2026 is a Wednesday: the first week starts on the range's first day, the next on Monday 18 May.
+    expect(weeks[0].day).toBe('2026-05-13');
+    expect(weeks[1].day).toBe('2026-05-18');
+    expect(weeks[0].total.tokens).toBe(12);
+    expect(weeks.at(-1)!.total.tokens).toBe(11);
+    expect(weeks.reduce((n, w) => n + w.total.tokens, 0)).toBe(23);
+    expect(weeks).toHaveLength(29); // 5 days, 27 full weeks, 6 days
   });
 });

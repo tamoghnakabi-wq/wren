@@ -10,12 +10,14 @@ import { zstdDecompressSync } from 'node:zlib';
 import { agMetadata, agRecords, claudeLine, codexText, grokLine, mergeInto, openCodeRow, total, type AgEntry, type AppId, type Speed, type UsageRec } from './parse';
 
 export const APPS: AppId[] = ['claude-code', 'codex', 'grok-build', 'antigravity', 'opencode'];
+/** The report's days go back at least this far (all of the logs since 0.1.57, which brought "All time"). */
 export const WINDOW_DAYS = 90;
 /** Prompt sizes past which some models charge more: every `above_<n>k_tokens` tier in the price list. */
 export const PROMPT_TIERS = [32_000, 100_000, 128_000, 200_000, 256_000, 272_000, 512_000];
 /** Codex files are read whole; anything bigger than this isn't a rollout. */
 const MAX_TEXT = 768 * 1024 * 1024;
-const CACHE_VERSION = 2;
+// 3 (0.1.57): every request is kept, not just the last 90 days', so older caches are read again from the files.
+const CACHE_VERSION = 3;
 
 export interface ScanInput {
   home: string;
@@ -47,8 +49,10 @@ export interface LocalUsageRow {
 export interface LocalUsageReport {
   version: 1;
   generatedAt: number;
-  /** Calendar days on this computer, oldest first; the last is today. */
+  /** Calendar days on this computer, oldest first; the last is today. From the first day any app was used (at least 90 days back). */
   days: string[];
+  /** The report covers all of the logs, not only the last 90 days (0.1.57+; the page offers "All time"). */
+  allTime?: true;
   apps: { id: AppId; found: boolean; files: number; unreadable: number }[];
   rows: LocalUsageRow[];
   /** One entry per session: its app and the last day it used a model. */
@@ -130,7 +134,7 @@ function openDb(path: string): Sqlite {
 const tablesOf = (db: Sqlite) => new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => String(r.name)));
 
 /** Only the message tables, and only the usage fields of each message (never its text). */
-function readOpenCode(path: string, since: number): UsageRec[] {
+function readOpenCode(path: string): UsageRec[] {
   const db = openDb(path);
   try {
     const tables = tablesOf(db);
@@ -140,12 +144,12 @@ function readOpenCode(path: string, since: number): UsageRec[] {
       const cols = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((r) => String(r.name)));
       if (!cols.has('data')) continue;
       const created = cols.has('time_created') ? 'time_created' : 'NULL';
-      const where = [table === 'session_message' && cols.has('type') ? "type IN ('assistant', 'compaction')" : '', created !== 'NULL' ? `${created} >= ?` : '', "typeof(data) = 'text' AND json_valid(data)", "(json_type(data, '$.role') IS NULL OR data ->> '$.role' = 'assistant')"].filter(Boolean);
+      const where = [table === 'session_message' && cols.has('type') ? "type IN ('assistant', 'compaction')" : '', "typeof(data) = 'text' AND json_valid(data)", "(json_type(data, '$.role') IS NULL OR data ->> '$.role' = 'assistant')"].filter(Boolean);
       const rows = db
         .prepare(
           `SELECT ${cols.has('session_id') ? 'session_id' : "''"} AS session, ${created} AS created, json_object('tokens', data -> '$.tokens', 'cost', data -> '$.cost', 'model', data -> '$.model', 'modelID', data -> '$.modelID', 'time', data -> '$.time', 'sessionID', data -> '$.sessionID') AS usage FROM ${table} WHERE ${where.join(' AND ')}`,
         )
-        .all(...(created !== 'NULL' ? [since] : []));
+        .all();
       for (const row of rows) {
         const r = openCodeRow(String(row.usage), String(row.session ?? ''), row.created);
         if (r) out.push(r);
@@ -254,7 +258,6 @@ export function tierOf(r: UsageRec): number {
 
 export async function scan(input: ScanInput): Promise<LocalUsageReport> {
   const started = Date.now();
-  const since = windowStart(input.now);
   const cache = loadCache(input.dataDir);
   const next: Cache = { v: CACHE_VERSION, files: {} };
   const apps: LocalUsageReport['apps'] = [];
@@ -282,8 +285,6 @@ export async function scan(input: ScanInput): Promise<LocalUsageReport> {
         const db = src.kind === 'opencode' || src.kind === 'antigravity';
         const stamp = stampOf(path, db);
         if (stamp === null) continue;
-        // Untouched since before the window: nothing in it can count.
-        if (Number(stamp.split('|')[0].split(':')[1]) < since) continue;
         files++;
         const key = `${src.app}\0${path}`;
         const hit = cache.files[key];
@@ -295,7 +296,7 @@ export async function scan(input: ScanInput): Promise<LocalUsageReport> {
               src.kind === 'codex'
                 ? readCodex(path)
                 : src.kind === 'opencode'
-                  ? readOpenCode(path, since)
+                  ? readOpenCode(path)
                   : src.kind === 'antigravity'
                     ? readAntigravity(path, Number(stamp.split('|')[0].split(':')[1]), agNames)
                     : await readLines(path, src.app === 'claude-code' ? claudeLine : grokLine);
@@ -304,7 +305,6 @@ export async function scan(input: ScanInput): Promise<LocalUsageReport> {
             continue;
           }
         }
-        got = got.filter((r) => r.ts >= since);
         next.files[key] = { stamp, recs: got.map(pack) };
         recs.push(...got);
       }
@@ -359,12 +359,17 @@ export async function scan(input: ScanInput): Promise<LocalUsageReport> {
       }
     }
   }
+  // Every day from the first one any app was used (at least the last 90) to today, on this computer's calendar.
+  const today = localDay(input.now);
+  let first = localDay(windowStart(input.now));
+  for (const r of rows.values()) if (r.day < first) first = r.day;
   const days: string[] = [];
-  for (let i = 0; i < WINDOW_DAYS; i++) {
-    const d = new Date(since);
-    d.setDate(d.getDate() + i);
-    days.push(localDay(d.getTime()));
+  const [y, m, d0] = first.split('-').map(Number);
+  for (let d = new Date(y, m - 1, d0, 12); days.length < 100_000; d.setDate(d.getDate() + 1)) {
+    const day = localDay(d.getTime());
+    if (day > today) break;
+    days.push(day);
   }
-  return { version: 1, generatedAt: input.now, days, apps, rows: [...rows.values()], sessions: [...sessions.values()], seconds: Math.round((Date.now() - started) / 100) / 10 };
+  return { version: 1, generatedAt: input.now, days, allTime: true, apps, rows: [...rows.values()].filter((r) => r.day <= today), sessions: [...sessions.values()], seconds: Math.round((Date.now() - started) / 100) / 10 };
 }
 
