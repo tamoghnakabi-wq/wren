@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { AlertTriangle, CheckCircle2, Loader2, X } from 'lucide-react';
+import { CircleAlert, CircleCheck, Info, Loader2, X } from 'lucide-react';
 import { createContext, forwardRef, useCallback, useContext, useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type ComponentProps, type InputHTMLAttributes, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react';
 
 import { cx } from '@/lib/cx';
@@ -419,10 +419,13 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
 
 interface Toast {
   id: number;
-  text: string;
+  title: string;
+  body?: string;
   tone: 'info' | 'error' | 'success';
   /** A button that undoes what the toast reports (it closes the toast). */
   action?: ToastAction;
+  /** Sliding out; removed when that ends. */
+  leaving?: boolean;
 }
 export interface ToastAction {
   label: string;
@@ -431,47 +434,88 @@ export interface ToastAction {
 const ToastCtx = createContext<(text: string, tone?: Toast['tone'], action?: ToastAction) => void>(() => {});
 export const useToast = () => useContext(ToastCtx);
 
+/** A toast reads like a notification: its first sentence is the title (without its full stop) and the rest is the
+ *  line under it. "Goal set. Its first steps are on the way." → "Goal set" over "Its first steps are on the way." */
+export function splitToast(text: string): { title: string; body?: string } {
+  const t = text.trim();
+  const m = /^(.+?[.!?])\s+(?=[A-Z0-9\u2018\u201c'"(])/.exec(t);
+  const title = (m ? m[1] : t).replace(/([^.])\.$/, '$1');
+  const body = m ? t.slice(m[0].length).trim() : '';
+  return body ? { title, body } : { title };
+}
+
+const TOAST_ICON = { error: CircleAlert, success: CircleCheck, info: Info } as const;
+const TOAST_TINT = { error: 'text-danger', success: 'text-success', info: 'text-muted' } as const;
+
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
-  const dismiss = useCallback((id: number) => setToasts((t) => t.filter((x) => x.id !== id)), []);
+  const box = useRef<HTMLDivElement>(null);
+  const live = useRef(new Set<number>());
+  const dismiss = useCallback((id: number) => {
+    if (!live.current.delete(id)) return;
+    setToasts((t) => t.map((x) => (x.id === id ? { ...x, leaving: true } : x)));
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 160);
+  }, []);
+  // While the pointer is on a toast (or focus is in one) none of them go, so a long one can be read.
+  const later = useCallback(
+    (id: number, wait: number) => {
+      const tick = (ms: number) =>
+        setTimeout(() => {
+          if (!live.current.has(id)) return;
+          const el = box.current;
+          if (el && (el.matches(':hover') || el.contains(document.activeElement))) tick(1500);
+          else dismiss(id);
+        }, ms);
+      tick(wait);
+    },
+    [dismiss],
+  );
   const push = useCallback(
     (text: string, tone: Toast['tone'] = 'info', action?: ToastAction) => {
       const id = Date.now() + Math.random();
-      setToasts((t) => [...t.slice(-3), { id, text, tone, action }]);
+      live.current.add(id);
+      setToasts((t) => [...t.filter((x) => !x.leaving).slice(-3), { id, ...splitToast(text), tone, action }]);
       // A toast with a button stays long enough to reach it.
-      setTimeout(() => dismiss(id), tone === 'error' ? 7000 : action ? 6000 : 3500);
+      later(id, tone === 'error' ? 7000 : action ? 6000 : 4000);
     },
-    [dismiss],
+    [later],
   );
   return (
     <ToastCtx.Provider value={push}>
       {children}
-      <div className="pointer-events-none fixed inset-x-0 bottom-20 z-[60] flex flex-col items-center gap-2 px-4 lg:bottom-6">
-        {toasts.map((t) => (
-          <div
-            key={t.id}
-            role={t.tone === 'error' ? 'alert' : 'status'}
-            className={cx('toast-in pointer-events-auto flex max-w-md items-start gap-2.5 rounded-xl py-2.5 pr-2 pl-3.5 text-sm shadow-pop', t.tone === 'error' ? 'bg-danger text-danger-fg' : 'bg-primary text-primary-fg')}
-          >
-            {t.tone === 'error' ? <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden /> : t.tone === 'success' ? <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden /> : null}
-            <span className="min-w-0 flex-1 text-pretty">{t.text}</span>
-            {t.action && (
-              <button
-                type="button"
-                onClick={() => {
-                  dismiss(t.id);
-                  t.action!.run();
-                }}
-                className="-my-0.5 rounded-md px-1.5 py-0.5 font-semibold underline decoration-current/40 underline-offset-2 hover:decoration-current"
-              >
-                {t.action.label}
+      {/* Top right, under the window's title bar and the page's header (full width at the top on a phone); the newest on top. */}
+      <div ref={box} className="pointer-events-none fixed inset-x-0 top-[calc(max(env(safe-area-inset-top),0.5rem)+var(--wren-titlebar))] z-[65] flex flex-col items-center gap-2 px-3 sm:inset-x-auto sm:top-[calc(var(--wren-titlebar)+4.25rem)] sm:right-4 sm:items-end sm:px-0">
+        {[...toasts].reverse().map((t) => {
+          const Icon = TOAST_ICON[t.tone];
+          return (
+            <div
+              key={t.id}
+              role={t.tone === 'error' ? 'alert' : 'status'}
+              className={cx(t.leaving ? 'toast-out' : 'toast-in', 'pointer-events-auto relative flex w-full max-w-md items-start gap-3 rounded-xl border border-border-strong/60 bg-surface py-3 pr-10 pl-3.5 shadow-pop sm:w-[23rem]')}
+            >
+              <Icon className={cx('mt-px h-[18px] w-[18px] shrink-0', TOAST_TINT[t.tone])} aria-hidden />
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-medium text-pretty text-text">{t.title}</p>
+                {t.body && <p className="mt-0.5 text-[13px] leading-snug text-pretty text-muted">{t.body}</p>}
+              </div>
+              {t.action && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    dismiss(t.id);
+                    t.action!.run();
+                  }}
+                  className="-my-0.5 shrink-0 self-center rounded-md border border-border px-2 py-1 text-[12.5px] font-medium text-text transition-colors hover:bg-bg-subtle"
+                >
+                  {t.action.label}
+                </button>
+              )}
+              <button type="button" onClick={() => dismiss(t.id)} className="absolute top-2 right-2 rounded-md p-1 text-muted transition-colors hover:bg-bg-subtle hover:text-text" aria-label="Dismiss">
+                <X className="h-3.5 w-3.5" />
               </button>
-            )}
-            <button type="button" onClick={() => dismiss(t.id)} className="-my-0.5 rounded-md p-0.5 opacity-60 transition-opacity hover:opacity-100" aria-label="Dismiss">
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-        ))}
+            </div>
+          );
+        })}
       </div>
     </ToastCtx.Provider>
   );
