@@ -135,6 +135,8 @@ export interface ToolCallData {
   risk: Risk;
   turnId?: string; // assistant message event id that issued the call
   approvalId?: string;
+  /** Approved by an "Always allow" rule the user saved for this very action (no card was shown). */
+  allowedByRule?: boolean;
   result?: ToolResult;
   background?: { kind: string; handle: string; startedAt: number };
   startedAt?: number;

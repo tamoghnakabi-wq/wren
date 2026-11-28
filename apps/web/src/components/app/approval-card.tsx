@@ -7,7 +7,8 @@ import { api } from '@/lib/client/api';
 import { desktop } from '@/lib/client/desktop';
 import type { Approval } from '@/lib/client/types';
 import { AgentAvatar } from '../agent-avatar';
-import { Button, cx, Input, timeAgo, useToast } from '../ui';
+import { Button, cx, Input, timeAgo, useConfirm, useToast } from '../ui';
+import { approvalRule } from '@wren/core/rules';
 import { useApp } from './provider';
 import { CodeText } from '@/components/app/code-text';
 
@@ -34,22 +35,23 @@ function preview(args: Record<string, unknown> | undefined) {
 export function ApprovalCard({ approval, showAgent = true, compact }: { approval: Approval; showAgent?: boolean; compact?: boolean }) {
   const { agentById } = useApp();
   const toast = useToast();
-  const [busy, setBusy] = useState<'approve' | 'deny' | null>(null);
+  const confirm = useConfirm();
+  const [busy, setBusy] = useState<'approve' | 'always' | 'deny' | null>(null);
   // Decided here: said so until the approval's row goes (the live list drops it a moment later).
-  const [decided, setDecided] = useState<'approved' | 'denied' | null>(null);
+  const [decided, setDecided] = useState<'approved' | 'always' | 'denied' | null>(null);
   // "Deny with a reason": what the user types goes to the agent with the denial.
   const [asking, setAsking] = useState(false);
   const [note, setNote] = useState('');
   const agent = agentById(approval.agent_id);
   const r = RISK[approval.risk];
-  const decide = async (approve: boolean, reason?: string) => {
-    setBusy(approve ? 'approve' : 'deny');
+  const decide = async (approve: boolean, reason?: string, remember?: boolean) => {
+    setBusy(remember ? 'always' : approve ? 'approve' : 'deny');
     try {
       const why = reason?.trim() || undefined;
-      await api(`/api/approvals/${approval.id}`, { body: { approve, note: why, via: window.matchMedia('(max-width: 640px)').matches ? 'mobile' : 'web' } });
-      setDecided(approve ? 'approved' : 'denied');
+      await api(`/api/approvals/${approval.id}`, { body: { approve, note: why, remember: remember || undefined, via: window.matchMedia('(max-width: 640px)').matches ? 'mobile' : 'web' } });
+      setDecided(remember ? 'always' : approve ? 'approved' : 'denied');
       setAsking(false);
-      toast(approve ? 'Approved — the agent is continuing.' : why ? 'Denied. The agent has your reason.' : 'Denied. The agent will try another way.');
+      toast(remember ? 'Approved, and allowed from now on.' : approve ? 'Approved — the agent is continuing.' : why ? 'Denied. The agent has your reason.' : 'Denied. The agent will try another way.');
     } catch (e) {
       toast((e as Error).message, 'error');
     } finally {
@@ -58,6 +60,18 @@ export function ApprovalCard({ approval, showAgent = true, compact }: { approval
   };
   // Remote approvals are off on the computer running this: only a native prompt there counts.
   const localOnly = !!approval.detail?.localOnly;
+  // What "Always allow" would cover (one exact command, site, tool…), if this action can be always allowed.
+  const rule = localOnly ? null : approvalRule(approval.tool, approval.detail?.args ?? {}, approval.risk);
+  const always = async () => {
+    if (!rule) return;
+    const name = agent?.name ?? 'This agent';
+    const ok = await confirm({
+      title: `Always allow ${name} to do this?`,
+      body: `${rule.label.replace(/`([^`\n]+)`/g, '“$1”')}. ${name} won’t ask again for this exact action. You can take it back in Settings → Permissions.`,
+      confirmLabel: 'Always allow',
+    });
+    if (ok) await decide(true, undefined, true);
+  };
   const bridge = desktop();
   const answerHere = async () => {
     setBusy('approve');
@@ -91,7 +105,7 @@ export function ApprovalCard({ approval, showAgent = true, compact }: { approval
           <div className="mt-3 flex flex-wrap items-center gap-2">
             {decided ? (
               <p className="flex items-center gap-1.5 text-[13px] font-medium text-muted" role="status">
-                <Check className="h-4 w-4" aria-hidden /> {decided === 'approved' ? 'Approved. The agent carries on.' : 'Denied.'}
+                <Check className="h-4 w-4" aria-hidden /> {decided === 'always' ? 'Approved, and allowed from now on.' : decided === 'approved' ? 'Approved. The agent carries on.' : 'Denied.'}
               </p>
             ) : localOnly && bridge?.decideApproval ? (
               <Button size="sm" onClick={answerHere} loading={busy === 'approve'} disabled={!!busy}>
@@ -130,6 +144,11 @@ export function ApprovalCard({ approval, showAgent = true, compact }: { approval
                 <Button size="sm" onClick={() => decide(true)} loading={busy === 'approve'} disabled={!!busy}>
                   <ShieldCheck className="h-4 w-4" /> Approve
                 </Button>
+                {rule && (
+                  <Button size="sm" variant="secondary" onClick={always} loading={busy === 'always'} disabled={!!busy} title={`${rule.label.replace(/`([^`\n]+)`/g, '“$1”')}, from now on`}>
+                    Always allow
+                  </Button>
+                )}
                 <Button size="sm" variant="secondary" onClick={() => decide(false)} loading={busy === 'deny'} disabled={!!busy}>
                   Deny
                 </Button>

@@ -12,9 +12,11 @@ import { AgentAvatar } from '../agent-avatar';
 import { cx, formatBytes, useToast } from '../ui';
 import { useApp } from './provider';
 import { ChatGPTPlanBadge, useUsesChatGPTPlan } from './chatgpt-ui';
+import { ANSWER_EVENT, FILL_EVENT } from './composer-events';
 
 /** Sent with the text the user chose to quote from an agent's answer (the task page's composer adds it). */
 export const QUOTE_EVENT = 'wren:quote';
+export { ANSWER_EVENT, FILL_EVENT };
 
 const subscribeStash = (cb: () => void) => {
   window.addEventListener('storage', cb);
@@ -213,18 +215,57 @@ export function Composer({
     return () => window.removeEventListener(QUOTE_EVENT, onQuote);
   }, [sessionId, holding]);
 
-  async function send() {
-    if (!agent || busy || (!text.trim() && !files.length) || uploading) return;
-    if (text.length > MAX_MESSAGE_CHARS) {
+  useEffect(() => {
+    if (sessionId) return;
+    const onFill = (e: Event) => {
+      const t = String((e as CustomEvent<string>).detail ?? '').slice(0, MAX_MESSAGE_CHARS);
+      if (!t || holding) return;
+      setText((cur) => (cur.trim() ? cur : t));
+      // Placeholders in [brackets] are for the user to fill in: the first one is selected.
+      requestAnimationFrame(() => {
+        const el = ta.current;
+        if (!el) return;
+        el.focus();
+        const at = el.value.indexOf('[');
+        const end = at >= 0 ? el.value.indexOf(']', at) : -1;
+        if (at >= 0 && end > at) el.setSelectionRange(at, end + 1);
+        else el.setSelectionRange(el.value.length, el.value.length);
+      });
+    };
+    window.addEventListener(FILL_EVENT, onFill);
+    return () => window.removeEventListener(FILL_EVENT, onFill);
+  }, [sessionId, holding]);
+
+  // A tapped answer goes through the same send as a typed one (busy state, errors), without touching the draft.
+  const sendRef = useRef<(answer?: string) => Promise<void>>(async () => {});
+  useEffect(() => {
+    sendRef.current = send;
+  });
+  useEffect(() => {
+    if (!sessionId) return;
+    const onAnswer = (e: Event) => {
+      const answer = String((e as CustomEvent<string>).detail ?? '').trim();
+      if (answer && !holding) void sendRef.current(answer);
+    };
+    window.addEventListener(ANSWER_EVENT, onAnswer);
+    return () => window.removeEventListener(ANSWER_EVENT, onAnswer);
+  }, [sessionId, holding]);
+
+  async function send(answer?: unknown) {
+    // `answer`: a tapped option (a string); a click event or nothing means the box's own text.
+    const tapped = typeof answer === 'string' ? answer : null;
+    if (!agent || busy || uploading) return;
+    if (tapped === null && !text.trim() && !files.length) return;
+    if (tapped === null && text.length > MAX_MESSAGE_CHARS) {
       toast(`A message can be up to ${MAX_MESSAGE_CHARS.toLocaleString()} characters. Paste longer text and it’s attached as a file.`, 'error');
       return;
     }
     setBusy(true);
     // What's being sent leaves the box right away, so anything typed or attached meanwhile is a new
     // draft that the answer can't wipe. If sending fails, it comes back (ahead of the new draft).
-    const sentText = text;
-    const sentFiles = files;
-    if (sessionId) {
+    const sentText = tapped ?? text;
+    const sentFiles = tapped === null ? files : [];
+    if (sessionId && tapped === null) {
       setText('');
       setFiles([]);
     }
@@ -236,10 +277,10 @@ export function Composer({
         setText('');
         setFiles([]);
       }
-      setFromLink(false);
+      if (tapped === null) setFromLink(false);
       onSent?.(r);
     } catch (e) {
-      if (sessionId) {
+      if (sessionId && tapped === null) {
         setText((cur) => (cur.trim() ? `${sentText}\n\n${cur}` : sentText));
         setFiles((cur) => [...sentFiles, ...cur.filter((f) => !sentFiles.some((s) => s.artifactId === f.artifactId))].slice(0, 10));
       }

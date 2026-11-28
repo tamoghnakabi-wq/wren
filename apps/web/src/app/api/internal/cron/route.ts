@@ -6,6 +6,7 @@ import { json, route } from '@/lib/http';
 import { notifyUser } from '@/lib/notify';
 import { runCleanups } from '@/lib/cleanup';
 import { endOrphanedRuns, revokeUnclaimedDevices } from '@/lib/devices';
+import { checkInGoals } from '@/lib/goals';
 import { cleanUpCloudRun, endRemovedAgentRuns, kickRun, kickTick, resumeLimitedRuns, startTask, tidyAsks } from '@/lib/runs';
 import { nextRunAfter } from '@/lib/schedules';
 
@@ -37,7 +38,7 @@ export const POST = route(async (req) => {
   const until = Date.now() + DEADLINE_MS;
   const left = () => until - Date.now();
   const sql = db();
-  const report = { kicked: 0, limits: 0, scheduled: 0, secrets: 0, expired: 0, cleaned: 0, orphaned: 0, unclaimed: 0, deleted: 0, removed: 0, asks: { woken: 0, stopped: 0 }, errors: [] as string[], skipped: [] as string[], late: [] as string[] };
+  const report = { kicked: 0, limits: 0, scheduled: 0, goals: 0, goalsPaused: 0, secrets: 0, expired: 0, cleaned: 0, orphaned: 0, unclaimed: 0, deleted: 0, removed: 0, asks: { woken: 0, stopped: 0 }, errors: [] as string[], skipped: [] as string[], late: [] as string[] };
   /** Wait for `work` at most `ms`, and never past the deadline: false if it was still going. */
   const inTime = async (work: Promise<unknown>, ms = Infinity): Promise<boolean> => {
     let timer: NodeJS.Timeout | undefined;
@@ -124,6 +125,13 @@ export const POST = route(async (req) => {
         }
       }),
     );
+  });
+
+  await stage('goals', async () => {
+    // Goals checked in on every day or week: their task carries on with a check-in message.
+    const r = await checkInGoals(until);
+    report.goals = r.started;
+    report.goalsPaused = r.failed;
   });
 
   await stage('secrets', async () => {

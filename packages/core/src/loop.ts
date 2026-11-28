@@ -1,4 +1,6 @@
+import { cleanLesson, goalProgress, goalUpdate, type GoalUpdate } from './goals';
 import { assessCall, isReadOnlyCommand, needsApproval, type BrowserTarget, type ProgramTrust, type RiskContext } from './policy';
+import { ALWAYS_ASK } from './rules';
 import { describeCall } from './tools';
 import { clipMiddle } from './transcript';
 import type {
@@ -103,6 +105,10 @@ export interface RunStore {
   savePage?(page: { title: string; html: string }): Promise<{ id: string; name: string }>;
   /** Set a task that starts once, later (task.schedule; asked about first, every time). */
   schedule?(req: ScheduleRequest): Promise<ScheduleResult>;
+  /** Write a lesson in the agent's playbook (memory.add_lesson): added, already there, or the playbook is full. */
+  addLesson?(lesson: string): Promise<'added' | 'duplicate' | 'full'>;
+  /** Update the goal this task is for (task.update_goal): why not, when the task isn't for a goal. */
+  updateGoal?(u: GoalUpdate): Promise<{ ok: true } | { error: string }>;
   memory: {
     add(fact: string): Promise<string>;
     remove(id: string): Promise<boolean>;
@@ -302,7 +308,11 @@ export async function runLoop(o: LoopOptions): Promise<LoopOutcome> {
           }
           if ((needsApproval(a.risk, o.autonomy) && !isBuiltin(d.name)) || ALWAYS_ASK.has(d.name)) {
             const approvalId = await o.store.createApproval({ eventId: ev.id, tool: d.name, title: d.title, risk: a.risk, reason: a.reason, args: d.args });
-            await o.store.update(ev.id, { status: 'awaiting_approval', data: { ...d, risk: a.risk, approvalId } });
+            // Approved already: the user chose "Always allow" for this very action (the server applies its rules
+            // as it records the approval). The step carries on through the approved path above on the next look.
+            const now = await o.store.approvalState(approvalId);
+            await o.store.update(ev.id, { status: 'awaiting_approval', data: { ...d, risk: a.risk, approvalId, ...(now === 'approved' ? { allowedByRule: true } : {}) } });
+            if (now === 'approved') continue;
             return { kind: 'waiting_approval', approvalId, steps };
           }
           if (a.risk !== d.risk) d.risk = a.risk;
@@ -432,15 +442,14 @@ function isBuiltin(name: string) {
  * before notifying), asking another agent (the same call finds the task it already started), forgetting a memory. A notification or a saved memory would be repeated, so those are
  * reported as interrupted like any other action (W-195).
  */
-const REPEATABLE_BUILTINS = new Set(['task.update_plan', 'task.ask_user', 'task.request_secret', 'task.ask_agent', 'task.schedule', 'memory.forget']);
+const REPEATABLE_BUILTINS = new Set(['task.update_plan', 'task.ask_user', 'task.request_secret', 'task.ask_agent', 'task.schedule', 'task.update_goal', 'memory.forget']);
 
 /** What an agent is told once the user saved the secret it asked for. */
 export function secretSavedText(name: string): string {
   return `The user saved ${name}. Your shell commands get it as the environment variable $${name} (you don't see the value, and Wren blanks it out of what commands print). Use it as "$${name}"; don't print it.`;
 }
 
-/** Calls the user approves every time, whatever the agent's autonomy (and though they are built-ins). */
-export const ALWAYS_ASK = new Set(['task.schedule']);
+// ALWAYS_ASK (asked about every time, never covered by an "Always allow" rule) is in rules.ts.
 
 async function finish(o: LoopOptions, ev: SessionEvent, d: ToolCallData, result: ToolResult) {
   const capped: ToolResult = { ...result, output: clipMiddle(result.output ?? '', MAX_TOOL_OUTPUT) };
@@ -573,6 +582,33 @@ async function execute(o: LoopOptions, ev: SessionEvent, d: ToolCallData, log: (
       case 'memory.forget': {
         const ok = await o.store.memory.remove(String(d.args.id ?? ''));
         await finish(o, ev, d, { output: ok ? 'Memory deleted.' : 'No memory with that id.', isError: !ok });
+        return 'done';
+      }
+      case 'memory.add_lesson': {
+        const lesson = cleanLesson(d.args.lesson);
+        if (!lesson || !o.store.addLesson) {
+          await finish(o, ev, d, { output: lesson ? 'The playbook isn’t available here.' : 'No lesson given.', isError: true });
+          return 'done';
+        }
+        const r = await o.store.addLesson(lesson);
+        await finish(o, ev, d, {
+          output: r === 'added' ? 'Added to your playbook.' : r === 'duplicate' ? 'That’s already in your playbook.' : 'Your playbook is full (8,000 characters). Ask the user to tidy it on your page in Wren before adding more.',
+          isError: r === 'full',
+        });
+        return 'done';
+      }
+      case 'task.update_goal': {
+        const u = goalUpdate(d.args);
+        if (!o.store.updateGoal) {
+          await finish(o, ev, d, { output: 'This task isn’t for one of the user’s goals.', isError: true });
+          return 'done';
+        }
+        const r = await o.store.updateGoal(u);
+        if ('error' in r) {
+          await finish(o, ev, d, { output: r.error, isError: true });
+          return 'done';
+        }
+        await finish(o, ev, d, { output: `Goal updated: ${goalProgress(u.steps)}${u.status === 'done' ? ', marked done' : ''}.` });
         return 'done';
       }
     }

@@ -32,6 +32,7 @@ vi.mock('@/lib/devices', () => ({
   endOrphanedRuns: (...a: unknown[]) => record('orphaned', 0)(...a),
 }));
 vi.mock('@/lib/cleanup', () => ({ runCleanups: (...a: unknown[]) => record('deletions', 0)(...a) }));
+vi.mock('@/lib/goals', () => ({ checkInGoals: async () => ({ started: 0, failed: 0 }) }));
 const { POST } = (await import('../src/app/api/internal/cron/route')) as unknown as { POST: (req: Request) => Promise<Response> };
 const call = () => POST(new Request('http://x/api/internal/cron', { method: 'POST', headers: { authorization: 'Bearer test-cron-secret' } }));
 
@@ -52,7 +53,7 @@ describe('cron deadline', () => {
     await vi.advanceTimersByTimeAsync(45_000);
     const report = await (await res).json();
     expect(report.late).toEqual(['kick']);
-    expect(report.skipped).toEqual(['limits', 'schedules', 'secrets', 'approvals', 'unclaimed', 'orphaned', 'removed', 'asks', 'cleanup', 'deletions', 'housekeeping']);
+    expect(report.skipped).toEqual(['limits', 'schedules', 'goals', 'secrets', 'approvals', 'unclaimed', 'orphaned', 'removed', 'asks', 'cleanup', 'deletions', 'housekeeping']);
     expect(report.kicked).toBe(1);
     expect(calls.deletions).toBeUndefined();
   });

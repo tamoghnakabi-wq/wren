@@ -5,8 +5,9 @@ import { BellRing, Check, ExternalLink, FolderPlus, Laptop, Moon, RefreshCw, Sun
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { enablePush, forgetPushHere, pushState, type PushState } from '@/components/app/push';
 import { useApp } from '@/components/app/provider';
+import { PermissionsSettings } from '@/components/app/permissions-settings';
 import { SecuritySettings } from '@/components/app/security-settings';
-import { Badge, Button, Card, cx, Input, Label, PageHeader, Select, Switch, useConfirm, useToast } from '@/components/ui';
+import { Badge, Button, buttonClass, Card, cx, Input, Label, PageHeader, Select, Switch, useConfirm, useToast } from '@/components/ui';
 import { api } from '@/lib/client/api';
 import { useDesktop, type DesktopPolicy, type DesktopStatus, type WrenDesktop } from '@/lib/client/desktop';
 import { supabase } from '@/lib/client/supabase';
@@ -22,6 +23,7 @@ export default function SettingsPage() {
         <UsageLimits />
         <Notifications />
         {d && <ThisComputer d={d} />}
+        <PermissionsSettings section={Section} />
         <Appearance />
         <SecuritySettings section={Section} row={Row} />
         <Account />
@@ -489,6 +491,11 @@ function Account() {
         >
           Sign out
         </Button>
+      </Row>
+      <Row title="Export your data" body="Everything your pages show: agents, memories, playbooks, goals, schedules, tasks with every message and step, and the list of your files (download those from Files). No keys or passwords.">
+        <a href="/api/account/export" download className={buttonClass('secondary', 'sm')}>
+          Download
+        </a>
       </Row>
       <Row title="Delete account" body="Permanently deletes your agents, tasks, files, connections and linked devices.">
         <Button

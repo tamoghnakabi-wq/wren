@@ -1,4 +1,6 @@
 import {
+  approvalRule,
+  cleanSteps,
   DESKTOP_ONLY_SOURCES,
   runContext,
   type AgentAnswer,
@@ -45,6 +47,8 @@ export interface StartTaskInput {
   parent?: AskParent;
   /** Carried on from another agent's task (handOff): its conversation goes in the context, and it's linked. */
   handoff?: { fromSessionId: string; fromAgent: string; title: string; transcript: string };
+  /** A new goal's first task: the new session becomes the goal's (createGoal). */
+  goalId?: string;
 }
 
 interface AskParent {
@@ -108,6 +112,12 @@ export async function startTask(i: StartTaskInput): Promise<{ sessionId: string;
 
   const [profile] = await sql`select timezone from public.profiles where id = ${i.userId}`;
   const memories = agent.memory_enabled ? await sql`select id, content from public.agent_memories where agent_id = ${agent.id} order by created_at` : [];
+  // The goal this task is for: the new goal's (goalId), or the one whose task this message continues.
+  const [goal] = i.goalId
+    ? await sql`select title, details, steps, status, note from public.goals where id = ${i.goalId} and user_id = ${i.userId}`
+    : i.sessionId
+      ? await sql`select title, details, steps, status, note from public.goals where session_id = ${i.sessionId} and user_id = ${i.userId}`
+      : [];
   const context = runContext({
     now: new Date(),
     timezone: profile?.timezone ?? 'UTC',
@@ -121,6 +131,8 @@ export async function startTask(i: StartTaskInput): Promise<{ sessionId: string;
     scheduleOnce: i.scheduleOnce,
     askedBy: i.parent ? { agent: i.parent.agentName, task: i.parent.taskTitle } : undefined,
     handoff: i.handoff ? { fromAgent: i.handoff.fromAgent, title: i.handoff.title, transcript: i.handoff.transcript } : undefined,
+    playbook: typeof agent.playbook === 'string' ? agent.playbook : undefined,
+    goal: goal ? { title: goal.title, details: goal.details, steps: cleanSteps(goal.steps), status: goal.status, note: goal.note || undefined } : undefined,
   });
   const msg: MessageData & { context: string } = { ...(userMessage as MessageData), context };
 
@@ -161,6 +173,7 @@ export async function startTask(i: StartTaskInput): Promise<{ sessionId: string;
       const [s] = await tx`insert into public.sessions (user_id, agent_id, title, status, runtime, device_id, parent_session_id, parent_run_id, parent_ask_key, handed_from)
         values (${i.userId}, ${agent.id}, ${title}, 'queued', ${runtime}, ${deviceId}, ${i.parent?.sessionId ?? null}, ${i.parent?.runId ?? null}, ${i.parent?.key ?? null}, ${i.handoff?.fromSessionId ?? null}) returning id`;
       sessionId = s.id as string;
+      if (i.goalId) await tx`update public.goals set session_id = ${sessionId} where id = ${i.goalId} and user_id = ${i.userId} and session_id is null`;
     }
     const [run] = await tx`
       insert into public.runs (user_id, agent_id, session_id, status, runtime, device_id, trigger, schedule_id, model, autonomy_cap)
@@ -458,12 +471,15 @@ export async function cleanUpCloudRun(agentId: string, runId: string): Promise<b
 }
 
 /** Approve or deny a pending approval; resumes the run. */
-export async function decideApproval(userId: string, approvalId: string, approve: boolean, via: string, note?: string): Promise<{ runId: string; status: string }> {
+export async function decideApproval(userId: string, approvalId: string, approve: boolean, via: string, note?: string, remember?: boolean): Promise<{ runId: string; status: string; rule?: string }> {
   const sql = db();
-  const [pre] = await sql`select detail from public.approvals where id = ${approvalId} and user_id = ${userId}`;
+  const [pre] = await sql`select detail, tool, risk, agent_id from public.approvals where id = ${approvalId} and user_id = ${userId}`;
   if (pre?.detail?.localOnly && via !== 'desktop') {
     throw new HttpError(403, 'This computer only accepts approvals made on it (remote approvals are turned off in its Wren settings).', 'local_only');
   }
+  // "Always allow": decided first which rule it would be (refused before anything is approved if there's none).
+  const rule = remember && approve && pre ? approvalRule(pre.tool as string, (pre.detail?.args ?? {}) as Record<string, unknown>, pre.risk as string) : null;
+  if (remember && approve && pre && !rule) throw new HttpError(400, 'This action can’t be always allowed. Approve it this once.', 'not_rememberable');
   const [a] = await sql`select run_id, session_id from public.approvals where id = ${approvalId} and user_id = ${userId}`;
   if (!a) throw new HttpError(404, 'Approval not found.', 'not_found');
   // Same lock order as finishRun: if the worker is switching the run to "waiting", this waits
@@ -485,8 +501,21 @@ export async function decideApproval(userId: string, approvalId: string, approve
     return { status: approve ? 'approved' : 'denied', kick: !!run };
   });
   if (r.kick) await kickRun(a.run_id);
+  if (rule && r.status === 'approved') {
+    const [saved] = await sql`
+      insert into public.approval_rules (user_id, agent_id, tool, rule_key, label)
+      select ${userId}::uuid, ${pre!.agent_id}::uuid, ${pre!.tool}, ${rule.key}, ${rule.label}
+      where (select count(*) from public.approval_rules where user_id = ${userId}::uuid) < ${MAX_APPROVAL_RULES}
+      on conflict (agent_id, rule_key) do update set label = excluded.label
+      returning id`;
+    if (!saved) throw new HttpError(429, `Approved, but you have ${MAX_APPROVAL_RULES} always-allowed actions already. Remove some in Settings → Permissions.`, 'too_many');
+    return { runId: a.run_id, status: r.status, rule: rule.label };
+  }
   return { runId: a.run_id, status: r.status };
 }
+
+/** "Always allow" rules per account. */
+export const MAX_APPROVAL_RULES = 200;
 
 /**
  * Stop a run. True when it ended here and now; false when the worker running it still has to notice.

@@ -5,6 +5,7 @@ import { readArtifactBytes } from '../blob';
 import { db } from '../db';
 import { resolveCloudModel, connectionSecret } from '../models';
 import { notifyUser } from '../notify';
+import { goalForSession } from '../goals';
 import { askableAgents, finishRun, kickTick, stricter } from '../runs';
 import { loadTaskSecrets } from '../task-secrets';
 import { DbRunStore, LeaseLostError } from './store';
@@ -119,7 +120,7 @@ export async function runTick(runId: string): Promise<string> {
       source: access.source,
       effort: modelRef.effort,
       instructions,
-      tools: toolCatalog({ runtime: 'cloud', tools, githubConnected: !!github, extra: mcpSpecs, askable: await askableAgents(run as unknown as { user_id: string; agent_id: string; trigger: string }, tools) }),
+      tools: toolCatalog({ runtime: 'cloud', tools, githubConnected: !!github, extra: mcpSpecs, askable: await askableAgents(run as unknown as { user_id: string; agent_id: string; trigger: string }, tools), goal: !!(await goalForSession(run.user_id, run.session_id)) }),
       hosted: tools.web && access.webSearch ? [{ type: 'web_search' }] : [],
       runId,
       // A task another agent asked works with no more freedom than that agent.

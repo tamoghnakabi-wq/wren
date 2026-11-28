@@ -50,6 +50,8 @@ interface Claim {
   githubConnected: boolean;
   /** The user's other agents this one may ask (servers before 0.1.44 don't send it). */
   askable?: AskableAgent[];
+  /** The task is for one of the user's goals (servers before 0.1.56 don't say). */
+  goal?: boolean;
 }
 
 interface Heartbeat {
@@ -377,6 +379,7 @@ export class DeviceRunner {
       resumeId: resume?.data.resumeId,
       // Claude Code can ask the user's other agents through Wren's MCP helper; Grok Build can't yet.
       askable: engine === 'claude-code' ? c.askable : undefined,
+      goal: c.goal === true,
       // The secrets the user saved for this task (task.request_secret): Claude Code's commands get them as variables.
       secrets: engine === 'claude-code' ? await Promise.resolve().then(() => store.secrets()).catch(() => []) : undefined,
       // The first message of this turn: the same when a crash makes it run again, new for a follow-up.
@@ -444,7 +447,7 @@ export class DeviceRunner {
     }
     store.usageSource = source;
 
-    const tools = toolCatalog({ runtime: 'desktop', tools: c.agent.tools, githubConnected: c.githubConnected, extra: c.mcpTools, askable: c.askable }).filter((t) => {
+    const tools = toolCatalog({ runtime: 'desktop', tools: c.agent.tools, githubConnected: c.githubConnected, extra: c.mcpTools, askable: c.askable, goal: c.goal === true }).filter((t) => {
       if (t.namespace === 'browser') return policy.browser;
       if (t.namespace === 'screen') return policy.screen;
       if (t.namespace === 'computer' && (t.name === 'shell' || t.name === 'shell_status' || t.name === 'shell_stop')) return policy.shell;

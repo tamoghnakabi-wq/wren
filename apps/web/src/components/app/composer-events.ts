@@ -1,0 +1,6 @@
+// Events the message box listens for (kept apart from composer.tsx so the timeline can send them without loading it).
+
+/** An answer the user tapped on an agent's question (its options): sent as the user's reply, the draft left alone. */
+export const ANSWER_EVENT = 'wren:answer';
+/** A suggested task tapped on Home: it fills the empty box (never sends), to be read and finished first. */
+export const FILL_EVENT = 'wren:fill';

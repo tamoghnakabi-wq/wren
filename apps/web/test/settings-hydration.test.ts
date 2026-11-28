@@ -16,6 +16,7 @@ vi.mock('@/components/app/provider', () => ({
   useApp: () => ({ profile: { display_name: 'Tam', timezone: 'Australia/Melbourne' }, email: 'tam@example.test', devices: [], desktop: null }),
 }));
 vi.mock('@/components/app/security-settings', () => ({ SecuritySettings: () => null }));
+vi.mock('@/components/app/permissions-settings', () => ({ PermissionsSettings: () => null }));
 vi.mock('@/components/app/push', () => ({ enablePush: async () => {}, forgetPushHere: async () => {}, pushState: () => 'default' }));
 vi.mock('@/lib/client/api', () => ({ api: async () => ({}) }));
 vi.mock('@/lib/client/supabase', () => ({ supabase: () => ({ auth: {} }) }));

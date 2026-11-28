@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { Bell, CalendarClock, FolderOpen, Gauge, Home, Inbox, LayoutGrid, LogOut, Menu, Monitor, PanelLeftClose, PanelLeftOpen, Plug, Plus, Search, Settings, X } from 'lucide-react';
+import { Bell, CalendarClock, FolderOpen, Gauge, Home, Inbox, LayoutGrid, LogOut, Menu, Monitor, PanelLeftClose, PanelLeftOpen, Plug, Plus, Search, Settings, Target, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Logo, WrenMark } from '../brand';
 import { AgentAvatar } from '../agent-avatar';
@@ -25,6 +25,7 @@ const NAV = [
   { href: '/app/inbox', label: 'Inbox', icon: Inbox, badge: 'inbox' as const },
   { href: '/app/agents', label: 'Agents', icon: LayoutGrid },
   { href: '/app/files', label: 'Files', icon: FolderOpen },
+  { href: '/app/goals', label: 'Goals', icon: Target },
   { href: '/app/schedules', label: 'Schedules', icon: CalendarClock },
   { href: '/app/connections', label: 'Connections', icon: Plug },
   { href: '/app/usage', label: 'Usage', icon: Gauge },

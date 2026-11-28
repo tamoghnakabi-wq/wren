@@ -1,4 +1,4 @@
-import type { AgentAnswer, ApprovalRequest, ApprovalState, AskAgentRequest, AskAgentStart, ModelClient, ModelRequest, ModelStreamEvent, ModelTurn, ModelUsage, RunStore, ScheduleRequest, ScheduleResult, SessionEvent, TaskSecret } from '@wren/core';
+import type { AgentAnswer, ApprovalRequest, ApprovalState, AskAgentRequest, AskAgentStart, ModelClient, ModelRequest, ModelStreamEvent, ModelTurn, ModelUsage, GoalUpdate, RunStore, ScheduleRequest, ScheduleResult, SessionEvent, TaskSecret } from '@wren/core';
 import { ModelError, pageFileName } from '@wren/core';
 import { deviceFetch, deviceJson } from './api';
 import { uploadArtifact } from './upload';
@@ -79,6 +79,14 @@ export class RemoteStore implements RunStore {
   /** task.schedule, after the user approved it: the server sets it for this run's agent and task. */
   async schedule(req: ScheduleRequest): Promise<ScheduleResult> {
     return this.call<ScheduleResult>('schedule', req);
+  }
+  /** memory.add_lesson: a line in this run's own agent's playbook. */
+  async addLesson(lesson: string): Promise<'added' | 'duplicate' | 'full'> {
+    return (await this.call<{ result: 'added' | 'duplicate' | 'full' }>('lesson', { lesson })).result;
+  }
+  /** task.update_goal: the goal this run's task is for. */
+  async updateGoal(u: GoalUpdate): Promise<{ ok: true } | { error: string }> {
+    return this.call<{ ok: true } | { error: string }>('goal', u);
   }
   /** Ask another of the user's agents (the server checks this agent may). */
   async askAgent(req: AskAgentRequest): Promise<AskAgentStart> {

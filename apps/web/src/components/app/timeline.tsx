@@ -1,6 +1,6 @@
 'use client';
 
-import { AlertTriangle, ArrowDownUp, Bell, Brain, CalendarClock, Camera, Check, ChevronRight, CircleHelp, CircleX, Code2, Copy, Eye, EyeOff, FileText, FolderTree, Globe, Hand, Info, KeyRound, Keyboard, LayoutTemplate, ListChecks, Loader2, MessagesSquare, Monitor, MousePointerClick, Pencil, Plug, Search, Share2, Terminal, Undo2, X } from 'lucide-react';
+import { AlertTriangle, ArrowDownUp, Bell, NotebookPen, Target, Brain, CalendarClock, Camera, Check, ChevronRight, CircleHelp, CircleX, Code2, Copy, Eye, EyeOff, FileText, FolderTree, Globe, Hand, Info, KeyRound, Keyboard, LayoutTemplate, ListChecks, Loader2, MessagesSquare, Monitor, MousePointerClick, Pencil, Plug, Search, Share2, Terminal, Undo2, X } from 'lucide-react';
 import Link from 'next/link';
 import { GithubMark as Github } from '../brand';
 import { createContext, useContext, useEffect, useId, useMemo, useState } from 'react';
@@ -12,6 +12,8 @@ import { Button, cx, formatBytes, useToast } from '../ui';
 import { ApprovalCard } from './approval-card';
 import { PageCard } from './page-frame';
 import { CodeText } from '@/components/app/code-text';
+import { ANSWER_EVENT } from './composer-events';
+import { askOptions } from '@wren/core/goals';
 
 const TOOL_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
   'computer.shell': Terminal,
@@ -37,6 +39,8 @@ const TOOL_ICONS: Record<string, React.ComponentType<{ className?: string }>> = 
   'memory.forget': Brain,
   'task.update_plan': ListChecks,
   'task.ask_user': CircleHelp,
+  'task.update_goal': Target,
+  'memory.add_lesson': NotebookPen,
   'task.request_secret': KeyRound,
   'task.schedule': CalendarClock,
   'task.ask_agent': MessagesSquare,
@@ -52,6 +56,8 @@ interface ToolData {
   args: Record<string, unknown>;
   risk: string;
   approvalId?: string;
+  /** Approved by an "Always allow" the user saved for this very action (no card was shown). */
+  allowedByRule?: boolean;
   result?: { output: string; isError?: boolean; images?: { artifactId?: string; mime: string }[]; artifacts?: { id: string; name: string }[]; meta?: { page?: unknown } };
   startedAt?: number;
   endedAt?: number;
@@ -349,17 +355,7 @@ function Step({ ev, approval }: { ev: EventRow; approval?: Approval }) {
   const images = d.result?.images?.filter((i) => i.artifactId) ?? [];
   const artifacts = d.result?.artifacts ?? [];
 
-  if (status === 'awaiting_input') {
-    return (
-      <div className="border-b border-border bg-info-soft/60 px-3.5 py-3 last:border-0">
-        <p className="flex items-center gap-2 text-[13px] font-semibold text-info">
-          <CircleHelp className="h-4 w-4" /> Question for you
-        </p>
-        <p className="mt-1 text-[15px]">{String(d.args.question ?? '')}</p>
-        <p className="mt-1 text-[12.5px] text-muted">Reply below to continue.</p>
-      </div>
-    );
-  }
+  if (status === 'awaiting_input') return <QuestionCard question={String(d.args.question ?? '')} options={askOptions(d.args)} />;
 
   if (status === 'awaiting_secret') return <SecretCard ev={ev} d={d} />;
 
@@ -374,6 +370,11 @@ function Step({ ev, approval }: { ev: EventRow; approval?: Approval }) {
       >
         <Icon className="h-4 w-4 shrink-0 text-faint" aria-hidden />
         <span className={cx('min-w-0 flex-1 truncate text-[13.5px]', status === 'running' ? 'text-text' : 'text-muted')}><CodeText text={d.title || d.name} /></span>
+        {d.allowedByRule && (
+          <span className="shrink-0 rounded-md border border-border px-1.5 text-[11px] text-faint" title="You chose Always allow for this. Take it back in Settings → Permissions.">
+            Always allowed
+          </span>
+        )}
         {dur !== null && status === 'done' && <span className="text-[11.5px] text-faint tabular-nums">{dur}s</span>}
         <StepStatus status={status} />
         <ChevronRight className={cx('h-3.5 w-3.5 text-faint transition-transform duration-200', open && 'rotate-90')} aria-hidden />
@@ -421,6 +422,39 @@ function Step({ ev, approval }: { ev: EventRow; approval?: Approval }) {
  * A secret the agent asked for (task.request_secret): typed here, never into the conversation. The server keeps
  * it for the task's commands (lib/task-secrets.ts); the page only sends it, and never gets it back.
  */
+/** An agent's question: its answers to tap (task.ask_user options), and the box below for anything else. */
+function QuestionCard({ question, options }: { question: string; options: string[] }) {
+  const [tapped, setTapped] = useState<string | null>(null);
+  return (
+    <div className="border-b border-border bg-info-soft/60 px-3.5 py-3 last:border-0">
+      <p className="flex items-center gap-2 text-[13px] font-semibold text-info">
+        <CircleHelp className="h-4 w-4" /> Question for you
+      </p>
+      <p className="mt-1 text-[15px]">{question}</p>
+      {options.length > 0 && (
+        <div className="mt-2.5 flex flex-wrap gap-2" role="group" aria-label="Answers">
+          {options.map((o) => (
+            <Button
+              key={o}
+              size="sm"
+              variant={tapped === o ? 'primary' : 'secondary'}
+              disabled={tapped !== null}
+              loading={tapped === o}
+              onClick={() => {
+                setTapped(o);
+                window.dispatchEvent(new CustomEvent(ANSWER_EVENT, { detail: o }));
+              }}
+            >
+              {o}
+            </Button>
+          ))}
+        </div>
+      )}
+      <p className="mt-2 text-[12.5px] text-muted">{options.length ? 'Tap an answer, or reply below in your own words.' : 'Reply below to continue.'}</p>
+    </div>
+  );
+}
+
 function SecretCard({ ev, d }: { ev: EventRow; d: ToolData }) {
   const toast = useToast();
   const name = String(d.args.name ?? '');

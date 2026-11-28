@@ -54,6 +54,8 @@ export interface EngineRun {
   turn?: number;
   /** The secrets the user saved for this task (task.request_secret): the CLI's commands get them as variables. */
   secrets?: TaskSecret[];
+  /** The task is for one of the user's goals (its update_goal tool). */
+  goal?: boolean;
 }
 
 /**
@@ -452,7 +454,9 @@ export async function decide(
   const step = t;
   await writer.setStep(step, 'awaiting_approval', { risk: a.risk });
   const approvalId = await run.store.createApproval({ eventId: step.id, tool: call.name, title: call.title, risk: a.risk, reason: a.reason, args: call.args });
-  await writer.setStep(step, 'awaiting_approval', { approvalId });
+  // Approved already: the user chose "Always allow" for this very action (the server applied it as it recorded it).
+  const ruled = (await run.store.approvalState(approvalId).catch(() => 'pending' as const)) === 'approved';
+  await writer.setStep(step, 'awaiting_approval', { approvalId, ...(ruled ? { allowedByRule: true } : {}) });
   // Engines treat a hook timeout as "allow", so always answer well before theirs.
   const giveUpAt = Date.now() + APPROVAL_WAIT_MS;
   for (;;) {
@@ -491,6 +495,10 @@ export type OpenHandler = (req: { target: string; reveal: boolean; signal: Abort
 export type ScheduleHandler = (req: ScheduleRequest & { signal: AbortSignal }) => Promise<{ text: string; isError?: boolean }>;
 /** An engine asking for a secret (Claude Code's request_secret tool): where the value is, or why there is none. */
 export type SecretHandler = (req: { name: string; why: string; signal: AbortSignal }) => Promise<{ text: string; isError?: boolean }>;
+/** An engine writing a lesson in its agent's playbook (Claude Code's add_lesson tool). */
+export type LessonHandler = (req: { lesson: string; signal: AbortSignal }) => Promise<{ text: string; isError?: boolean }>;
+/** An engine updating the goal its task is for (Claude Code's update_goal tool). */
+export type GoalHandler = (req: { args: Record<string, unknown>; signal: AbortSignal }) => Promise<{ text: string; isError?: boolean }>;
 
 export { ASK_WAIT_MS };
 
@@ -655,7 +663,7 @@ export async function startApprovalBridge(
   onAsk?: AskHandler,
   onPage?: PageHandler,
   onOpen?: OpenHandler,
-  more: { onSchedule?: ScheduleHandler; onSecret?: SecretHandler } = {},
+  more: { onSchedule?: ScheduleHandler; onSecret?: SecretHandler; onLesson?: LessonHandler; onGoal?: GoalHandler } = {},
 ): Promise<{ url: string; token: string; close: () => void }> {
   const token = randomBytes(24).toString('hex');
   const expected = Buffer.from(`Bearer ${token}`);
@@ -745,6 +753,18 @@ export async function startApprovalBridge(
           const out = more.onSchedule && !gone.signal.aborted
             ? await more.onSchedule({ when: String(sc.when ?? ''), task: String(sc.task ?? ''), ...(typeof sc.title === 'string' && sc.title ? { title: sc.title } : {}), signal: gone.signal })
             : { text: 'Tasks for later can’t be set here. Tell the user to set one up in Schedules.', isError: true };
+          res.end(JSON.stringify(out));
+          return;
+        }
+        if (r && typeof r.lesson === 'string') {
+          // The helper's add_lesson tool: a line in the agent's playbook, kept by the server.
+          const out = more.onLesson && !gone.signal.aborted ? await more.onLesson({ lesson: r.lesson, signal: gone.signal }) : { text: 'The playbook isn’t available here.', isError: true };
+          res.end(JSON.stringify(out));
+          return;
+        }
+        if (r && typeof r.goal === 'object' && r.goal) {
+          // The helper's update_goal tool: the goal this task is for gets the steps.
+          const out = more.onGoal && !gone.signal.aborted ? await more.onGoal({ args: r.goal as Record<string, unknown>, signal: gone.signal }) : { text: 'This task isn’t for one of the user’s goals.', isError: true };
           res.end(JSON.stringify(out));
           return;
         }

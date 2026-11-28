@@ -2,16 +2,17 @@
 
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { ArrowRight, Check, KeyRound, Laptop, Sparkles } from 'lucide-react';
-import { Suspense, useEffect, useMemo, useState } from 'react';
+import { ArrowRight, Check, KeyRound, Laptop, Sparkles, X } from 'lucide-react';
+import { Suspense, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { ApprovalCard } from '@/components/app/approval-card';
-import { Composer } from '@/components/app/composer';
+import { Composer, FILL_EVENT } from '@/components/app/composer';
 import { useApp } from '@/components/app/provider';
 import { SessionList } from '@/components/app/session-list';
 import { Card, cx, Skeleton, SkeletonList } from '@/components/ui';
 import { useLive } from '@/lib/client/live';
 import type { Agent, Connection, Session } from '@/lib/client/types';
 import { TEMPLATES } from '@/lib/client/templates';
+import { suggestionsFor } from '@/lib/client/suggestions';
 import { AgentAvatar } from '@/components/agent-avatar';
 
 export default function HomePage() {
@@ -68,7 +69,10 @@ function Home() {
         <p className="mt-1 text-[15px] text-muted">{agents.length ? 'Give an agent something to do — it will keep working while you are away.' : 'Create your first agent to get started.'}</p>
         <div className="mt-6">
           {agents.length ? (
-            <Composer agent={agent} onAgentChange={setAgent} autoFocus={params.get('compose') === '1' || !!linked} initialText={linked} onSent={(r) => router.push(`/app/s/${r.sessionId}`)} />
+            <>
+              <Composer agent={agent} onAgentChange={setAgent} autoFocus={params.get('compose') === '1' || !!linked} initialText={linked} onSent={(r) => router.push(`/app/s/${r.sessionId}`)} />
+              {agent && hasModel && <Suggestions agent={agent} github={connections.rows.some((c) => c.provider === 'github')} />}
+            </>
           ) : (
             <StarterTemplates />
           )}
@@ -111,6 +115,73 @@ function Home() {
           )}
         </section>
       )}
+    </div>
+  );
+}
+
+const HIDE_KEY = 'wren-hide-suggestions';
+const hideListeners = new Set<() => void>();
+const subscribeHide = (cb: () => void) => {
+  hideListeners.add(cb);
+  return () => hideListeners.delete(cb);
+};
+let hiddenHere = false;
+const readHidden = () => {
+  try {
+    return hiddenHere || localStorage.getItem(HIDE_KEY) === '1';
+  } catch {
+    return hiddenHere;
+  }
+};
+
+/** Suggested tasks under the message box (as Muse's Ideas): a tap fills the box or opens the page; hidden for good with ×. */
+function Suggestions({ agent, github }: { agent: Agent; github: boolean }) {
+  const { userId } = useApp();
+  const router = useRouter();
+  const hidden = useSyncExternalStore(subscribeHide, readHidden, () => true);
+  const memories = useLive<{ id: string }>({ table: 'agent_memories', select: 'id', eq: { agent_id: agent.id, user_id: userId }, limit: 1, enabled: !hidden });
+  const goals = useLive<{ id: string }>({ table: 'goals', select: 'id', eq: { user_id: userId }, limit: 1, enabled: !hidden });
+  if (hidden || memories.loading || goals.loading) return null;
+  const list = suggestionsFor({
+    agentId: agent.id,
+    agentName: agent.name,
+    onComputer: agent.runtime === 'desktop',
+    github: github && agent.tools?.github !== false,
+    web: agent.tools?.web !== false,
+    remembers: memories.rows.length > 0,
+    hasGoal: goals.rows.length > 0,
+  });
+  if (!list.length) return null;
+  return (
+    <div className="mt-3 flex flex-wrap items-center gap-2" aria-label="Suggested tasks">
+      {list.map((sg) => (
+        <button
+          key={sg.id}
+          type="button"
+          onClick={() => (sg.href ? router.push(sg.href) : window.dispatchEvent(new CustomEvent(FILL_EVENT, { detail: sg.text })))}
+          className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-3 py-1.5 text-[13px] text-muted transition-colors hover:border-border-strong hover:text-text"
+        >
+          <Sparkles className="h-3.5 w-3.5 text-faint" aria-hidden />
+          {sg.label}
+        </button>
+      ))}
+      <button
+        type="button"
+        aria-label="Hide suggestions"
+        title="Hide suggestions"
+        onClick={() => {
+          hiddenHere = true;
+          try {
+            localStorage.setItem(HIDE_KEY, '1');
+          } catch {
+            /* hidden for this visit only */
+          }
+          hideListeners.forEach((l) => l());
+        }}
+        className="rounded-full p-1.5 text-faint transition-colors hover:bg-surface hover:text-text"
+      >
+        <X className="h-3.5 w-3.5" />
+      </button>
     </div>
   );
 }

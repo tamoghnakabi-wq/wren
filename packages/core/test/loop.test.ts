@@ -808,3 +808,74 @@ describe('task.show_page', () => {
     expect(checkPage({ html: '<p>' })).toEqual({ title: 'Page', html: '<p>' });
   });
 });
+
+describe('always allow, lessons and goals', () => {
+  it('carries on at once when the user always allowed the action', async () => {
+    const store = new MemStore();
+    // The server applies a saved rule as it records the approval: approved from the start.
+    store.createApproval = async () => {
+      store.approvals.set('ap1', 'approved');
+      return 'ap1';
+    };
+    await store.userSays('clean the build');
+    const model = new ScriptModel([{ calls: [{ name: 'computer.shell', args: { command: 'rm -rf build' } }] }, { text: 'Cleaned' }]);
+    const host = new FakeHost();
+    const out = await base(store, model, host, { autonomy: 'careful' });
+    expect(out.kind).toBe('completed');
+    expect(host.ran).toEqual(['computer.shell:{"command":"rm -rf build"}']);
+    const step = store.events_.find((e) => e.type === 'tool')!;
+    expect(step.status).toBe('done');
+    expect((step.data as ToolCallData).allowedByRule).toBe(true);
+  });
+
+  it('still waits when the approval is only pending', async () => {
+    const store = new MemStore();
+    await store.userSays('clean the build');
+    const model = new ScriptModel([{ calls: [{ name: 'computer.shell', args: { command: 'rm -rf build' } }] }]);
+    const out = await base(store, model, new FakeHost(), { autonomy: 'careful' });
+    expect(out.kind).toBe('waiting_approval');
+    expect((store.events_.find((e) => e.type === 'tool')!.data as ToolCallData).allowedByRule).toBeUndefined();
+  });
+
+  it('writes a lesson in the playbook', async () => {
+    const store = new MemStore();
+    const lessons: string[] = [];
+    Object.assign(store, { addLesson: async (l: string) => (lessons.includes(l) ? 'duplicate' : (lessons.push(l), 'added')) });
+    await store.userSays('remember how');
+    const model = new ScriptModel([{ calls: [{ name: 'memory.add_lesson', args: { lesson: ' Use pnpm,\n not npm ' } }] }, { calls: [{ name: 'memory.add_lesson', args: { lesson: 'Use pnpm, not npm' } }] }, { text: 'Noted' }]);
+    await base(store, model, new FakeHost());
+    expect(lessons).toEqual(['Use pnpm, not npm']);
+    const results = store.events_.filter((e) => e.type === 'tool').map((e) => (e.data as ToolCallData).result?.output);
+    expect(results).toEqual(['Added to your playbook.', 'That’s already in your playbook.']);
+  });
+
+  it('updates the goal, and says so when the task is for none', async () => {
+    const store = new MemStore();
+    const updates: unknown[] = [];
+    let isGoal = true;
+    Object.assign(store, { updateGoal: async (u: unknown) => (isGoal ? (updates.push(u), { ok: true }) : { error: 'This task isn’t for one of the user’s goals.' }) });
+    await store.userSays('plan it');
+    const call = { name: 'task.update_goal', args: { steps: [{ text: 'Run 3 km', done: true }, { text: 'Run 5 km', done: false }], note: 'Started' } };
+    const goalTools = toolCatalog({ runtime: 'cloud', tools: DEFAULT_TOOLS, githubConnected: false, goal: true });
+    await base(store, new ScriptModel([{ calls: [call] }, { text: 'Planned' }]), new FakeHost(), { tools: goalTools });
+    expect(updates).toEqual([{ steps: [{ text: 'Run 3 km', done: true }, { text: 'Run 5 km', done: false }], status: undefined, note: 'Started' }]);
+    expect((store.events_.find((e) => e.type === 'tool')!.data as ToolCallData).result?.output).toBe('Goal updated: 1 of 2 steps done.');
+
+    const other = new MemStore();
+    Object.assign(other, { updateGoal: (store as unknown as { updateGoal: unknown }).updateGoal });
+    isGoal = false;
+    await other.userSays('plan it');
+    await base(other, new ScriptModel([{ calls: [call] }, { text: 'ok' }]), new FakeHost(), { tools: goalTools });
+    expect((other.events_.find((e) => e.type === 'tool')!.data as ToolCallData).result).toMatchObject({ isError: true, output: 'This task isn’t for one of the user’s goals.' });
+  });
+
+  it('keeps an ask_user question’s options on the step', async () => {
+    const store = new MemStore();
+    await store.userSays('pick');
+    const out = await base(store, new ScriptModel([{ calls: [{ name: 'task.ask_user', args: { question: 'Which?', options: ['A', 'B'] } }] }]), new FakeHost());
+    expect(out.kind).toBe('waiting_input');
+    const step = store.events_.find((e) => e.type === 'tool')!;
+    expect(step.status).toBe('awaiting_input');
+    expect((step.data as ToolCallData).args.options).toEqual(['A', 'B']);
+  });
+});

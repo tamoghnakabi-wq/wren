@@ -11,3 +11,5 @@ export * from './semver';
 export { chatgptEfforts, createModelClient, listModels, PROVIDER_BASE, type ClientOptions, type ModelInfo } from './models/index';
 export { ScriptedModel } from './models/scripted';
 export * from './secrets';
+export * from './rules';
+export * from './goals';

@@ -1,4 +1,4 @@
-import { pageFileName, type TaskSecret, type AgentAnswer, type ApprovalRequest, type ApprovalState, type AskAgentRequest, type AskAgentStart, type ModelUsage, type RunStore, type ScheduleRequest, type ScheduleResult, type SessionEvent } from '@wren/core';
+import { approvalRule, PLAYBOOK_MAX_CHARS, pageFileName, type GoalUpdate, type TaskSecret, type AgentAnswer, type ApprovalRequest, type ApprovalState, type AskAgentRequest, type AskAgentStart, type ModelUsage, type RunStore, type ScheduleRequest, type ScheduleResult, type SessionEvent } from '@wren/core';
 import { HttpError } from '../auth';
 import { saveArtifact } from '../blob';
 import { db, type Json } from '../db';
@@ -128,6 +128,24 @@ export class DbRunStore implements RunStore {
 
   async createApproval(req: ApprovalRequest, opts: { localOnly?: boolean } = {}): Promise<string> {
     const sql = db();
+    // "Always allow": the user saved a rule for exactly this action with this agent, so it is recorded as
+    // approved straight away (no card, no notification) and the worker carries on. Never where the computer takes
+    // its approvals itself (remote approvals off), never for a critical action or one always asked (approvalRule).
+    const rule = opts.localOnly ? null : approvalRule(req.tool, req.args, req.risk);
+    if (rule) {
+      const [auto] = await sql`
+        with r as (
+          update public.approval_rules set last_used_at = now(), uses = uses + 1
+          where user_id = ${this.r.userId}::uuid and agent_id = ${this.r.agentId}::uuid and rule_key = ${rule.key}
+          returning id)
+        insert into public.approvals (user_id, agent_id, session_id, run_id, event_id, tool, title, detail, risk, status, decided_at, decided_via)
+        select ${this.r.userId}::uuid, ${this.r.agentId}::uuid, ${this.r.sessionId}::uuid, ${this.r.runId}::uuid, ${req.eventId}::uuid, ${req.tool}, ${req.title.slice(0, 300)},
+               ${sql.json({ args: req.args as Json, reason: req.reason ?? null, rule: rule.label })}, ${req.risk}, 'approved', now(), 'rule'
+        where exists (select 1 from r)
+          and exists (select 1 from public.events where id = ${req.eventId}::uuid and run_id = ${this.r.runId}::uuid) and ${this.holds(sql)}
+        returning id`;
+      if (auto) return auto.id;
+    }
     const title = `${this.r.agentName} needs your approval`;
     const body = `${req.title}${req.reason ? ` — ${req.reason}` : ''}`;
     const page = `/app/s/${this.r.sessionId}`;
@@ -223,6 +241,45 @@ export class DbRunStore implements RunStore {
       return rows.length > 0;
     },
   };
+
+  /**
+   * memory.add_lesson: a line at the end of the agent's playbook, unless it's there already (ignoring case) or the
+   * playbook would go over its 8,000 characters. Only while holding the lease.
+   */
+  async addLesson(lesson: string): Promise<'added' | 'duplicate' | 'full'> {
+    const sql = db();
+    const line = `- ${lesson}`;
+    const [row] = await sql`
+      update public.agents set playbook = case when playbook = '' then ${line} else playbook || E'\n' || ${line} end
+      where id = ${this.r.agentId}::uuid and user_id = ${this.r.userId}::uuid
+        and position(lower(${lesson}) in lower(playbook)) = 0
+        and char_length(playbook) + char_length(${line}) + 1 <= ${PLAYBOOK_MAX_CHARS}
+        and ${this.holds(sql)}
+      returning id`;
+    if (row) return 'added';
+    await this.assertLease();
+    const [a] = await sql`select position(lower(${lesson}) in lower(playbook)) > 0 as dup from public.agents where id = ${this.r.agentId}::uuid`;
+    return a?.dup ? 'duplicate' : 'full';
+  }
+
+  /** task.update_goal: the goal this task is for gets the agent's steps, note and (done) status. */
+  async updateGoal(u: GoalUpdate): Promise<{ ok: true } | { error: string }> {
+    const sql = db();
+    const rows = await sql`
+      update public.goals set steps = ${sql.json(u.steps as unknown as Json)},
+        note = coalesce(${u.note ?? null}, note),
+        status = case when ${u.status ?? null}::text = 'done' then 'done' when ${u.status ?? null}::text = 'active' and status = 'done' then 'active' else status end,
+        next_check_in = case
+          when ${u.status ?? null}::text = 'done' then null
+          when ${u.status ?? null}::text = 'active' and status = 'done' then
+            case check_in when 'daily' then now() + interval '1 day' when 'weekly' then now() + interval '7 days' else null end
+          else next_check_in end
+      where session_id = ${this.r.sessionId}::uuid and user_id = ${this.r.userId}::uuid and ${this.holds(sql)}
+      returning id`;
+    if (rows.length) return { ok: true };
+    await this.assertLease();
+    return { error: 'This task isn’t for one of the user’s goals.' };
+  }
 
   /** Live-view frame for this run (only from the worker holding the lease). */
   async live(frame: { image: string; url?: string | null; title?: string | null }) {

@@ -45,6 +45,7 @@ vi.mock('@/lib/runs', () => ({
 }));
 vi.mock('@/lib/devices', () => ({ revokeUnclaimedDevices: async () => 0, endOrphanedRuns: async () => 0 }));
 vi.mock('@/lib/cleanup', () => ({ runCleanups: async () => 0 }));
+vi.mock('@/lib/goals', () => ({ checkInGoals: async () => ({ started: 0, failed: 0 }) }));
 const { POST } = (await import('../src/app/api/internal/cron/route')) as unknown as { POST: (req: Request) => Promise<Response> };
 const call = async () => (await POST(new Request('http://x/api/internal/cron', { method: 'POST', headers: { authorization: 'Bearer test-cron-secret' } }))).json();
 

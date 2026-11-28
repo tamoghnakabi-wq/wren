@@ -1,0 +1,50 @@
+import { describe, expect, it } from 'vitest';
+import { approvalRule } from '../src/rules';
+
+describe('approvalRule ("Always allow")', () => {
+  it('covers one MCP tool', () => {
+    expect(approvalRule('mcp_ab12cd.search', { query: 'x' }, 'high')).toEqual({ key: 'tool:mcp_ab12cd.search', label: 'Use the search tool of a connected MCP server' });
+  });
+
+  it('covers one exact command in one folder', () => {
+    const a = approvalRule('computer.shell', { command: 'npm test' }, 'medium');
+    const b = approvalRule('computer.shell', { command: 'npm test', cwd: '/w/app' }, 'medium');
+    expect(a?.key).not.toBe(b?.key);
+    expect(a?.label).toBe('Run `npm test`');
+    expect(b?.label).toBe('Run `npm test` in /w/app');
+    expect(approvalRule('computer.shell', { command: 'npm test && rm -rf build' }, 'medium')?.key).not.toBe(a?.key);
+    // A line that holds several lines can't be said in one label.
+    expect(approvalRule('computer.shell', { command: 'echo a\nrm x' }, 'medium')).toBeNull();
+    expect(approvalRule('computer.shell', { command: '' }, 'medium')).toBeNull();
+  });
+
+  it('never covers a critical action or one always asked', () => {
+    expect(approvalRule('computer.shell', { command: 'npm test' }, 'critical')).toBeNull();
+    expect(approvalRule('task.schedule', { when: '2026-12-01T09:00:00+11:00', task: 'x' }, 'high')).toBeNull();
+    expect(approvalRule('github.request', { method: 'DELETE', path: '/repos/a/b' }, 'high')).toBeNull();
+  });
+
+  it('covers one site for fetching and for going to pages', () => {
+    expect(approvalRule('web.fetch', { url: 'https://Docs.Example.com/a?b=1' }, 'medium')).toEqual({ key: 'fetch:docs.example.com', label: 'Fetch pages from docs.example.com' });
+    expect(approvalRule('browser.navigate', { url: 'https://shop.example.com/cart' }, 'medium')?.key).toBe('navigate:https://shop.example.com');
+    expect(approvalRule('web.fetch', { url: 'file:///etc/passwd' }, 'medium')).toBeNull();
+    expect(approvalRule('web.fetch', { url: 'https://user:pw@example.com/' }, 'medium')).toBeNull();
+    expect(approvalRule('web.fetch', { url: 'not a url' }, 'medium')).toBeNull();
+  });
+
+  it('covers one GitHub endpoint of one repository, numbers as *', () => {
+    expect(approvalRule('github.request', { method: 'post', path: '/repos/A/B/issues/12/comments?x=1' }, 'high')).toEqual({ key: 'github:POST /repos/a/b/issues/*/comments', label: 'GitHub POST /repos/a/b/issues/*/comments' });
+    expect(approvalRule('github.request', { method: 'GET', path: '/repos/a/b' }, 'low')).toBeNull();
+    expect(approvalRule('github.request', { method: 'POST', path: '/repos/a/b/../c/issues' }, 'high')).toBeNull();
+    expect(approvalRule('github.request', { method: 'POST', path: '/repos/a/b/%2e%2e/issues' }, 'high')).toBeNull();
+  });
+
+  it('covers one file, one link, the screen; nothing else', () => {
+    expect(approvalRule('computer.write_file', { path: '/w/a.txt', content: 'x' }, 'medium')?.key).toBe('file:computer.write_file:/w/a.txt');
+    expect(approvalRule('computer.edit_file', { path: '/w/a.txt' }, 'medium')?.label).toBe('Edit /w/a.txt');
+    expect(approvalRule('computer.open', { target: 'https://example.com' }, 'high')?.key).toBe('open:https://example.com');
+    expect(approvalRule('screen.capture', {}, 'high')?.key).toBe('screen');
+    expect(approvalRule('browser.click', { ref: 'e1' }, 'high')).toBeNull();
+    expect(approvalRule('grok.edit', { path: 'x' }, 'high')).toBeNull();
+  });
+});

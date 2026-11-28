@@ -21,9 +21,29 @@ export interface Agent {
   tools: Partial<AgentTools>;
   autonomy: 'careful' | 'balanced' | 'autonomous';
   memory_enabled: boolean;
+  /** Lessons the agent wrote down about how to work here (memory.add_lesson), as the user edited them. */
+  playbook?: string;
   archived_at: string | null;
   last_active_at: string | null;
   created_at: string;
+}
+
+/** A goal the user works towards with one agent (Goals page). */
+export interface Goal {
+  id: string;
+  user_id: string;
+  agent_id: string;
+  session_id: string | null;
+  title: string;
+  details: string;
+  steps: { text: string; done: boolean }[];
+  status: 'active' | 'paused' | 'done';
+  check_in: 'none' | 'daily' | 'weekly';
+  next_check_in: string | null;
+  last_check_in: string | null;
+  note: string;
+  created_at: string;
+  updated_at: string;
 }
 
 export type SessionStatus = 'idle' | 'queued' | 'running' | 'waiting' | 'paused' | 'completed' | 'failed' | 'cancelled';

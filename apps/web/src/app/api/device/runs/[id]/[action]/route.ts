@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { createModelClient, DEFAULT_TOOLS, EFFORTS, friendlyModelError, isTextAttachment, systemPrompt, withAttachedText, type AgentTools, type ImageRef, type LoopOutcome, type ModelRef, type ModelStreamEvent } from '@wren/core';
+import { cleanLesson, createModelClient, DEFAULT_TOOLS, goalUpdate, LESSON_MAX_CHARS, EFFORTS, friendlyModelError, isTextAttachment, systemPrompt, withAttachedText, type AgentTools, type ImageRef, type LoopOutcome, type ModelRef, type ModelStreamEvent } from '@wren/core';
 import { HttpError, requireDevice, type AuthDevice } from '@/lib/auth';
 import { attachmentLoader } from '@/lib/attachments';
 import { readArtifactBytes } from '@/lib/blob';
@@ -96,6 +96,8 @@ export const POST = route<Ctx>(async (req, ctx) => {
         mcpTools,
         githubConnected: github,
         askable: await askableAgents(claimed[0] as { user_id: string; agent_id: string; trigger: string }, tools),
+        // The task is for one of the user's goals: the agent gets task.update_goal (desktop 0.1.56+).
+        goal: !!(await sql`select 1 from public.goals where session_id = ${run.session_id} and user_id = ${run.user_id}`).length,
       });
     }
     case 'events': {
@@ -176,6 +178,18 @@ export const POST = route<Ctx>(async (req, ctx) => {
       const b = z.object({ when: z.string().trim().min(1).max(64), task: z.string().trim().min(1).max(8000), title: z.string().trim().max(80).optional() }).parse(raw);
       await renew(runId, lease);
       return json(await createReminder({ userId: run.user_id as string, agentId: run.agent_id as string, sessionId: run.session_id as string, ...b }));
+    }
+    case 'lesson': {
+      // memory.add_lesson: a line in this run's own agent's playbook.
+      const b = z.object({ lesson: z.string().trim().min(1).max(LESSON_MAX_CHARS) }).parse(raw);
+      await renew(runId, lease);
+      return json({ result: await storeFor(run, lease).addLesson(cleanLesson(b.lesson)) });
+    }
+    case 'goal': {
+      // task.update_goal: the goal this run's own task is for, never one the request names.
+      const b = z.object({ steps: z.array(z.unknown()).max(60), status: z.enum(['active', 'done']).optional(), note: z.string().max(4000).optional() }).parse(raw);
+      await renew(runId, lease);
+      return json(await storeFor(run, lease).updateGoal(goalUpdate(b)));
     }
     case 'agent-answer': {
       const b = z.object({ key: z.string().min(1).max(100) }).parse(raw);

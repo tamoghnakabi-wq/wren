@@ -1,12 +1,14 @@
 'use client';
 
-import { useParams, useRouter } from 'next/navigation';
+import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { Brain, CalendarClock, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { AgentAvatar } from '@/components/agent-avatar';
 import { CHARACTERS, characterFor, type Mood } from '@/lib/characters';
 import { AgentForm, draftFromAgent, toPayload, type AgentDraft } from '@/components/app/agent-form';
 import { Composer } from '@/components/app/composer';
+import { MemoryImport } from '@/components/app/memory-import';
+import { PlaybookTab } from '@/components/app/playbook-tab';
 import { useApp } from '@/components/app/provider';
 import { SessionList } from '@/components/app/session-list';
 import { Button, ButtonLink, EmptyState, Skeleton, SkeletonList, Tabs, timeAgo, useConfirm, useToast } from '@/components/ui';
@@ -21,7 +23,9 @@ export default function AgentPage() {
   const { agentById, agentsLoading, userId } = useApp();
   const router = useRouter();
   const agent = agentById(id);
-  const [tab, setTab] = useState<'tasks' | 'settings' | 'memory' | 'schedules'>('tasks');
+  // A link can open a tab (Home's "Bring over what ChatGPT knows" opens Memory).
+  const asked = useSearchParams().get('tab');
+  const [tab, setTab] = useState<'tasks' | 'settings' | 'memory' | 'playbook' | 'schedules'>(() => (asked === 'memory' || asked === 'playbook' || asked === 'settings' || asked === 'schedules' ? asked : 'tasks'));
   const [shown, setShown] = useState(15);
   // One more than shown, to know whether there are more (the list stopped at 50 before, for good).
   const sessions = useLive<Session>({ table: 'sessions', eq: { agent_id: id }, is: { archived_at: null }, order: { column: 'last_event_at' }, limit: shown + 1, realtimeFilter: { column: 'agent_id', value: id } });
@@ -62,6 +66,7 @@ export default function AgentPage() {
           { value: 'tasks', label: 'Tasks' },
           { value: 'settings', label: 'Settings' },
           { value: 'memory', label: 'Memory' },
+          { value: 'playbook', label: 'Playbook' },
           { value: 'schedules', label: 'Schedules' },
         ]}
       />
@@ -86,7 +91,8 @@ export default function AgentPage() {
           </div>
         )}
         {tab === 'settings' && <AgentSettings key={agent.id} />}
-        {tab === 'memory' && <MemoryTab agentId={id} userId={userId} />}
+        {tab === 'memory' && <MemoryTab agentId={id} agentName={agent.name} userId={userId} />}
+        {tab === 'playbook' && <PlaybookTab agent={agent} />}
         {tab === 'schedules' && <AgentSchedules agentId={id} />}
       </div>
     </div>
@@ -146,43 +152,64 @@ function AgentSettings() {
   );
 }
 
-function MemoryTab({ agentId, userId }: { agentId: string; userId: string }) {
+function MemoryTab({ agentId, agentName, userId }: { agentId: string; agentName: string; userId: string }) {
   const toast = useToast();
+  const [importing, setImporting] = useState(false);
   const mem = useLive<{ id: string; content: string; created_at: string }>({ table: 'agent_memories', eq: { agent_id: agentId, user_id: userId }, order: { column: 'created_at' } });
+  const dialog = importing && <MemoryImport agentId={agentId} agentName={agentName} onClose={() => setImporting(false)} onSaved={() => mem.reload()} />;
   if (mem.loading) return <SkeletonList rows={3} avatar={false} />;
   if (!mem.rows.length)
     return (
-      <EmptyState icon={<Brain className="h-6 w-6" />} title="Nothing remembered yet">
-        As you work together, the agent saves durable preferences and facts here. You can delete anything.
-      </EmptyState>
+      <>
+        <EmptyState
+          icon={<Brain className="h-6 w-6" />}
+          title="Nothing remembered yet"
+          action={
+            <Button variant="secondary" onClick={() => setImporting(true)}>
+              Bring over what another AI knows
+            </Button>
+          }
+        >
+          As you work together, {agentName} saves lasting preferences and facts here. Already told ChatGPT, Claude or Gemini a lot about yourself? Bring it over, and check each memory first.
+        </EmptyState>
+        {dialog}
+      </>
     );
   return (
-    <ul className="divide-y divide-border rounded-2xl border border-border bg-surface shadow-card">
-      {mem.rows.map((m) => (
-        <li key={m.id} className="flex items-start gap-3 px-4 py-3">
-          <Brain className="mt-0.5 h-4 w-4 shrink-0 text-faint" />
-          <div className="min-w-0 flex-1">
-            <p className="text-sm">{m.content}</p>
-            <p className="mt-0.5 text-[12px] text-faint">{timeAgo(m.created_at)}</p>
-          </div>
-          <button
-            className="rounded-md p-1 text-faint hover:bg-bg-subtle hover:text-danger"
-            aria-label={`Forget: ${m.content.slice(0, 60)}`}
-            onClick={async () => {
-              try {
-                await api(`/api/agents/${agentId}/memories/${m.id}`, { method: 'DELETE' });
-                toast('Forgotten', 'success');
-              } catch (e) {
-                toast((e as Error).message, 'error');
-              }
-              mem.reload();
-            }}
-          >
-            <Trash2 className="h-4 w-4" />
-          </button>
-        </li>
-      ))}
-    </ul>
+    <>
+      <div className="mb-3 flex justify-end">
+        <Button variant="secondary" size="sm" onClick={() => setImporting(true)}>
+          Bring over what another AI knows
+        </Button>
+      </div>
+      {dialog}
+      <ul className="divide-y divide-border rounded-2xl border border-border bg-surface shadow-card">
+        {mem.rows.map((m) => (
+          <li key={m.id} className="flex items-start gap-3 px-4 py-3">
+            <Brain className="mt-0.5 h-4 w-4 shrink-0 text-faint" />
+            <div className="min-w-0 flex-1">
+              <p className="text-sm">{m.content}</p>
+              <p className="mt-0.5 text-[12px] text-faint">{timeAgo(m.created_at)}</p>
+            </div>
+            <button
+              className="rounded-md p-1 text-faint hover:bg-bg-subtle hover:text-danger"
+              aria-label={`Forget: ${m.content.slice(0, 60)}`}
+              onClick={async () => {
+                try {
+                  await api(`/api/agents/${agentId}/memories/${m.id}`, { method: 'DELETE' });
+                  toast('Forgotten', 'success');
+                } catch (e) {
+                  toast((e as Error).message, 'error');
+                }
+                mem.reload();
+              }}
+            >
+              <Trash2 className="h-4 w-4" />
+            </button>
+          </li>
+        ))}
+      </ul>
+    </>
   );
 }
 

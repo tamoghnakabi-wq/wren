@@ -357,3 +357,28 @@ describe('a page through the bridge (show_page)', () => {
     }
   });
 });
+
+describe('the playbook and goals through the bridge (0.1.56)', () => {
+  const ask = (b: { url: string; token: string }, body: unknown) =>
+    fetch(b.url, { method: 'POST', headers: { authorization: `Bearer ${b.token}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  it('hands a lesson and a goal update to their handlers, and says so when there are none', async () => {
+    const lessons: string[] = [];
+    const goals: Record<string, unknown>[] = [];
+    const b = await startApprovalBridge(async () => ({ allow: false }), undefined, undefined, undefined, undefined, {
+      onLesson: async ({ lesson }) => (lessons.push(lesson), { text: 'Added to your playbook.' }),
+      onGoal: async ({ args }) => (goals.push(args), { text: 'Goal updated: 1 of 1 step done.' }),
+    });
+    const bare = await startApprovalBridge(async () => ({ allow: false }));
+    try {
+      expect(await (await ask(b, { lesson: 'Use pnpm, not npm' })).json()).toEqual({ text: 'Added to your playbook.' });
+      expect(await (await ask(b, { goal: { steps: [{ text: 'Run 3 km', done: true }] } })).json()).toEqual({ text: 'Goal updated: 1 of 1 step done.' });
+      expect(lessons).toEqual(['Use pnpm, not npm']);
+      expect(goals).toEqual([{ steps: [{ text: 'Run 3 km', done: true }] }]);
+      expect(await (await ask(bare, { lesson: 'x' })).json()).toEqual({ text: 'The playbook isn’t available here.', isError: true });
+      expect(await (await ask(bare, { goal: { steps: [] } })).json()).toEqual({ text: 'This task isn’t for one of the user’s goals.', isError: true });
+    } finally {
+      b.close();
+      bare.close();
+    }
+  });
+});

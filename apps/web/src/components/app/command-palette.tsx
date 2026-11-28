@@ -1,7 +1,7 @@
 'use client';
 
 import { usePathname, useRouter } from 'next/navigation';
-import { Archive, CalendarClock, CornerDownLeft, FolderOpen, Forward, Gauge, Home, Inbox, Keyboard, LayoutGrid, ListChecks, MessageSquare, Pause, Plug, Plus, Search, Settings, Square, type LucideIcon } from 'lucide-react';
+import { Archive, CalendarClock, CornerDownLeft, FolderOpen, Forward, Gauge, Home, Inbox, Keyboard, LayoutGrid, ListChecks, MessageSquare, Pause, Plug, Plus, Search, Settings, Square, Target, type LucideIcon } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AgentAvatar } from '../agent-avatar';
 import { cx, Spinner, timeAgo } from '../ui';
@@ -57,6 +57,8 @@ const PAGES: { href: string; label: string; icon: LucideIcon; words?: string }[]
   { href: '/app/inbox', label: 'Inbox', icon: Inbox, words: 'approvals notifications' },
   { href: '/app/agents', label: 'Agents', icon: LayoutGrid },
   { href: '/app/files', label: 'Files', icon: FolderOpen, words: 'uploads' },
+  { href: '/app/goals', label: 'Goals', icon: Target, words: 'plan habit progress check-in' },
+  { href: '/app/goals?new=1', label: 'Set a goal', icon: Target, words: 'new goal create' },
   { href: '/app/schedules', label: 'Schedules', icon: CalendarClock, words: 'cron recurring' },
   { href: '/app/connections', label: 'Connections', icon: Plug, words: 'models keys github computers devices mcp' },
   { href: '/app/usage', label: 'Usage', icon: Gauge, words: 'tokens' },

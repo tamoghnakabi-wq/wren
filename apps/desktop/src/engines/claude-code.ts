@@ -8,7 +8,7 @@ import { performOpen, planOpen } from '../main/open';
 import { allowedRoots } from '../main/paths';
 import { toolEnv } from '../main/shellenv';
 import { approvalServerProfile, autorunPaths, enginePrivatePaths, hasSeatbelt } from '../main/sandbox';
-import { checkPage, describeCall } from '@wren/core';
+import { checkPage, cleanLesson, describeCall, goalProgress, goalUpdate } from '@wren/core';
 import { appPaths, askThroughWren, claudeSupportsRestricted, cliHelpKnown, decide, effortFlag, finishEngine, secretThroughWren, spawnClaude, startApprovalBridge, stopEngine, TimelineWriter, type EngineRun } from './common';
 import { engineProgram } from './program';
 
@@ -27,6 +27,10 @@ export const OPEN_TOOL = 'mcp__wren__open';
 export const SCHEDULE_TOOL = 'mcp__wren__schedule';
 /** Wren's request_secret tool (task.request_secret) as Claude Code names it. */
 export const SECRET_TOOL = 'mcp__wren__request_secret';
+/** Wren's add_lesson tool (memory.add_lesson) as Claude Code names it. */
+export const LESSON_TOOL = 'mcp__wren__add_lesson';
+/** Wren's update_goal tool (task.update_goal) as Claude Code names it. */
+export const GOAL_TOOL = 'mcp__wren__update_goal';
 /** A target that names a URL scheme (not a Windows drive such as C:\). */
 const isLink = (t: string) => /^[a-z][a-z0-9+.-]+:/i.test(t) && !/^[a-z]:[\\/]/i.test(t);
 
@@ -49,6 +53,9 @@ const TOOL_MAP: Record<string, (input: Record<string, unknown>) => { name: strin
   [SCHEDULE_TOOL]: (i) => ({ name: 'task.schedule', args: { when: String(i.when ?? ''), task: String(i.task ?? ''), ...(i.title ? { title: String(i.title) } : {}) }, paths: [] }),
   // Asking for a secret: the card in the task; the value never goes to the CLI's answer.
   [SECRET_TOOL]: (i) => ({ name: 'task.request_secret', args: { name: String(i.name ?? ''), why: String(i.why ?? '') }, paths: [] }),
+  // The agent's own notes and the user's goal: kept by Wren, nothing of the computer's.
+  [LESSON_TOOL]: (i) => ({ name: 'memory.add_lesson', args: { lesson: String(i.lesson ?? '').slice(0, 300) }, paths: [] }),
+  [GOAL_TOOL]: (i) => ({ name: 'task.update_goal', args: { steps: Array.isArray(i.steps) ? i.steps.slice(0, 30) : [], ...(typeof i.status === 'string' ? { status: i.status } : {}) }, paths: [] }),
   // Showing the user a file or link: rated and approved like Wren's own computer.open; a file is checked as a path.
   [OPEN_TOOL]: (i) => {
     const target = String(i.target ?? '');
@@ -102,6 +109,7 @@ function engineNotes(run: EngineRun): string[] {
   else if (hasSeatbelt()) notes.push("Your commands run in Wren's sandbox: they can't open apps, files or web pages (`open`), script other apps (AppleScript) or reach other apps' services, so don't retry those. Keep temporary files and sockets in $TMPDIR. Docker works through Wren (DOCKER_HOST is set): containers may mount the allowed folders, but not other folders of this Mac or the Docker socket, and can't be privileged.");
   notes.push("To show the user a file or web page on their screen, use Wren's open tool (mcp__wren__open).");
   notes.push("When you need an API key, password or other secret, ask for it with Wren's request_secret tool (mcp__wren__request_secret), never in a message. To do something later on your own (a reminder the user asks for), use Wren's schedule tool (mcp__wren__schedule); the user approves it.");
+  notes.push("When you work out something about how to work here that a later task should know (a convention, a quirk of a tool or site, a mistake not to repeat), write it in your playbook with Wren's add_lesson tool (mcp__wren__add_lesson). If your context names a goal this task is for, keep its steps current with Wren's update_goal tool (mcp__wren__update_goal).");
   return notes;
 }
 
@@ -153,6 +161,10 @@ function titleFor(name: string, input: Record<string, unknown>): string {
       return describeCall('task.schedule', { when: String(input.when ?? ''), task: String(input.task ?? ''), title: String(input.title ?? '') });
     case SECRET_TOOL:
       return describeCall('task.request_secret', { name: String(input.name ?? '') });
+    case LESSON_TOOL:
+      return describeCall('memory.add_lesson', { lesson: String(input.lesson ?? '') });
+    case GOAL_TOOL:
+      return describeCall('task.update_goal', {});
     default:
       return name;
   }
@@ -240,6 +252,9 @@ export async function runClaudeCode(run: EngineRun, inFolders: (p: string) => bo
       if (tool_name === PAGE_TOOL) return { allow: true };
       // Asking for a secret is the user's own card: they answer it there.
       if (tool_name === SECRET_TOOL) return { allow: true };
+      // The agent's playbook and the user's goal are Wren's own records: nothing on the computer changes.
+      if (tool_name === LESSON_TOOL) return { allow: true };
+      if (tool_name === GOAL_TOOL) return run.goal ? { allow: true } : { allow: false, message: 'This task isn’t for one of the user’s goals.' };
       const m = mapTool(tool_name, input);
       const d = await decide(run, writer, { callId: tool_use_id ?? `perm-${Date.now()}`, name: m.name, args: m.args, title: titleFor(tool_name, input), paths: m.paths.filter(Boolean) }, inFolders, signal);
       if (d.allow && tool_name === OPEN_TOOL) allowedOpens.push(openKey(m.args));
@@ -293,6 +308,26 @@ export async function runClaudeCode(run: EngineRun, inFolders: (p: string) => bo
         }
       },
       onSecret: (req) => secretThroughWren(run, writer, req),
+      onLesson: async ({ lesson }) => {
+        const line = cleanLesson(lesson);
+        if (!line) return { text: 'No lesson given.', isError: true };
+        try {
+          const r = await run.store.addLesson(line);
+          return r === 'added' ? { text: 'Added to your playbook.' } : r === 'duplicate' ? { text: 'That’s already in your playbook.' } : { text: 'Your playbook is full (8,000 characters). Ask the user to tidy it on your page in Wren before adding more.', isError: true };
+        } catch (e) {
+          return { text: `It couldn’t be written: ${(e as Error).message}`, isError: true };
+        }
+      },
+      onGoal: async ({ args }) => {
+        if (!run.goal) return { text: 'This task isn’t for one of the user’s goals.', isError: true };
+        const u = goalUpdate(args);
+        try {
+          const r = await run.store.updateGoal(u);
+          return 'error' in r ? { text: r.error, isError: true } : { text: `Goal updated: ${goalProgress(u.steps)}${u.status === 'done' ? ', marked done' : ''}.` };
+        } catch (e) {
+          return { text: `It couldn’t be updated: ${(e as Error).message}`, isError: true };
+        }
+      },
     },
   );
 
@@ -308,7 +343,7 @@ export async function runClaudeCode(run: EngineRun, inFolders: (p: string) => bo
     // The approval server gets a sandbox profile that can read that folder (see SHELL_PREFIX).
     mkdirSync(privateDir, { recursive: true, mode: 0o700 });
     const approvalFile = join(privateDir, 'approval.json');
-    writeFileSync(approvalFile, JSON.stringify({ url: bridge.url, token: bridge.token, askable: run.askable ?? [] }), { mode: 0o600 });
+    writeFileSync(approvalFile, JSON.stringify({ url: bridge.url, token: bridge.token, askable: run.askable ?? [], goal: !!run.goal }), { mode: 0o600 });
     const serverEnv: Record<string, string> = { ELECTRON_RUN_AS_NODE: '1', WREN_APPROVAL_FILE: approvalFile };
     if (hasSeatbelt()) serverEnv.WREN_APPROVAL_SB = approvalServerProfile(allowedRoots(run.folders), dataDir(), appPaths(approveScript), privateDir);
     const mcpFile = join(privateDir, 'mcp.json');
