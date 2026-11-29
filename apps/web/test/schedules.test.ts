@@ -30,6 +30,17 @@ describe('schedules', () => {
   it('accepts ordinary schedules', () => {
     for (const c of ['*/15 * * * *', '0 9 * * 1-5', '30 7 * * *', '0 */6 * * *', '0 9 1 * *']) expect(() => validateCron(c, 'Australia/Melbourne')).not.toThrow();
   });
+  it('finds a short gap where the clocks change, and from 23:xx to 00:xx on two days in a row', () => {
+    // The night Melbourne's clocks go forward (4 Oct 2026), 1:55 is followed by 3:05; 1:50 to 3:05 is 15 minutes.
+    const spring = new Date('2026-09-20T05:00:00Z');
+    expect(() => validateCron('5,55 1,3 * * *', 'Australia/Melbourne', spring)).toThrow(/at most every 15 minutes/);
+    expect(() => validateCron('5,50 1,3 * * *', 'Australia/Melbourne', spring)).not.toThrow();
+    // 23:55 to 00:05: the 31st and the 1st, Saturday and Sunday, but never Sunday and Tuesday.
+    const now = new Date('2026-11-29T00:00:00Z');
+    expect(() => validateCron('5,55 0,23 1,31 * *', 'UTC', now)).toThrow(/at most every 15 minutes/);
+    expect(() => validateCron('5,55 0,23 * * 0,6', 'UTC', now)).toThrow(/at most every 15 minutes/);
+    expect(() => validateCron('5,55 0,23 * * 0,2', 'UTC', now)).not.toThrow();
+  });
   it('spaces runs at least 15 minutes apart when it runs them', () => {
     const slot = new Date('2026-10-06T12:00:00Z');
     // On time, a quarter-hourly schedule keeps its rhythm.

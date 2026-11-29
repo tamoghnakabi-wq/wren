@@ -108,6 +108,11 @@ export function nextRun(cron: string, timezone: string, from = new Date()): Date
 
 /** Schedules run at most this often. */
 const MIN_GAP_MS = 15 * 60 * 1000;
+const MINUTE_MS = 60_000;
+const HOUR_MS = 3_600_000;
+const DAY_MS = 86_400_000;
+/** Saving checks the gaps between runs this many days ahead. */
+const CHECK_DAYS = 400;
 
 /** Whether this is a time zone the server knows (cron-parser reports an unknown one as "unhandled timestamp"). */
 export function knownTimeZone(timezone: string): boolean {
@@ -119,20 +124,97 @@ export function knownTimeZone(timezone: string): boolean {
   }
 }
 
+/**
+ * Checks a repeating schedule: a known time zone, 5 fields, and every gap between runs over the
+ * coming year at least 15 minutes, not just the next one ("0,1 0,12 * * *" looks like twice a day
+ * from just after midnight, but runs at 12:00 and again at 12:01).
+ *
+ * The gaps are worked out from the fields rather than by walking a year of runs one at a time,
+ * which took seconds (cron-parser works out the zone's offset at every step). Away from a clock
+ * change, runs follow the wall clock, so the gaps are those between the minutes of an hour, from
+ * an hour's last minute to the next hour's first, and from 23:xx to 00:xx on two days in a row
+ * that both run. Around each clock change in the year, cron-parser's own runs are walked, since
+ * they don't follow the wall clock there: "5,55 1,3 * * *" runs at 1:55 and then 3:05 the night
+ * Melbourne's clocks go forward.
+ */
 export function validateCron(cron: string, timezone: string, from = new Date()) {
   if (!knownTimeZone(timezone)) throw new HttpError(400, 'Unknown time zone.', 'invalid');
   if (cron.trim().split(/\s+/).length !== 5) throw new HttpError(400, 'Use a 5-field cron expression (minute hour day month weekday).', 'invalid');
-  // Every gap over the coming year, not just the next one: "0,1 0,12 * * *" looks like twice a
-  // day from just after midnight, but runs at 12:00 and again at 12:01.
-  nextRun(cron, timezone, from); // reports an invalid expression
-  const it = CronExpressionParser.parse(cron, { tz: timezone, currentDate: from });
-  let prev = it.next().getTime();
-  const end = prev + 400 * 86_400_000;
-  for (let i = 0; i < 6000 && prev < end; i++) {
-    const next = it.next().getTime();
-    if (next - prev < MIN_GAP_MS) throw new HttpError(400, 'Schedules can run at most every 15 minutes.', 'invalid');
-    prev = next;
+  const first = nextRun(cron, timezone, from).getTime(); // reports an invalid expression
+  const end = first + CHECK_DAYS * DAY_MS;
+  const tooOften = () => new HttpError(400, 'Schedules can run at most every 15 minutes.', 'invalid');
+  const { minute, hour } = CronExpressionParser.parse(cron, { tz: timezone }).fields;
+  const minutes = minute.values; // in order, no repeats (cron-parser refuses them)
+  const hours = new Set<number>(hour.values);
+  for (let i = 1; i < minutes.length; i++) if ((minutes[i] - minutes[i - 1]) * MINUTE_MS < MIN_GAP_MS) throw tooOften();
+  const offset = offsetIn(timezone);
+  if ((60 - minutes[minutes.length - 1] + minutes[0]) * MINUTE_MS < MIN_GAP_MS) {
+    // An hour's last run is too close to the next hour's first.
+    for (let h = 0; h < 23; h++) if (hours.has(h) && hours.has(h + 1)) throw tooOften();
+    if (hours.has(23) && hours.has(0)) {
+      // 23:xx to 00:xx, on two days in a row that both run (the days are read as UTC dates).
+      const days = CronExpressionParser.parse(cron, { tz: 'UTC' });
+      const firstDay = Math.floor((first + offset(first)) / DAY_MS);
+      let runs = false;
+      for (let d = firstDay; d <= firstDay + CHECK_DAYS + 1; d++) {
+        const before = runs;
+        runs = days.includesDate(new Date(d * DAY_MS + minutes[0] * MINUTE_MS));
+        if (runs && before) throw tooOften();
+      }
+    }
   }
+  for (const { at, shift } of clockChanges(offset, first - DAY_MS, end + DAY_MS)) {
+    // The runs a change moves are within `shift` of it; two hours more covers cron-parser's
+    // handling of the hours either side and a gap with a run outside them.
+    const reach = shift + 2 * HOUR_MS;
+    const it = CronExpressionParser.parse(cron, { tz: timezone, currentDate: new Date(at - reach) });
+    let prev = it.next().getTime();
+    while (prev < at + reach) {
+      const next = it.next().getTime();
+      if (next - prev < MIN_GAP_MS) throw tooOften();
+      prev = next;
+    }
+  }
+}
+
+/** The UTC offset of `timezone` (ms) at an instant. */
+function offsetIn(timezone: string): (t: number) => number {
+  const format = new Intl.DateTimeFormat('en-US', {
+    timeZone: timezone,
+    hourCycle: 'h23',
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: 'numeric',
+    second: 'numeric',
+  });
+  return (t) => {
+    const p: Record<string, number> = {};
+    for (const { type, value } of format.formatToParts(t)) p[type] = Number(value);
+    return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - Math.floor(t / 1000) * 1000;
+  };
+}
+
+/** Where the offset changes between `start` and `end`, to the minute, and by how much (ms). */
+function clockChanges(offset: (t: number) => number, start: number, end: number): { at: number; shift: number }[] {
+  const changes: { at: number; shift: number }[] = [];
+  // A day at a time: clocks change months apart.
+  let before = offset(start);
+  for (let t = start; t < end; t += DAY_MS) {
+    const after = offset(t + DAY_MS);
+    if (after === before) continue;
+    let lo = t;
+    let hi = t + DAY_MS;
+    while (hi - lo > MINUTE_MS) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (offset(mid) === before) lo = mid;
+      else hi = mid;
+    }
+    changes.push({ at: hi, shift: Math.abs(after - before) });
+    before = after;
+  }
+  return changes;
 }
 
 /**
