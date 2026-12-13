@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import readline from 'node:readline';
 import type { LoopOutcome } from '@wren/core';
 import { dataDir } from '../main/config';
+import { hasSeatbelt } from '../main/sandbox';
 import { decide, effortFlag, finishEngine, spawnEngine, startApprovalBridge, stopEngine, TimelineWriter, type EngineRun } from './common';
 import { engineProgram } from './program';
 
@@ -66,11 +67,18 @@ const GROK_TOOLS: Record<string, 'shell' | 'write' | 'read' | 'list' | 'fetch' |
   get_task_output: 'internal', task_output: 'internal', wait_tasks: 'internal', kill_task: 'internal', get_terminal_command_output: 'internal', kill_terminal_command: 'internal', bashoutput: 'internal', killshell: 'internal',
 };
 
-/** The path a Grok file tool names, under any of the keys its tools use. */
-const grokPath = (input: Record<string, unknown>) => {
-  const v = input.path ?? input.file_path ?? input.absolute_path ?? input.target_file ?? input.target_directory ?? input.dir_path ?? input.directory;
-  return typeof v === 'string' ? v : '';
+/** All path-like inputs a Grok file tool may name, under any of the keys its tools use. */
+const grokPaths = (input: Record<string, unknown>): string[] => {
+  const out: string[] = [];
+  for (const k of ['path', 'file_path', 'absolute_path', 'target_file', 'target_directory', 'dir_path', 'directory', 'cwd', 'root', 'search_path']) {
+    if (typeof input[k] === 'string' && input[k]) out.push(input[k] as string);
+  }
+  if (Array.isArray(input.paths)) {
+    for (const p of input.paths) if (typeof p === 'string' && p) out.push(p);
+  }
+  return [...new Set(out)];
 };
+const grokPath = (input: Record<string, unknown>) => grokPaths(input)[0] ?? '';
 
 /**
  * What a Grok tool call is to Wren's policy, for the PreToolUse hook: exact names only. A shell call without a
@@ -81,17 +89,18 @@ export function grokHookTool(name: string, input: Record<string, unknown>): { na
   const unknown = { name: `grok.${name}`, args: input, paths: [] as string[], title: name };
   if (name.includes('__')) return { name: `mcp_${name}`, args: input, paths: [], title: name };
   const kind = GROK_TOOLS[name.toLowerCase()];
-  const path = grokPath(input);
+  const paths = grokPaths(input);
+  const path = paths[0] ?? '';
   const command = typeof input.command === 'string' ? input.command : Array.isArray(input.command) && input.command.every((w) => typeof w === 'string') ? (input.command as string[]).join(' ') : '';
   switch (kind) {
     case 'shell':
       return command.trim() ? { name: 'computer.shell', args: { command }, paths: [], title: `Run \`${command.slice(0, 120)}\`` } : unknown;
     case 'write':
-      return path ? { name: 'computer.write_file', args: { path }, paths: [path], title: `Edit ${path}` } : unknown;
+      return path ? { name: 'computer.write_file', args: { path }, paths, title: `Edit ${path}` } : unknown;
     case 'read':
-      return path ? { name: 'computer.read_file', args: { path }, paths: [path], title: `${name} ${path}` } : unknown;
+      return path ? { name: 'computer.read_file', args: { path }, paths, title: `${name} ${path}` } : unknown;
     case 'list':
-      return { name: 'computer.list_files', args: { path }, paths: path ? [path] : [], title: `${name} ${path}`.trim() };
+      return { name: 'computer.list_files', args: { path }, paths, title: `${name} ${path}`.trim() };
     case 'fetch': {
       const url = String(input.url ?? input.query ?? '');
       return { name: 'web.fetch', args: { url }, paths: [], title: `${name} ${url}`.trim() };
@@ -145,9 +154,9 @@ export async function runGrokBuild(run: EngineRun, inFolders: (p: string) => boo
   const bridge = await startApprovalBridge(async ({ tool_name, input, tool_use_id, signal }) => {
     promptWork++; // a tool is about to run
     const m = grokHookTool(String(tool_name), input && typeof input === 'object' ? input : {});
-    // Grok's own bookkeeping, and a listing with no path (its working folder), need no decision, but a stopped
-    // run still gets none (W-122).
-    if (m.internal || (m.name === 'computer.list_files' && !m.paths.length)) return run.signal.aborted || signal.aborted ? { allow: false, message: 'Stopped by the user.' } : { allow: true };
+    // Grok's own bookkeeping, and a sandboxed listing with no path (its working folder), need no decision,
+    // but a stopped run still gets none (W-122). Without a sandbox, pathless listings still go through decide().
+    if (m.internal || (m.name === 'computer.list_files' && !m.paths.length && hasSeatbelt())) return run.signal.aborted || signal.aborted ? { allow: false, message: 'Stopped by the user.' } : { allow: true };
     return decide(run, writer, { callId: tool_use_id ?? `hook-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, name: m.name, args: m.args, title: m.title, paths: m.paths }, inFolders, signal);
   });
   // In Wren's data folder, which no agent can write (W-128): in a temp folder another task's command could

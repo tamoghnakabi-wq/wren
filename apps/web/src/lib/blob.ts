@@ -22,7 +22,10 @@ export interface ArtifactInput {
   leaseId?: string;
 }
 
-const safeName = (n: string) => n.replace(/[^\w.\- ()]+/g, '_').slice(-120) || 'file';
+const safeName = (n: string) => {
+  const cleaned = n.replace(/[^\w.\- ()]+/g, '_').slice(-120).trim();
+  return !cleaned || cleaned === '.' || cleaned === '..' ? 'file' : cleaned;
+};
 
 export async function saveArtifact(a: ArtifactInput): Promise<{ id: string; name: string; size: number; mime: string }> {
   const id = randomUUID();
@@ -100,12 +103,14 @@ export async function finishUpload(a: Omit<ArtifactInput, 'data' | 'mime'> & { i
     throw e;
   });
   if (!stored) throw new HttpError(400, 'The file didn’t arrive. Attach it again.', 'upload_missing');
+  const sql = db();
   if (stored.size > a.maxBytes) {
-    await deleteArtifactBlob(path);
+    // Only delete if this path is actually a pending upload we handed out (never a live existing artifact).
+    const [pending] = await sql`delete from public.external_cleanups where kind = 'blob' and ref = ${path} and last_error = ${PENDING_UPLOAD} returning id`;
+    if (pending) await deleteArtifactBlob(path);
     throw new HttpError(413, `Files can be up to ${Math.round(a.maxBytes / (1024 * 1024))} MB.`, 'too_large');
   }
   const mime = stored.contentType && stored.contentType !== 'application/octet-stream' ? stored.contentType : guessMime(name);
-  const sql = db();
   const out = await sql.begin(async (tx) => {
     // Only a place Wren handed out, and not one the cron is about to clear (it takes those that are due).
     const pending = await tx`

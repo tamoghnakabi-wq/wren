@@ -40,7 +40,7 @@ export function createModelClient(o: ClientOptions): ModelClient {
       return new ResponsesClient({ origin: o.source, baseUrl: PROVIDER_BASE.gateway, headers: bearer, namespaces: false, loadImage: o.loadImage, fetch: o.fetch });
     case 'anthropic': {
       if (typeof o.credential !== 'string') throw new Error('Anthropic requires an API key.');
-      return new AnthropicClient({ apiKey: o.credential, loadImage: o.loadImage });
+      return new AnthropicClient({ apiKey: o.credential, loadImage: o.loadImage, fetch: o.fetch });
     }
     case 'local':
       return new ChatClient({ origin: 'local', baseUrl: o.baseUrl ?? 'http://127.0.0.1:1234/v1', loadImage: o.loadImage, fetch: o.fetch, vision: true });
@@ -81,7 +81,7 @@ export async function listModels(source: ModelSource, credential: string, f: typ
       return { id: m.id, name: m.display_name ?? m.id, ...(efforts ? { efforts } : {}) };
     });
   }
-  const base = source === 'local' ? baseUrl ?? 'http://127.0.0.1:1234/v1' : PROVIDER_BASE[source];
+  const base = (source === 'local' ? baseUrl ?? 'http://127.0.0.1:1234/v1' : PROVIDER_BASE[source]).replace(/\/+$/, '');
   const res = await f(`${base}/models`, { headers: credential ? { authorization: `Bearer ${credential}` } : {} });
   if (!res.ok) throw new Error(await errorText(res));
   const j = (await res.json()) as { data?: { id: string; name?: string; type?: string }[]; models?: { slug: string; display_name?: string; visibility?: string; supported_reasoning_levels?: unknown }[] };

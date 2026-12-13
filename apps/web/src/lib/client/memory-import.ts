@@ -9,7 +9,8 @@ export const IMPORT_MAX = 40;
 const MAX_CHARS = 600;
 
 /** Lines that look like they carry a secret: listed, but not ticked. */
-const SECRETISH = /\b(sk-[a-z0-9]|ghp_|gho_|github_pat_|xox[bp]-|AKIA[0-9A-Z]{8}|AIza[0-9A-Za-z_-]{10})|\b(password|passcode|pin|cvv|api key|secret key|token)\s*(is|:|=)/i;
+const SECRETISH =
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|\bBearer\s+[A-Za-z0-9._-]{16,}|\b(sk-[a-z0-9_-]{8,}|sk_(live|test)_[a-z0-9]{10,}|rk_(live|test)_[a-z0-9]{10,}|xai-[a-z0-9_-]{10,}|gh[pous]_[a-z0-9]{10,}|github_pat_[a-z0-9_]{10,}|glpat-[a-z0-9_-]{10,}|npm_[a-z0-9]{10,}|xox[baprs]-[a-z0-9-]{8,}|AKIA[0-9A-Z]{8,}|AIza[0-9A-Za-z_-]{10,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{6,})|\b(password|passcode|pin|cvv|api key|secret key|token)\s*(\bis\b|:|=)/i;
 
 export interface FoundMemory {
   text: string;

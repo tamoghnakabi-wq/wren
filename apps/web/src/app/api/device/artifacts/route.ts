@@ -2,7 +2,7 @@ import { PAGE_MAX_BYTES } from '@wren/core';
 import { HttpError, requireDevice } from '@/lib/auth';
 import { DEVICE_UPLOAD_BYTES, guessMime, saveArtifact } from '@/lib/blob';
 import { db } from '@/lib/db';
-import { json, route } from '@/lib/http';
+import { json, route, uuid } from '@/lib/http';
 
 // Files shared by a desktop run (share_file, screenshots, pages), up to 50 MB. On Vercel a request carries at
 // most 4.5 MB, so the app (0.1.41+) sends larger files through /api/device/artifacts/upload.
@@ -12,7 +12,7 @@ export const POST = route(async (req) => {
   const device = await requireDevice(req);
   const form = await req.formData().catch(() => null);
   const file = form?.get('file');
-  const runId = String(form?.get('runId') ?? '');
+  const runId = uuid.parse(String(form?.get('runId') ?? ''));
   const asked = String(form?.get('kind') ?? 'file');
   const kind = asked === 'screenshot' ? 'screenshot' : asked === 'page' ? 'page' : 'file';
   if (!(file instanceof File)) throw new HttpError(400, 'Attach a file.', 'invalid');

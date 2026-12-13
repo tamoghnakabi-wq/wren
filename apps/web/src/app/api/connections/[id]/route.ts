@@ -26,7 +26,7 @@ export const POST = route<Ctx>(async (req, ctx) => {
   let error: string | null = null;
   try {
     if (c.provider === 'github') {
-      const res = await fetch('https://api.github.com/user', { headers: { authorization: `Bearer ${s?.secret}`, 'user-agent': 'wren-agent' } });
+      const res = await fetch('https://api.github.com/user', { headers: { authorization: `Bearer ${s?.secret}`, 'user-agent': 'wren-agent' }, signal: AbortSignal.timeout(15_000) });
       if (!res.ok) throw new Error(`GitHub returned ${res.status}`);
     } else if (c.provider === 'mcp') {
       await probeMcp(c.config.url, s?.secret);

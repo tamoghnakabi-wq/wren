@@ -323,9 +323,15 @@ function SearchButton() {
 function SidebarContent({ collapsible = false }: { collapsible?: boolean }) {
   const pathname = usePathname();
   const router = useRouter();
-  const { agents, active, devices, email, profile } = useApp();
+  const { agents, agentsLoading, active, approvals, devices, email, profile } = useApp();
   const inbox = useInboxCount();
-  const liveAgents = new Map(active.map((s) => [s.agent_id, s.status === 'waiting' ? ('waiting' as const) : ('running' as const)]));
+  const asked = new Set(approvals.map((a) => a.session_id));
+  const liveAgents = new Map<string, 'waiting' | 'running'>();
+  for (const s of active) {
+    if (s.archived_at || s.status === 'paused') continue;
+    if (s.status === 'waiting' || asked.has(s.id)) liveAgents.set(s.agent_id, 'waiting');
+    else if (!liveAgents.has(s.agent_id)) liveAgents.set(s.agent_id, 'running');
+  }
   const online = devices.filter(isLiveDevice);
   const deviceLabel = online.length ? online.map((d) => d.name).join(', ') : `${devices.length} computer${devices.length > 1 ? 's' : ''} offline`;
 
@@ -392,7 +398,7 @@ function SidebarContent({ collapsible = false }: { collapsible?: boolean }) {
             <span className="truncate rail:sr-only">{a.name}</span>
           </Link>
         ))}
-        {!agents.length && <p className="px-3 py-1 text-[13px] text-faint rail:sr-only">No agents yet.</p>}
+        {!agents.length && !agentsLoading && <p className="px-3 py-1 text-[13px] text-faint rail:sr-only">No agents yet.</p>}
       </div>
       <div className="border-t border-border p-3 rail:px-2.5">
         {devices.length > 0 && (

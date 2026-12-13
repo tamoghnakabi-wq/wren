@@ -123,4 +123,28 @@ describe('Grok Build plan limits', () => {
       ],
     });
   });
+
+  it('ignores prototype keys and non-finite window durations across all parsers (0.1.58)', () => {
+    expect(parseClaudeLimits(ok({ subscription_type: 'constructor', rate_limits_available: false })).plan).toBe('Constructor');
+    expect(parseClaudeLimits(ok({ subscription_type: 'toString', rate_limits_available: false })).plan).toBe('Tostring');
+    const codex = parseCodexLimits({
+      rateLimits: {
+        limitId: 'codex',
+        limitName: null,
+        planType: 'constructor',
+        primary: { usedPercent: 10, windowDurationMins: Number.POSITIVE_INFINITY, resetsAt: Number.NaN },
+        secondary: null,
+      },
+    });
+    expect(codex.plan).toBe('Constructor');
+    expect(codex.windows[0]).toMatchObject({ minutes: null, label: 'Limit', resetsAt: null });
+    const grok = parseGrokUsage({
+      code: 0,
+      stdout: JSON.stringify({ plan: 'toString', limits: [{ kind: 'constructor', used_percent: 15 }] }),
+      stderr: '',
+    });
+    expect(grok.state).toBe('ok');
+    expect(grok.plan).toBe('Tostring');
+    expect(grok.windows[0]).toMatchObject({ label: 'Limit', minutes: null, used: 15 });
+  });
 });

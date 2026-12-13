@@ -108,7 +108,8 @@ const PREFIX_VARS = [...BASE_VAR_NAMES, 'TMUX_TMPDIR', 'DOCKER_HOST', 'DOCKER_CO
 export const SHELL_PREFIX = `#!/bin/sh
 # Written by Wren: runs one command from Claude Code inside Wren's sandbox, with a minimal environment.
 p="$WREN_SHELL_SB"
-unset WREN_SHELL_SB
+sf="\${WREN_SECRET_ENV_FILE-}"
+unset WREN_SHELL_SB WREN_SECRET_ENV_FILE
 [ -n "$p" ] || { echo "Wren: sandbox profile missing, so the command was not run." >&2; exit 126; }
 case "$SHELL" in /bin/zsh|/bin/bash) sh="$SHELL" ;; *) sh=/bin/zsh ;; esac
 cmd="$1"
@@ -123,10 +124,14 @@ done
 # Commands never have it, and one already inside a sandbox can't start another (W-121).
 if [ -n "\${WREN_APPROVAL_SB-}" ]; then
   p="$WREN_APPROVAL_SB"
+  sf=""
   for v in WREN_APPROVAL_FILE ELECTRON_RUN_AS_NODE; do
     eval "isset=\\\${$v+1}; val=\\\${$v-}"
     [ -n "$isset" ] && set -- "$@" "$v=$val"
   done
+fi
+if [ -n "$sf" ]; then
+  exec /usr/bin/env -i "$@" SHELL="$sh" WREN_AGENT=1 /usr/bin/sandbox-exec -p "$p" "$sh" -c 'if [ -r "$1" ]; then . "$1"; fi; __wren_cmd="$2"; shift 2; eval "$__wren_cmd"' "$sh" "$sf" "$cmd"
 fi
 exec /usr/bin/env -i "$@" SHELL="$sh" WREN_AGENT=1 /usr/bin/sandbox-exec -p "$p" "$sh" -c "$cmd"
 `;

@@ -155,7 +155,7 @@ export function parseTarget(raw: string): { version: string; path: string; query
   return { version: v ? v[0] : '', path: v ? full.slice(v[0].length) : full, query: q < 0 ? '' : raw.slice(q) };
 }
 
-type Kind = 'read' | 'write' | 'create' | 'update' | 'start' | 'use' | 'attach' | 'exec-create' | 'exec' | 'exec-start' | 'volume-create' | 'build' | 'buildkit';
+type Kind = 'read' | 'write' | 'commit' | 'create' | 'update' | 'start' | 'use' | 'attach' | 'exec-create' | 'exec' | 'exec-start' | 'volume-create' | 'build' | 'buildkit';
 export interface Route {
   kind: Kind;
   container?: string;
@@ -190,7 +190,7 @@ const ROUTES: [string, RegExp, Kind, 'container' | 'exec' | undefined][] = (
     ['DELETE', `/images/${IMG}`, 'write'],
     ['POST', '/build', 'build'],
     ['POST', '/build/(prune|cancel)', 'write'],
-    ['POST', '/commit', 'write'],
+    ['POST', '/commit', 'commit'],
     ['GET', '/networks', 'read'],
     ['GET', `/networks/${N}`, 'read'],
     ['POST', '/networks/(create|prune)', 'write'],
@@ -240,6 +240,12 @@ export function hostConfigProblem(hc: unknown, existing = false): string | null 
   }
   const ipc = val(hc, 'IpcMode');
   if (!unset(ipc) && !['private', 'shareable', 'none'].includes(String(ipc))) return `IpcMode ${String(ipc)} isn’t allowed`;
+  const netMode = val(hc, 'NetworkMode');
+  if (!unset(netMode)) {
+    if (typeof netMode !== 'string') return 'NetworkMode isn’t text';
+    const nm = netMode.trim().toLowerCase();
+    if (nm === 'host' || nm.startsWith('container:')) return `NetworkMode ${netMode} isn’t allowed`;
+  }
   const cgroupns = val(hc, 'CgroupnsMode');
   if (!unset(cgroupns) && cgroupns !== 'private') return `CgroupnsMode ${String(cgroupns)} isn’t allowed`;
   const runtime = val(hc, 'Runtime');
@@ -597,11 +603,35 @@ export async function startDockerBroker(o: BrokerOptions): Promise<{ path: strin
     const to = (path: string) => `${t.version}${path}${t.query}`;
     switch (route.kind) {
       case 'read':
-      case 'write':
+      case 'write': {
+        if (route.container) {
+          const c = await checkContainer(route.container, false);
+          if ('problem' in c) return refuse(res, c.status, c.problem);
+          const rewritten = t.path.replace(new RegExp(`^/containers/${route.container.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=/|$)`), `/containers/${c.id}`);
+          return forward(req, res, to(rewritten));
+        }
         return forward(req, res, to(t.path));
+      }
+      case 'commit': {
+        const q = new URLSearchParams(t.query.replace(/^\?/, ''));
+        const refs = [...q.entries()].filter(([k]) => k.toLowerCase() === 'container').map(([, v]) => v);
+        if (refs.length !== 1 || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(refs[0])) return refuse(res, 400, 'commit requires a single valid container id');
+        const c = await checkContainer(refs[0], false);
+        if ('problem' in c) return refuse(res, c.status, c.problem);
+        const rewritten = new URLSearchParams();
+        for (const [k, v] of q.entries()) rewritten.append(k, k.toLowerCase() === 'container' ? c.id : v);
+        return forward(req, res, `${t.version}${t.path}?${rewritten.toString()}`);
+      }
       case 'build': {
         const p = buildProblem(t.query);
-        return p ? refuse(res, 403, p) : forward(req, res, to(t.path));
+        if (p) return refuse(res, 403, p);
+        const q = new URLSearchParams(t.query.replace(/^\?/, ''));
+        const versions = [...q.entries()].filter(([k]) => k.toLowerCase() === 'version').map(([, v]) => v);
+        if (versions.some((v) => v === '2')) {
+          const bk = buildkitProblem(home);
+          if (bk) return refuse(res, 403, bk);
+        }
+        return forward(req, res, to(t.path));
       }
       case 'create': {
         const body = parseStrictJson((await readBody(req)).toString('utf8'));
@@ -612,7 +642,10 @@ export async function startDockerBroker(o: BrokerOptions): Promise<{ path: strin
         // Resources and the restart policy, which share names with what create checks (Devices, CgroupParent…).
         const body = parseStrictJson((await readBody(req)).toString('utf8'));
         const p = hostConfigProblem(body);
-        return p ? refuse(res, 403, p) : forward(req, res, to(t.path), Buffer.from(JSON.stringify(body)));
+        if (p) return refuse(res, 403, p);
+        const c = await checkContainer(route.container!, false);
+        if ('problem' in c) return refuse(res, c.status, c.problem);
+        return forward(req, res, to(`/containers/${c.id}/update`), Buffer.from(JSON.stringify(body)));
       }
       case 'volume-create': {
         const body = parseStrictJson((await readBody(req)).toString('utf8'));
@@ -668,11 +701,19 @@ export async function startDockerBroker(o: BrokerOptions): Promise<{ path: strin
     if (!t || !route || !['attach', 'exec-start', 'buildkit'].includes(route.kind)) return deny(403, `${req.method} ${t?.path ?? req.url} can’t be a stream`);
     let path = t.path;
     if (route.kind === 'attach') {
+      // Attach without stream=1 returns 200 OK instead of upgrading to a raw stream (which would leave HTTP/1.1 framing open).
+      const q = new URLSearchParams(t.query.replace(/^\?/, ''));
+      const streams = [...q.entries()].filter(([k]) => k.toLowerCase() === 'stream').map(([, v]) => v.toLowerCase());
+      if (!streams.length || streams.some((v) => v !== '1' && v !== 'true')) return deny(403, 'attach streams must set stream=1');
       const c = await checkContainer(route.container!, false);
       if ('problem' in c) return deny(c.status, c.problem);
       path = path.replace(`/containers/${route.container}/`, `/containers/${c.id}/`);
     } else if (route.kind === 'exec-start') {
-      if (!execs.has(route.exec!)) return deny(403, 'that exec wasn’t made through Wren for this task');
+      const containerId = execs.get(route.exec!);
+      if (!containerId) return deny(403, 'that exec wasn’t made through Wren for this task');
+      // Re-verify the container in case allowed folders changed after exec-create.
+      const c = await checkContainer(containerId, false);
+      if ('problem' in c) return deny(c.status, c.problem);
     } else {
       const p = buildkitProblem(home);
       if (p) return deny(403, p);
@@ -698,11 +739,16 @@ export async function startDockerBroker(o: BrokerOptions): Promise<{ path: strin
       : Buffer.alloc(0);
     let got = Buffer.concat([fromReq, head]);
     socket.pause();
+    const bodyDeadline = Date.now() + 10_000;
     while (got.length < length) {
+      const waitMs = bodyDeadline - Date.now();
+      if (waitMs <= 0) return deny(408, 'stream body timed out');
       const more = await new Promise<Buffer | null>((resolve) => {
+        const timer = setTimeout(() => (cleanup(), resolve(null)), waitMs);
         const onData = (c: Buffer) => (cleanup(), resolve(c));
         const onEnd = () => (cleanup(), resolve(null));
         const cleanup = () => {
+          clearTimeout(timer);
           socket.off('data', onData);
           socket.off('end', onEnd);
           socket.off('close', onEnd);
@@ -718,6 +764,17 @@ export async function startDockerBroker(o: BrokerOptions): Promise<{ path: strin
     }
     const body = got.subarray(0, length);
     const rest = got.subarray(length);
+    if (route.kind === 'exec-start') {
+      // Detached exec returns 200 OK on the same HTTP/1.1 connection instead of hijacking, which would allow smuggling.
+      let parsed: unknown;
+      try {
+        parsed = body.length ? parseStrictJson(body.toString('utf8')) : null;
+      } catch (e) {
+        return deny(400, (e as Error).message);
+      }
+      if (!isObj(parsed)) return deny(400, 'exec start needs a JSON object body');
+      if (val(parsed, 'Detach') === true) return deny(403, 'detached exec isn’t allowed on a stream');
+    }
     let up: Socket;
     try {
       up = connect(upstreamPath());
@@ -734,9 +791,11 @@ export async function startDockerBroker(o: BrokerOptions): Promise<{ path: strin
     socket.on('error', () => up.destroy());
     up.write(lines.join('\r\n') + '\r\n\r\n');
     if (body.length) up.write(body);
-    // Docker's answer head, before anything else of the client's goes on.
+    // Docker's answer head, before anything else of the client's goes on. Only 101 Switching Protocols
+    // upgrades the connection into a raw stream; never pipe client bytes on a 200 OK HTTP/1.1 response.
     let answer = Buffer.alloc(0);
     const ok = await new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => done(false), 30_000);
       const onData = (c: Buffer) => {
         answer = Buffer.concat([answer, c]);
         const end = answer.indexOf('\r\n\r\n');
@@ -745,9 +804,10 @@ export async function startDockerBroker(o: BrokerOptions): Promise<{ path: strin
           return;
         }
         const status = Number(/^HTTP\/1\.[01] (\d{3})/.exec(answer.toString('latin1'))?.[1]);
-        done(status === 101 || status === 200);
+        done(status === 101);
       };
       const done = (v: boolean) => {
+        clearTimeout(timer);
         up.off('data', onData);
         up.off('close', onClose);
         up.pause();

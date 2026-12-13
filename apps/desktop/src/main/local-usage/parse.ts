@@ -30,8 +30,13 @@ export interface UsageRec {
 type Obj = Record<string, unknown>;
 const obj = (v: unknown): Obj | null => (typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Obj) : null);
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
-/** A token count: whole, finite, not negative. Anything else is 0. */
-export const count = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.trunc(v) : 0);
+/** Sanity upper bound on any single request's token count (prevents corrupt logs poisoning sums). */
+export const MAX_TOKENS = 1e12;
+/** Earliest plausible AI coding tool log timestamp (2020-01-01 UTC). */
+export const MIN_USAGE_TS = Date.UTC(2020, 0, 1);
+
+/** A token count: whole, finite, positive, and within bounds. Anything else is 0. */
+export const count = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v > 0 && v <= MAX_TOKENS ? Math.trunc(v) : 0);
 const isoMs = (v: unknown): number | null => {
   if (typeof v !== 'string') return null;
   const t = Date.parse(v);
@@ -119,7 +124,8 @@ const sameUsage = (a: CodexUsage, b: CodexUsage) => a.input === b.input && a.cac
 const FORK_BURST_MS = 1000;
 const CODEX_MARKERS = /"(session_meta|turn_context|token_usage_record|token_count|thread_settings_applied)"/;
 
-export function codexText(text: string): UsageRec[] {
+/** Streaming parser for Codex rollout JSONL files so huge or compressed files never load whole into memory. */
+export function createCodexParser(): { feed: (line: string) => void; finish: () => UsageRec[] } {
   const out: UsageRec[] = [];
   let model = '';
   let session = '';
@@ -145,15 +151,15 @@ export function codexText(text: string): UsageRec[] {
     costUsd: null,
     key,
   });
-  for (const line of text.split('\n')) {
-    if (!CODEX_MARKERS.test(line)) continue;
+  const feed = (line: string) => {
+    if (!CODEX_MARKERS.test(line)) return;
     const o = parse(line);
     const p = obj(o?.payload);
-    if (!o || !p) continue;
+    if (!o || !p) return;
     const ts = isoMs(o.timestamp);
     if (o.type === 'session_meta') {
       // Only the first: later ones are copies of an ancestor's.
-      if (sawMeta) continue;
+      if (sawMeta) return;
       sawMeta = true;
       session = str(p.id) || str(p.session_id);
       const spawn = obj(obj(obj(p.source)?.subagent)?.thread_spawn);
@@ -161,19 +167,19 @@ export function codexText(text: string): UsageRec[] {
         copying = true;
         anchor = ts;
       }
-      continue;
+      return;
     }
     if (o.type === 'turn_context') {
       ledger = false;
       if (str(p.model)) model = str(p.model);
-      continue;
+      return;
     }
     if (p.type === 'thread_settings_applied') {
       const tier = obj(p.thread_settings)?.service_tier;
       speed = tier === 'priority' || tier === 'fast' ? 'fast' : tier === 'ultrafast' ? 'ultrafast' : 'standard';
-      continue;
+      return;
     }
-    if (ts === null || !model) continue;
+    if (ts === null || !model) return;
     // Still inside a fork's copied burst?
     let copied = false;
     if (copying) {
@@ -185,40 +191,46 @@ export function codexText(text: string): UsageRec[] {
     if (o.type === 'token_usage_record') {
       const u = codexUsage(p.usage);
       const id = str(p.response_id);
-      if (!u || u.input + u.output === 0) continue;
+      if (!u || u.input + u.output === 0) return;
       ledger = true;
       // Copies carry the parent's ids, so they dedupe; without an id a copy can't be told apart.
-      if (copied && !id) continue;
+      if (copied && !id) return;
       out.push(rec(ts, u, id ? `codex:${id}` : null));
-      continue;
+      return;
     }
-    if (p.type !== 'token_count') continue;
+    if (p.type !== 'token_count') return;
     const info = obj(p.info);
-    if (!info) continue;
+    if (!info) return;
     const last = codexUsage(info.last_token_usage);
     const sum = info.total_token_usage == null ? null : codexUsage(info.total_token_usage);
     if (sum) {
       const prev = running;
       running = sum;
       // With request records, snapshots only keep the running total.
-      if (ledger || copied) continue;
+      if (ledger || copied) return;
       // The same snapshot again.
-      if (prev && sameUsage(sum, prev)) continue;
+      if (prev && sameUsage(sum, prev)) return;
       // Counters that begin again at this request count it once; any other lower total is an older
       // snapshot replayed on resume.
       if (last !== null && sameUsage(sum, last)) {
         const sig = `${ts}|${JSON.stringify(last)}`;
-        if (starts.has(sig)) continue;
+        if (starts.has(sig)) return;
         starts.add(sig);
-      } else if (prev && (sum.input < prev.input || sum.output < prev.output)) continue;
+      } else if (prev && (sum.input < prev.input || sum.output < prev.output)) return;
     } else {
       const sig = JSON.stringify(last);
-      if (ledger || copied || sig === lastSig) continue;
+      if (ledger || copied || sig === lastSig) return;
       lastSig = sig;
     }
     if (last && last.input + last.output > 0) out.push(rec(ts, last, null));
-  }
-  return out.filter((r) => total(r) > 0);
+  };
+  return { feed, finish: () => out.filter((r) => total(r) > 0) };
+}
+
+export function codexText(text: string): UsageRec[] {
+  const parser = createCodexParser();
+  for (const line of text.split('\n')) parser.feed(line);
+  return parser.finish();
 }
 
 // ------------------------------------------------------------------ Grok Build
@@ -354,7 +366,7 @@ export function protoFields(b: Uint8Array): Fields {
 }
 const pNum = (f: Fields, n: number) => {
   const v = f.get(n)?.[0];
-  return typeof v === 'number' ? v : 0;
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.min(MAX_TOKENS, Math.trunc(v)) : 0;
 };
 const pBytes = (f: Fields, n: number) => {
   const v = f.get(n)?.[0];

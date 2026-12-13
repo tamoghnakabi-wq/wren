@@ -187,13 +187,18 @@ export class LocalHost implements ToolHost {
   // -------------------------------------------------------- shell
 
   private sandboxProfile(): string {
-    return seatbeltProfile(this.roots(), dataDir());
+    return seatbeltProfile(this.roots(), dataDir(), undefined, [], this.runId);
   }
 
   private async spawnShell(command: string, cwd: string, secrets?: Record<string, string>): Promise<ChildProcess> {
     // A minimal environment, never Wren's own (it may hold tokens or startup hooks): see agentEnv(). The task's
-    // secrets (task.request_secret) are added by their own names, which core's secretNameProblem allows.
-    const env = { ...agentEnv(process.env, await toolEnv()), ...taskSecretEnv(secrets) };
+    // secrets (task.request_secret) are added by their own names without clobbering existing OS/engine vars.
+    const env = agentEnv(process.env, await toolEnv());
+    const existing = new Set(Object.keys(env).map((k) => (process.platform === 'win32' ? k.toLowerCase() : k)));
+    for (const [k, v] of Object.entries(taskSecretEnv(secrets))) {
+      const key = process.platform === 'win32' ? k.toLowerCase() : k;
+      if (!existing.has(key)) env[k] = v;
+    }
     if (process.platform === 'win32') {
       // The command first puts itself in a Job Object, so whatever it starts ends with it (winjob.ts).
       return spawnContained(command, cwd, env);
@@ -265,7 +270,19 @@ export class LocalHost implements ToolHost {
     // Another task's job is not this task's to read or release (W-186).
     if (!job || job.runId !== this.runId) return { output: 'Unknown or finished job id.', isError: true };
     const until = Math.min(Date.now() + waitSec * 1000, ctx.deadline - 3000);
-    while (job.exit === null && Date.now() < until) await new Promise((r) => setTimeout(r, 500));
+    while (job.exit === null && Date.now() < until && !ctx.signal?.aborted) {
+      await new Promise<void>((resolve) => {
+        const done = () => {
+          clearTimeout(t);
+          ctx.signal?.removeEventListener('abort', done);
+          resolve();
+        };
+        const t = setTimeout(done, 500);
+        if (ctx.signal?.aborted) done();
+        else ctx.signal?.addEventListener('abort', done, { once: true });
+      });
+    }
+    if (ctx.signal?.aborted && job.exit === null) return { output: 'Stopped.', isError: true };
     if (job.exit !== null) {
       void release(id, job);
       return { output: `Job ${id} finished with exit code ${job.exit}.\n${tail(job.out)}` };

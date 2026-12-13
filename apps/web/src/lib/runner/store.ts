@@ -111,14 +111,15 @@ export class DbRunStore implements RunStore {
 
   /** A page the agent made (task.show_page): one of the task's files, of its own kind, shown sandboxed. */
   async savePage(page: { title: string; html: string }): Promise<{ id: string; name: string }> {
-    const a = await saveArtifact({ userId: this.r.userId, agentId: this.r.agentId, sessionId: this.r.sessionId, runId: this.r.runId, name: pageFileName(page.title), mime: 'text/html', data: Buffer.from(page.html, 'utf8'), kind: 'page', source: 'cloud', leaseId: this.r.leaseId });
+    const clean = await this.scrub(page);
+    const a = await saveArtifact({ userId: this.r.userId, agentId: this.r.agentId, sessionId: this.r.sessionId, runId: this.r.runId, name: pageFileName(clean.title), mime: 'text/html', data: Buffer.from(clean.html, 'utf8'), kind: 'page', source: 'cloud', leaseId: this.r.leaseId });
     return { id: a.id, name: a.name };
   }
 
   /** task.schedule, approved by the user: a one-off schedule for this agent, from this task. */
   async schedule(req: ScheduleRequest): Promise<ScheduleResult> {
-    await this.assertLease();
-    return createReminder({ userId: this.r.userId, agentId: this.r.agentId, sessionId: this.r.sessionId, ...req });
+    const clean = await this.scrub(req);
+    return createReminder({ userId: this.r.userId, agentId: this.r.agentId, sessionId: this.r.sessionId, lease: this.r.leaseId ? { runId: this.r.runId, leaseId: this.r.leaseId } : undefined, ...clean });
   }
 
   async control() {
@@ -127,27 +128,39 @@ export class DbRunStore implements RunStore {
   }
 
   async createApproval(req: ApprovalRequest, opts: { localOnly?: boolean } = {}): Promise<string> {
+    return (await this.createApprovalRecord(req, opts)).id;
+  }
+
+  /** Creates an approval and reports whether an "Always allow" rule approved it straight away. */
+  async createApprovalRecord(req: ApprovalRequest, opts: { localOnly?: boolean } = {}): Promise<{ id: string; approved: boolean }> {
     const sql = db();
+    // Blank any task secrets out of approval titles, reasons and args before saving or pushing them.
+    const cleanArgs = await this.scrub(req.args);
+    const cleanTitle = await this.scrub(req.title);
+    const cleanReason = req.reason ? await this.scrub(req.reason) : undefined;
+    const leakedSecret = cleanArgs !== req.args || cleanTitle !== req.title || cleanReason !== req.reason;
     // "Always allow": the user saved a rule for exactly this action with this agent, so it is recorded as
     // approved straight away (no card, no notification) and the worker carries on. Never where the computer takes
-    // its approvals itself (remote approvals off), never for a critical action or one always asked (approvalRule).
-    const rule = opts.localOnly ? null : approvalRule(req.tool, req.args, req.risk);
+    // its approvals itself (remote approvals off), never when args carried a secret, and never for a critical
+    // action or one always asked (approvalRule).
+    const rule = opts.localOnly || leakedSecret ? null : approvalRule(req.tool, req.args, req.risk);
     if (rule) {
       const [auto] = await sql`
         with r as (
           update public.approval_rules set last_used_at = now(), uses = uses + 1
           where user_id = ${this.r.userId}::uuid and agent_id = ${this.r.agentId}::uuid and rule_key = ${rule.key}
+            and exists (select 1 from public.events where id = ${req.eventId}::uuid and run_id = ${this.r.runId}::uuid)
+            and ${this.holds(sql)}
           returning id)
         insert into public.approvals (user_id, agent_id, session_id, run_id, event_id, tool, title, detail, risk, status, decided_at, decided_via)
-        select ${this.r.userId}::uuid, ${this.r.agentId}::uuid, ${this.r.sessionId}::uuid, ${this.r.runId}::uuid, ${req.eventId}::uuid, ${req.tool}, ${req.title.slice(0, 300)},
-               ${sql.json({ args: req.args as Json, reason: req.reason ?? null, rule: rule.label })}, ${req.risk}, 'approved', now(), 'rule'
+        select ${this.r.userId}::uuid, ${this.r.agentId}::uuid, ${this.r.sessionId}::uuid, ${this.r.runId}::uuid, ${req.eventId}::uuid, ${req.tool}, ${cleanTitle.slice(0, 300)},
+               ${sql.json({ args: cleanArgs as Json, reason: cleanReason ?? null, rule: rule.label })}, ${req.risk}, 'approved', now(), 'rule'
         where exists (select 1 from r)
-          and exists (select 1 from public.events where id = ${req.eventId}::uuid and run_id = ${this.r.runId}::uuid) and ${this.holds(sql)}
         returning id`;
-      if (auto) return auto.id;
+      if (auto) return { id: auto.id, approved: true };
     }
     const title = `${this.r.agentName} needs your approval`;
-    const body = `${req.title}${req.reason ? ` — ${req.reason}` : ''}`;
+    const body = `${cleanTitle}${cleanReason ? ` — ${cleanReason}` : ''}`;
     const page = `/app/s/${this.r.sessionId}`;
     // Only for one of this run's own events, and only while holding the lease. The approval and its
     // in-app notification go in together, in one statement, so a worker that lost the lease adds
@@ -155,8 +168,8 @@ export class DbRunStore implements RunStore {
     const [row] = await sql`
       with a as (
         insert into public.approvals (user_id, agent_id, session_id, run_id, event_id, tool, title, detail, risk)
-        select ${this.r.userId}::uuid, ${this.r.agentId}::uuid, ${this.r.sessionId}::uuid, ${this.r.runId}::uuid, ${req.eventId}::uuid, ${req.tool}, ${req.title.slice(0, 300)},
-               ${sql.json({ args: req.args as Json, reason: req.reason ?? null, ...(opts.localOnly ? { localOnly: true } : {}) })}, ${req.risk}
+        select ${this.r.userId}::uuid, ${this.r.agentId}::uuid, ${this.r.sessionId}::uuid, ${this.r.runId}::uuid, ${req.eventId}::uuid, ${req.tool}, ${cleanTitle.slice(0, 300)},
+               ${sql.json({ args: cleanArgs as Json, reason: cleanReason ?? null, ...(opts.localOnly ? { localOnly: true } : {}) })}, ${req.risk}
         where exists (select 1 from public.events where id = ${req.eventId}::uuid and run_id = ${this.r.runId}::uuid) and ${this.holds(sql)}
         returning id),
       n as (
@@ -170,7 +183,7 @@ export class DbRunStore implements RunStore {
     await sendPush({ userId: this.r.userId, kind: 'approval', title, body, url: `${page}?approval=${row.id}`, sessionId: this.r.sessionId, tag: `approval-${row.id}` }).catch((e) =>
       console.warn('push failed', e?.message),
     );
-    return row.id;
+    return { id: row.id, approved: false };
   }
 
   /** State of one of this run's approvals (anything else reads as denied). */
@@ -208,13 +221,16 @@ export class DbRunStore implements RunStore {
   /** Only from the worker holding the lease, checked in the statement that saves it (W-200). */
   async notify(title: string, body: string, kind: string): Promise<void> {
     const sql = db();
-    const saved = await notifyUser({ userId: this.r.userId, kind, title: `${this.r.agentName}: ${title}`, body, url: `/app/s/${this.r.sessionId}`, sessionId: this.r.sessionId }, this.holds(sql));
+    const cleanTitle = await this.scrub(title);
+    const cleanBody = await this.scrub(body);
+    const saved = await notifyUser({ userId: this.r.userId, kind, title: `${this.r.agentName}: ${cleanTitle}`, body: cleanBody, url: `/app/s/${this.r.sessionId}`, sessionId: this.r.sessionId }, this.holds(sql));
     if (!saved) throw new LeaseLostError();
   }
 
   /** Ask another of the user's agents; the asking run's lease is checked as the task is created. */
   async askAgent(req: AskAgentRequest): Promise<AskAgentStart> {
-    const r = await askAgent({ userId: this.r.userId, runId: this.r.runId, lease: this.r.leaseId, ...req }).catch((e: HttpError) => {
+    const clean = await this.scrub(req);
+    const r = await askAgent({ userId: this.r.userId, runId: this.r.runId, lease: this.r.leaseId, ...clean }).catch((e: HttpError) => {
       throw e?.code === 'lease_lost' ? new LeaseLostError() : e;
     });
     if ('error' in r) await this.assertLease();
@@ -228,9 +244,16 @@ export class DbRunStore implements RunStore {
   memory = {
     add: async (fact: string) => {
       const sql = db();
+      const clean = await this.scrub(fact);
       const [row] = await sql`insert into public.agent_memories (user_id, agent_id, content)
-        select ${this.r.userId}::uuid, ${this.r.agentId}::uuid, ${fact} where ${this.holds(sql)} returning id`;
-      if (!row) throw new LeaseLostError();
+        select ${this.r.userId}::uuid, ${this.r.agentId}::uuid, ${clean}
+        where ${this.holds(sql)}
+          and (select count(*) from public.agent_memories where agent_id = ${this.r.agentId}::uuid) < 200
+        returning id`;
+      if (!row) {
+        await this.assertLease();
+        throw new Error('This agent already has 200 memories (the limit). Ask the user to remove some first.');
+      }
       return String(row.id).slice(0, 8);
     },
     remove: async (id: string) => {
@@ -243,41 +266,50 @@ export class DbRunStore implements RunStore {
   };
 
   /**
-   * memory.add_lesson: a line at the end of the agent's playbook, unless it's there already (ignoring case) or the
-   * playbook would go over its 8,000 characters. Only while holding the lease.
+   * memory.add_lesson: a line at the end of the agent's playbook, unless the exact same line is already there
+   * (ignoring case and leading `- `) or the playbook would go over its 8,000 characters. Only while holding the lease.
    */
   async addLesson(lesson: string): Promise<'added' | 'duplicate' | 'full'> {
     const sql = db();
-    const line = `- ${lesson}`;
+    const clean = await this.scrub(lesson);
+    const line = `- ${clean}`;
+    const hasLine = sql`exists (
+      select 1 from unnest(string_to_array(playbook, E'\n')) as l
+      where lower(btrim(regexp_replace(l, '^\\s*-\\s*', ''))) = lower(${clean})
+    )`;
     const [row] = await sql`
       update public.agents set playbook = case when playbook = '' then ${line} else playbook || E'\n' || ${line} end
       where id = ${this.r.agentId}::uuid and user_id = ${this.r.userId}::uuid
-        and position(lower(${lesson}) in lower(playbook)) = 0
-        and char_length(playbook) + char_length(${line}) + 1 <= ${PLAYBOOK_MAX_CHARS}
+        and not ${hasLine}
+        and (case when playbook = '' then char_length(${line}) else char_length(playbook) + char_length(${line}) + 1 end) <= ${PLAYBOOK_MAX_CHARS}
         and ${this.holds(sql)}
       returning id`;
     if (row) return 'added';
     await this.assertLease();
-    const [a] = await sql`select position(lower(${lesson}) in lower(playbook)) > 0 as dup from public.agents where id = ${this.r.agentId}::uuid`;
+    const [a] = await sql`select ${hasLine} as dup from public.agents where id = ${this.r.agentId}::uuid and user_id = ${this.r.userId}::uuid`;
     return a?.dup ? 'duplicate' : 'full';
   }
 
   /** task.update_goal: the goal this task is for gets the agent's steps, note and (done) status. */
   async updateGoal(u: GoalUpdate): Promise<{ ok: true } | { error: string }> {
     const sql = db();
+    const clean = await this.scrub(u);
     const rows = await sql`
-      update public.goals set steps = ${sql.json(u.steps as unknown as Json)},
-        note = coalesce(${u.note ?? null}, note),
-        status = case when ${u.status ?? null}::text = 'done' then 'done' when ${u.status ?? null}::text = 'active' and status = 'done' then 'active' else status end,
+      update public.goals set steps = ${sql.json(clean.steps as unknown as Json)},
+        note = coalesce(${clean.note ?? null}, note),
+        status = case when ${clean.status ?? null}::text = 'done' then 'done' when ${clean.status ?? null}::text = 'active' and status = 'done' then 'active' else status end,
         next_check_in = case
-          when ${u.status ?? null}::text = 'done' then null
-          when ${u.status ?? null}::text = 'active' and status = 'done' then
+          when ${clean.status ?? null}::text = 'done' then null
+          when ${clean.status ?? null}::text = 'active' and status = 'done' then
             case check_in when 'daily' then now() + interval '1 day' when 'weekly' then now() + interval '7 days' else null end
           else next_check_in end
       where session_id = ${this.r.sessionId}::uuid and user_id = ${this.r.userId}::uuid and ${this.holds(sql)}
+        and not (${clean.status ?? null}::text = 'active' and status = 'done' and (select count(*) from public.goals where user_id = ${this.r.userId}::uuid and status <> 'done') >= 20)
       returning id`;
     if (rows.length) return { ok: true };
     await this.assertLease();
+    const [g] = await sql`select status from public.goals where session_id = ${this.r.sessionId}::uuid and user_id = ${this.r.userId}::uuid`;
+    if (g && clean.status === 'active' && g.status === 'done') return { error: 'The user already has 20 open goals; they need to close or delete one before reopening this one.' };
     return { error: 'This task isn’t for one of the user’s goals.' };
   }
 

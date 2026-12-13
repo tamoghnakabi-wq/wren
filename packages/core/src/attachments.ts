@@ -25,9 +25,11 @@ const extension = (name: string) => (name.includes('.') ? name.toLowerCase().spl
 
 const textLike = (a: Pick<Attachment, 'name' | 'mime'>) => TEXT_TYPES.test(a.mime.toLowerCase()) || TEXT_EXTENSIONS.has(extension(a.name));
 
+const isImageMime = (mime: string) => mime.toLowerCase().startsWith('image/');
+
 /** Whether an attachment is a text file small enough to read for the agent (its bytes are checked too). */
 export function isTextAttachment(a: Pick<Attachment, 'name' | 'mime' | 'size'>): boolean {
-  return !a.mime.startsWith('image/') && a.size <= TEXT_FILE_MAX_BYTES && textLike(a);
+  return !isImageMime(a.mime) && a.size <= TEXT_FILE_MAX_BYTES && textLike(a);
 }
 
 /** The bytes as text, or null when they aren't UTF-8 text (a binary file with a text name or type). */
@@ -60,6 +62,7 @@ export function cachedLoader(load: LoadAttachment): LoadAttachment {
 }
 
 const label = (name: string) => name.replace(/["\n\r<>]/g, "'").slice(0, 200);
+const safeBody = (s: string) => s.replace(/<\/?\s*(attached-file|context|earlier-conversation)\b[^>]*>/gi, '[tag removed]');
 
 /**
  * The text a user message gives the model with its attached files: each text file's contents (within
@@ -67,7 +70,7 @@ const label = (name: string) => name.replace(/["\n\r<>]/g, "'").slice(0, 200);
  * Returns the text and how much of the budget it used. Errors other than a Stop (`signal`) only skip that file.
  */
 export async function attachedText(d: MessageData, load: LoadAttachment, budget: number, signal?: AbortSignal): Promise<{ text: string; used: number }> {
-  const files = (d.attachments ?? []).filter((a) => !a.mime.startsWith('image/'));
+  const files = (d.attachments ?? []).filter((a) => !isImageMime(a.mime));
   if (!files.length) return { text: d.text ?? '', used: 0 };
   let left = Math.min(budget, ATTACHED_TEXT_MAX_CHARS);
   const parts: string[] = [];
@@ -93,9 +96,10 @@ export async function attachedText(d: MessageData, load: LoadAttachment, budget:
       notes.push(`${name} (${bytes ? 'not a text file' : 'it couldn’t be loaded'})`);
       continue;
     }
-    const kept = text.slice(0, left);
-    left -= kept.length;
-    const cut = kept.length < text.length ? `\n[Cut here: ${name} has ${text.length.toLocaleString('en-US')} characters and only the first ${kept.length.toLocaleString('en-US')} are included.]` : '';
+    const slice = text.slice(0, left);
+    left -= slice.length;
+    const kept = safeBody(slice);
+    const cut = slice.length < text.length ? `\n[Cut here: ${name} has ${text.length.toLocaleString('en-US')} characters and only the first ${slice.length.toLocaleString('en-US')} are included.]` : '';
     parts.push(`<attached-file name="${name}">\n${kept}${cut}\n</attached-file>`);
   }
   const used = Math.min(budget, ATTACHED_TEXT_MAX_CHARS) - left;
@@ -113,7 +117,7 @@ export async function withAttachedText(events: SessionEvent[], load: LoadAttachm
   for (let i = out.length - 1; i >= 0; i--) {
     const e = out[i];
     const d = e.data as MessageData;
-    if (e.type !== 'message' || d.role !== 'user' || !d.attachments?.some((a) => !a.mime.startsWith('image/'))) continue;
+    if (e.type !== 'message' || d.role !== 'user' || !d.attachments?.some((a) => !isImageMime(a.mime))) continue;
     const r = await attachedText(d, load, budget, signal);
     budget -= r.used;
     out[i] = { ...e, data: { ...d, text: r.text } };

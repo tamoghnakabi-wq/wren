@@ -250,6 +250,7 @@ function Palette({ onClose }: { onClose: () => void }) {
           value={q}
           onChange={(e) => {
             setQ(e.target.value);
+            setFailed(null);
             setActive(0);
           }}
           onKeyDown={(e) => {

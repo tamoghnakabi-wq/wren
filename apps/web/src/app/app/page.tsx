@@ -9,7 +9,7 @@ import { Composer, FILL_EVENT } from '@/components/app/composer';
 import { useApp } from '@/components/app/provider';
 import { SessionList } from '@/components/app/session-list';
 import { Card, cx, Skeleton, SkeletonList } from '@/components/ui';
-import { useLive } from '@/lib/client/live';
+import { onAuthReset, useLive } from '@/lib/client/live';
 import type { Agent, Connection, Session } from '@/lib/client/types';
 import { TEMPLATES } from '@/lib/client/templates';
 import { suggestionsFor } from '@/lib/client/suggestions';
@@ -42,15 +42,23 @@ function Home() {
     const byLast = [...agents].sort((a, b) => String(b.last_active_at ?? b.created_at).localeCompare(String(a.last_active_at ?? a.created_at)));
     return (pref && (agents.find((a) => a.id === pref) ?? agents.find((a) => a.name.trim().toLowerCase() === pref))) || byLast[0];
   }, [agents, params]);
-  // A prompt link (`/app?prompt=…&agent=…`) fills in a draft; it never runs on its own. Read once, then dropped
-  // from the address, so a reload or the back button doesn't bring it back.
-  const [linked] = useState(() => params.get('prompt') ?? undefined);
+  // A prompt link (`/app?prompt=…&agent=…`) fills in a draft; it never runs on its own. Read once per link
+  // (including when already on /app), then dropped from the address so reload/back doesn't bring it back.
+  const promptParam = params.get('prompt');
+  const [linked, setLinked] = useState<{ key: number; param: string | null; text?: string }>(() => ({
+    key: 0,
+    param: promptParam,
+    text: promptParam ?? undefined,
+  }));
+  if (promptParam !== linked.param) {
+    setLinked(promptParam !== null ? { key: linked.key + 1, param: promptParam, text: promptParam } : { ...linked, param: null });
+  }
   useEffect(() => {
-    if (!params.has('prompt')) return;
+    if (promptParam === null) return;
     const url = new URL(window.location.href);
     url.searchParams.delete('prompt');
     window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
-  }, [params]);
+  }, [promptParam]);
   const agent = picked && agents.some((a) => a.id === picked.id) ? picked : fallback;
 
   const name = profile?.display_name?.split(' ')[0];
@@ -70,7 +78,7 @@ function Home() {
         <div className="mt-6">
           {agents.length ? (
             <>
-              <Composer agent={agent} onAgentChange={setAgent} autoFocus={params.get('compose') === '1' || !!linked} initialText={linked} onSent={(r) => router.push(`/app/s/${r.sessionId}`)} />
+              <Composer key={linked.key} agent={agent} onAgentChange={setAgent} autoFocus={params.get('compose') === '1' || !!linked.text} initialText={linked.text} onSent={(r) => router.push(`/app/s/${r.sessionId}`)} />
               {agent && hasModel && <Suggestions agent={agent} github={connections.rows.some((c) => c.provider === 'github')} />}
             </>
           ) : (
@@ -126,6 +134,7 @@ const subscribeHide = (cb: () => void) => {
   return () => hideListeners.delete(cb);
 };
 let hiddenHere = false;
+let resetHideWired = false;
 const readHidden = () => {
   try {
     return hiddenHere || localStorage.getItem(HIDE_KEY) === '1';
@@ -138,6 +147,14 @@ const readHidden = () => {
 function Suggestions({ agent, github }: { agent: Agent; github: boolean }) {
   const { userId } = useApp();
   const router = useRouter();
+  useEffect(() => {
+    if (resetHideWired) return;
+    resetHideWired = true;
+    onAuthReset(() => {
+      hiddenHere = false;
+      hideListeners.forEach((l) => l());
+    });
+  }, []);
   const hidden = useSyncExternalStore(subscribeHide, readHidden, () => true);
   const memories = useLive<{ id: string }>({ table: 'agent_memories', select: 'id', eq: { agent_id: agent.id, user_id: userId }, limit: 1, enabled: !hidden });
   const goals = useLive<{ id: string }>({ table: 'goals', select: 'id', eq: { user_id: userId }, limit: 1, enabled: !hidden });

@@ -3,6 +3,7 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useLive } from '@/lib/client/live';
 import { desktop, type DesktopStatus } from '@/lib/client/desktop';
+import { safeNext } from '@/lib/next-path';
 import type { Agent, Approval, Device, Notification, Profile, Session } from '@/lib/client/types';
 
 interface AppState {
@@ -75,7 +76,9 @@ export function AppProvider({ userId, email, children }: { userId: string; email
     if (Date.now() - new Date(latest.created_at).getTime() > 15000) return;
     if (typeof Notification !== 'undefined' && Notification.permission === 'granted' && document.visibilityState !== 'visible') {
       const n = new Notification(latest.title, { body: latest.body, tag: latest.id });
-      n.onclick = () => latest.url && window.location.assign(latest.url);
+      n.onclick = () => {
+        if (latest.url) window.location.assign(safeNext(latest.url, '/app'));
+      };
     }
   }, [notifications.rows]);
 

@@ -7,9 +7,10 @@ import { buildPriceTable, LITELLM_URL, type PriceTable } from '@/lib/model-price
 const MAX_BYTES = 32 * 1024 * 1024;
 const KEEP_MS = 6 * 60 * 60 * 1000;
 let held: { at: number; models: PriceTable } | null = null;
+let inflight: Promise<{ at: number; models: PriceTable }> | null = null;
 
 async function fetchTable(): Promise<PriceTable> {
-  const res = await fetch(LITELLM_URL, { headers: { 'user-agent': 'wren-site' }, signal: AbortSignal.timeout(20_000), cache: 'no-store' });
+  const res = await fetch(LITELLM_URL, { headers: { 'user-agent': 'wren-site' }, signal: AbortSignal.timeout(20_000), cache: 'no-store', redirect: 'error' });
   if (!res.ok || !res.body) throw new Error(`price list answered ${res.status}`);
   // Read with a cap: the list is about 5 MB.
   const chunks: Uint8Array[] = [];
@@ -26,12 +27,19 @@ async function fetchTable(): Promise<PriceTable> {
 
 export async function GET() {
   try {
-    if (!held || Date.now() - held.at > KEEP_MS) held = { at: Date.now(), models: await fetchTable() };
+    if (!held || Date.now() - held.at > KEEP_MS) {
+      inflight ??= fetchTable()
+        .then((models) => (held = { at: Date.now(), models }))
+        .finally(() => {
+          inflight = null;
+        });
+      await inflight;
+    }
   } catch {
     if (!held) return Response.json({ error: 'Prices are unavailable right now.' }, { status: 503, headers: { 'cache-control': 'no-store' } });
   }
   return Response.json(
-    { source: 'LiteLLM', fetchedAt: new Date(held.at).toISOString(), models: held.models },
+    { source: 'LiteLLM', fetchedAt: new Date(held!.at).toISOString(), models: held!.models },
     { headers: { 'cache-control': 'public, s-maxage=86400, stale-while-revalidate=604800' } },
   );
 }

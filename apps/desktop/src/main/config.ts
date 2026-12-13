@@ -274,10 +274,21 @@ export const GRANTS = [
  * off needs nothing. Folders are added only through the native picker; the model server must be local.
  */
 export async function changedPolicy(patch: Partial<Policy>, confirm: (what: string[]) => Promise<boolean>): Promise<{ before: Policy; next: Policy }> {
-  const asked = GRANTS.filter(([k]) => patch[k] === true && !loadPolicy()[k]);
+  const safePatch: Partial<Policy> = {};
+  if (patch && typeof patch === 'object') {
+    if ('folders' in patch) safePatch.folders = patch.folders;
+    if ('shell' in patch) safePatch.shell = patch.shell;
+    if ('browser' in patch) safePatch.browser = patch.browser;
+    if ('screen' in patch) safePatch.screen = patch.screen;
+    if ('remoteApprovals' in patch) safePatch.remoteApprovals = patch.remoteApprovals;
+    if ('localModelUrl' in patch) safePatch.localModelUrl = patch.localModelUrl;
+    if ('launchAtLogin' in patch) safePatch.launchAtLogin = patch.launchAtLogin;
+    if ('keepAwake' in patch) safePatch.keepAwake = patch.keepAwake;
+  }
+  const asked = GRANTS.filter(([k]) => safePatch[k] === true && !loadPolicy()[k]);
   const allowed = asked.length > 0 && (await confirm(asked.map(([, what]) => what)));
   const before = loadPolicy(); // as it is now, after the prompt
-  const next: Policy = { ...before, ...patch };
+  const next: Policy = { ...before, ...safePatch };
   for (const [k] of GRANTS) next[k] = next[k] === true && (before[k] || (allowed && asked.some(([a]) => a === k)));
   next.folders = (Array.isArray(next.folders) ? next.folders : before.folders).filter((f) => before.folders.includes(f));
   // Saved only as a true/false: anything else in the file would make the whole policy unreadable (W-201).

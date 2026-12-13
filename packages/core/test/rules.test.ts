@@ -47,4 +47,19 @@ describe('approvalRule ("Always allow")', () => {
     expect(approvalRule('browser.click', { ref: 'e1' }, 'high')).toBeNull();
     expect(approvalRule('grok.edit', { path: 'x' }, 'high')).toBeNull();
   });
+
+  it('enforces UTF-8 byte caps, rejects control characters, separates reveal/open, and keeps GitHub wildcards narrow (0.1.58)', () => {
+    // 600 4-byte emoji = 2400 UTF-8 bytes (> 2000 byte DB cap), even though .length is 1200.
+    expect(approvalRule('computer.shell', { command: `echo ${'😀'.repeat(600)}` }, 'medium')).toBeNull();
+    expect(approvalRule('computer.shell', { command: 'echo hi\rrm -rf .' }, 'medium')).toBeNull();
+    expect(approvalRule('computer.shell', { command: 'echo hi\0bad' }, 'medium')).toBeNull();
+    // Numeric segments stay exact outside recognised ID positions (e.g. repo names or workflow IDs).
+    expect(approvalRule('github.request', { method: 'POST', path: '/repos/123/456/actions/workflows/999/dispatches' }, 'high')?.key).toBe(
+      'github:POST /repos/123/456/actions/workflows/999/dispatches',
+    );
+    // computer.open with reveal: true vs false gets distinct rule keys.
+    const opened = approvalRule('computer.open', { target: '/tmp/a.pdf' }, 'high');
+    const revealed = approvalRule('computer.open', { target: '/tmp/a.pdf', reveal: true }, 'high');
+    expect(opened?.key).not.toBe(revealed?.key);
+  });
 });

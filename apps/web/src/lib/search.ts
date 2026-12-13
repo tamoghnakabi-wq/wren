@@ -12,7 +12,8 @@ export const MAX_WORDS = 8;
  * One-letter words go unless they're all there is (they would match nearly everything as a prefix).
  */
 export function searchWords(q: string): string[] {
-  const all = [...new Set((q.slice(0, MAX_QUERY).toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []))];
+  // Decimal digits (\p{Nd}) only: superscripts/fractions like ² or ½ (\p{No}) aren't word tokens in Postgres to_tsquery.
+  const all = [...new Set((q.slice(0, MAX_QUERY).toLowerCase().match(/[\p{L}\p{Nd}]+/gu) ?? []))];
   const long = all.filter((w) => w.length > 1 || /\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}|\p{Script=Hangul}/u.test(w));
   return (long.length ? long : all).slice(0, MAX_WORDS);
 }
@@ -34,7 +35,7 @@ export function searchPhrases(q: string): Phrase[] {
   const s = q.slice(0, MAX_QUERY).toLowerCase().replace(/[“”„‟«»]/g, '"');
   const out: Phrase[] = [];
   for (const m of s.matchAll(/"([^"]*)("|$)/g)) {
-    const words = (m[1].match(/[\p{L}\p{N}]+/gu) ?? []).slice(0, MAX_WORDS);
+    const words = (m[1].match(/[\p{L}\p{Nd}]+/gu) ?? []).slice(0, MAX_WORDS);
     if (words.length >= 2) out.push({ words, open: !m[2] });
     if (out.length >= MAX_PHRASES) break;
   }
@@ -58,9 +59,9 @@ export function tsQuery(words: string[], phrases: Phrase[] = []): string {
   ].join(' & ');
 }
 
-/** A POSIX pattern (`~*`) for a title holding a phrase: its words with only spaces or punctuation between. */
+/** A POSIX pattern (`~*`) for a title holding a phrase on word boundaries, with spaces or punctuation between. */
 export function phrasePattern(p: Phrase): string {
-  return p.words.join('[^[:alnum:]]+');
+  return `\\m${p.words.join('[^[:alnum:]]+')}${p.open ? '' : '\\M'}`;
 }
 
 /** Whether a query is worth sending to the database for messages: at least one word of two or more characters. */

@@ -22,3 +22,14 @@ export function safeNext(next: string | null | undefined, fallback = '/app'): st
 export function urlFor(origin: string, path: string): URL {
   return new URL(path, origin);
 }
+
+export const AUTH_ERROR_DIFFERENT_BROWSER = 'That link was opened in a different browser from the one you asked from. Open it there, or ask for a new one.';
+export const AUTH_ERROR_EXPIRED = 'That link has expired. Sign in, or request a new one.';
+export const AUTH_ERROR_GENERIC = 'Could not finish signing in. Sign in, or request a new link.';
+
+const KNOWN_AUTH_ERRORS = new Set([AUTH_ERROR_DIFFERENT_BROWSER, AUTH_ERROR_EXPIRED, AUTH_ERROR_GENERIC]);
+
+/** Only show fixed, known callback errors from `?error=` so crafted links cannot spoof warning text. */
+export function safeAuthError(value: string | null | undefined): string | null {
+  return value && KNOWN_AUTH_ERRORS.has(value) ? value : null;
+}

@@ -8,6 +8,7 @@ import { ApprovalCard } from '@/components/app/approval-card';
 import { useApp } from '@/components/app/provider';
 import { Button, cx, EmptyState, PageHeader, timeAgo } from '@/components/ui';
 import { api } from '@/lib/client/api';
+import { safeNext } from '@/lib/next-path';
 import type { Notification } from '@/lib/client/types';
 import { CodeText } from '@/components/app/code-text';
 
@@ -18,7 +19,9 @@ function byDay(list: Notification[]): { label: string; items: Notification[] }[]
   const start = new Date();
   start.setHours(0, 0, 0, 0);
   const today = start.getTime();
-  const yesterday = today - 86_400_000;
+  const prev = new Date(start);
+  prev.setDate(prev.getDate() - 1);
+  const yesterday = prev.getTime();
   const groups: { label: string; items: Notification[] }[] = [];
   for (const n of list) {
     const t = new Date(n.created_at).getTime();
@@ -87,7 +90,7 @@ export default function InboxPage() {
               const Icon = ICON[n.kind] ?? Bell;
               return (
                 <li key={n.id}>
-                  <Link href={n.url ?? '/app'} className="flex items-start gap-3 px-4 py-3 transition-colors hover:bg-surface-2 focus-visible:bg-surface-2">
+                  <Link href={safeNext(n.url, '/app')} className="flex items-start gap-3 px-4 py-3 transition-colors hover:bg-surface-2 focus-visible:bg-surface-2">
                     <Icon aria-hidden className={cx('mt-0.5 h-5 w-5 shrink-0', n.kind === 'run_failed' ? 'text-danger' : n.kind === 'approval' || n.kind === 'question' ? 'text-warning' : n.kind === 'run_completed' ? 'text-success' : 'text-faint')} />
                     <div className="min-w-0 flex-1">
                       <p className={cx('text-sm', !n.read_at && 'font-semibold')}>

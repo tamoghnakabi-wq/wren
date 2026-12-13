@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { requireUser } from '@/lib/auth';
 import { db } from '@/lib/db';
 import { body, json, notFound, route, uuid } from '@/lib/http';
+import { taskTx } from '@/lib/runs';
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -22,11 +23,15 @@ export const PATCH = route<Ctx>(async (req, ctx) => {
 export const DELETE = route<Ctx>(async (req, ctx) => {
   const user = await requireUser(req);
   const id = uuid.parse((await ctx.params).id);
-  const sql = db();
-  const [session] = await sql`select id from public.sessions where id = ${id} and user_id = ${user.id}`;
-  if (!session) notFound('Task not found.');
-  const active = await sql`select 1 from public.runs where session_id = ${id} and user_id = ${user.id} and status in ('queued', 'running', 'waiting', 'paused') limit 1`;
-  if (active.length) return json({ error: 'Stop the task before deleting it.' }, 409);
-  await sql`delete from public.sessions where id = ${id} and user_id = ${user.id}`;
+  const outcome = await taskTx(async (tx) => {
+    const [session] = await tx`select id from public.sessions where id = ${id} and user_id = ${user.id} for no key update`;
+    if (!session) return 'missing' as const;
+    const active = await tx`select 1 from public.runs where session_id = ${id} and user_id = ${user.id} and status in ('queued', 'running', 'waiting', 'paused') limit 1`;
+    if (active.length) return 'active' as const;
+    await tx`delete from public.sessions where id = ${id} and user_id = ${user.id}`;
+    return 'deleted' as const;
+  });
+  if (outcome === 'missing') notFound('Task not found.');
+  if (outcome === 'active') return json({ error: 'Stop the task before deleting it.' }, 409);
   return json({ ok: true });
 });

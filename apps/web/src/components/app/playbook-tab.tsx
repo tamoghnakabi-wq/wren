@@ -15,16 +15,20 @@ const MAX = 8000;
 export function PlaybookTab({ agent }: { agent: Agent }) {
   const toast = useToast();
   const saved = agent.playbook ?? '';
+  const [committed, setCommitted] = useState<{ base: string; text: string } | null>(null);
+  if (committed && (saved !== committed.base || saved === committed.text)) setCommitted(null);
+  const current = committed ? committed.text : saved;
   const [draft, setDraft] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
-  const text = draft ?? saved;
+  const text = draft ?? current;
 
   const save = async () => {
     setSaving(true);
     try {
       await api(`/api/agents/${agent.id}/playbook`, { method: 'PUT', body: { playbook: text } });
       toast('Playbook saved', 'success');
+      setCommitted({ base: saved, text });
       setDraft(null);
       setEditing(false);
     } catch (e) {
@@ -34,7 +38,7 @@ export function PlaybookTab({ agent }: { agent: Agent }) {
     }
   };
 
-  if (!editing && !saved.trim())
+  if (!editing && !current.trim())
     return (
       <EmptyState
         icon={<NotebookPen className="h-6 w-6" />}
@@ -56,7 +60,7 @@ export function PlaybookTab({ agent }: { agent: Agent }) {
       </p>
       {editing ? (
         <>
-          <Textarea value={text} onChange={(e) => setDraft(e.target.value.slice(0, MAX))} rows={14} className="font-mono text-[13px]" aria-label={`${agent.name}'s playbook`} autoFocus />
+          <Textarea value={text} onChange={(e) => setDraft(e.target.value.slice(0, MAX))} maxLength={MAX} rows={14} className="font-mono text-[13px]" aria-label={`${agent.name}'s playbook`} autoFocus />
           <div className="flex items-center gap-2">
             <span className="flex-1 text-[12.5px] text-faint tabular-nums">
               {text.length.toLocaleString()} / {MAX.toLocaleString()} characters
@@ -72,7 +76,7 @@ export function PlaybookTab({ agent }: { agent: Agent }) {
             >
               Cancel
             </Button>
-            <Button size="sm" onClick={save} loading={saving} disabled={draft === null || draft === saved}>
+            <Button size="sm" onClick={save} loading={saving} disabled={draft === null || draft === current}>
               Save
             </Button>
           </div>
@@ -80,7 +84,7 @@ export function PlaybookTab({ agent }: { agent: Agent }) {
       ) : (
         <>
           <ul className="divide-y divide-border rounded-2xl border border-border bg-surface shadow-card">
-            {saved
+            {current
               .split('\n')
               .map((l) => l.trim())
               .filter(Boolean)

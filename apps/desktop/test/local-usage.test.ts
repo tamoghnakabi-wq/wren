@@ -217,4 +217,37 @@ describe('the scan of this computer', () => {
     expect(tierOf({ ...base, input: 1000, cacheRead: 250_000 })).toBe(200_000);
     expect(tierOf({ ...base, input: 0, cacheRead: 300_000 })).toBe(272_000);
   });
+
+  it('recovers from corrupted cache, ignores bogus timestamps/tokens, and refuses virtual/generated SQLite tables (0.1.58)', async () => {
+    const h = mkdtempSync(join(tmpdir(), 'wren-usage-sec-'));
+    const d = join(h, 'data');
+    mkdirSync(d, { recursive: true });
+    // Corrupt cache structure (non-object files field) must recover cleanly instead of throwing.
+    writeFileSync(join(d, 'local-usage.json'), JSON.stringify({ version: 4, files: null, agNames: 'bad' }));
+    const claudeDir = join(h, '.claude/projects/p');
+    mkdirSync(claudeDir, { recursive: true });
+    writeFileSync(
+      join(claudeDir, 'bad.jsonl'),
+      [
+        J({ type: 'assistant', timestamp: '1970-01-01T00:00:01Z', sessionId: 'old', requestId: 'r1', message: { id: 'm1', model: 'claude-opus-5-5', usage: { input_tokens: 10, output_tokens: 5 } } }),
+        J({ type: 'assistant', timestamp: '2099-01-01T00:00:01Z', sessionId: 'fut', requestId: 'r2', message: { id: 'm2', model: 'claude-opus-5-5', usage: { input_tokens: 10, output_tokens: 5 } } }),
+        J({ type: 'assistant', timestamp: new Date(now).toISOString(), sessionId: 'ok', requestId: 'r3', message: { id: 'm3', model: 'claude-opus-5-5', usage: { input_tokens: 5e15, output_tokens: 25 } } }),
+      ].join('\n'),
+    );
+    // OpenCode DB with a virtual table (fts5) must be skipped without querying its rows.
+    mkdirSync(join(h, '.local/share/opencode'), { recursive: true });
+    const vdb = new DatabaseSync(join(h, '.local/share/opencode/opencode.db'));
+    vdb.exec('CREATE VIRTUAL TABLE message USING fts5(id, session_id, time_created, data)');
+    vdb
+      .prepare('INSERT INTO message VALUES (?, ?, ?, ?)')
+      .run('m1', 'oc1', now, J({ role: 'assistant', modelID: 'gpt-5.5', tokens: { input: 99, output: 1, reasoning: 0, cache: { read: 0, write: 0 } }, time: { created: now } }));
+    vdb.close();
+    const r = await scan({ home: h, dataDir: d, env: {}, now });
+    expect(r.days[0]).toBe(localDay(windowStart(now)));
+    expect(r.days.at(-1)).toBe(localDay(now));
+    expect(r.days.length).toBeLessThanOrEqual(91);
+    expect(sum(r, 'claude-code')).toBe(25);
+    expect(sum(r, 'opencode')).toBe(0);
+    rmSync(h, { recursive: true, force: true });
+  });
 });

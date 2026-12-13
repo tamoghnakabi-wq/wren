@@ -80,7 +80,7 @@ async function until(ready: () => boolean) {
 
 beforeEach(() => {
   leaseHeld = true;
-  run = { id: RUN, session_id: 's', agent_id: 'a', user_id: 'user-1', agent_name: 'A', model: { source: 'openai' }, lease_id: LEASE, status: 'running', cancel_requested: false };
+  run = { id: RUN, session_id: 's', agent_id: 'a', user_id: 'user-1', agent_name: 'A', agent_tools: { github: true }, model: { source: 'openai' }, lease_id: LEASE, status: 'running', cancel_requested: false };
   onSecret = () => {};
   queries.length = 0;
   github.sent = [];

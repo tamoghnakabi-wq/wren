@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { requireUser } from '@/lib/auth';
+import { USER_UPLOAD_BYTES } from '@/lib/blob';
 import { body, json, route } from '@/lib/http';
 import { startTask } from '@/lib/runs';
 
@@ -11,7 +12,10 @@ const Schema = z.object({
   text: z.string().max(20000).default(''),
   runtime: z.enum(['cloud', 'desktop']).optional(),
   deviceId: z.string().uuid().optional(),
-  attachments: z.array(z.object({ artifactId: z.string().uuid(), name: z.string(), mime: z.string(), size: z.number() })).max(10).optional(),
+  attachments: z
+    .array(z.object({ artifactId: z.string().uuid(), name: z.string().max(300), mime: z.string().max(150), size: z.number().int().min(0).max(USER_UPLOAD_BYTES) }))
+    .max(10)
+    .optional(),
 });
 
 export const POST = route(async (req) => {

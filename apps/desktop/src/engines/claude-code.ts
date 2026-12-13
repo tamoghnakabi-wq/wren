@@ -9,7 +9,7 @@ import { allowedRoots } from '../main/paths';
 import { toolEnv } from '../main/shellenv';
 import { approvalServerProfile, autorunPaths, enginePrivatePaths, hasSeatbelt } from '../main/sandbox';
 import { checkPage, cleanLesson, describeCall, goalProgress, goalUpdate } from '@wren/core';
-import { appPaths, askThroughWren, claudeSupportsRestricted, cliHelpKnown, decide, effortFlag, finishEngine, secretThroughWren, spawnClaude, startApprovalBridge, stopEngine, TimelineWriter, type EngineRun } from './common';
+import { appPaths, askThroughWren, claudeSupportsRestricted, cliHelpKnown, decide, effortFlag, finishEngine, removeRunSecrets, secretThroughWren, spawnClaude, startApprovalBridge, stopEngine, TimelineWriter, type EngineRun } from './common';
 import { engineProgram } from './program';
 
 // Claude Code engine: runs Anthropic's own, unmodified `claude` CLI on this
@@ -160,7 +160,7 @@ function titleFor(name: string, input: Record<string, unknown>): string {
     case SCHEDULE_TOOL:
       return describeCall('task.schedule', { when: String(input.when ?? ''), task: String(input.task ?? ''), title: String(input.title ?? '') });
     case SECRET_TOOL:
-      return describeCall('task.request_secret', { name: String(input.name ?? '') });
+      return describeCall('task.request_secret', { name: String(input.name ?? '').trim() });
     case LESSON_TOOL:
       return describeCall('memory.add_lesson', { lesson: String(input.lesson ?? '') });
     case GOAL_TOOL:
@@ -263,7 +263,8 @@ export async function runClaudeCode(run: EngineRun, inFolders: (p: string) => bo
     },
     undefined,
     run.askable?.length ? (req) => askThroughWren(run, writer, req, asked) : undefined,
-    async ({ title, html }) => {
+    async ({ title, html, signal }) => {
+      if (run.signal.aborted || signal.aborted) return { text: 'Stopped by the user.', isError: true };
       const page = checkPage({ title, html });
       if ('error' in page) return { text: page.error, isError: true };
       try {
@@ -308,7 +309,8 @@ export async function runClaudeCode(run: EngineRun, inFolders: (p: string) => bo
         }
       },
       onSecret: (req) => secretThroughWren(run, writer, req),
-      onLesson: async ({ lesson }) => {
+      onLesson: async ({ lesson, signal }) => {
+        if (run.signal.aborted || signal.aborted) return { text: 'Stopped by the user.', isError: true };
         const line = cleanLesson(lesson);
         if (!line) return { text: 'No lesson given.', isError: true };
         try {
@@ -318,7 +320,8 @@ export async function runClaudeCode(run: EngineRun, inFolders: (p: string) => bo
           return { text: `It couldn’t be written: ${(e as Error).message}`, isError: true };
         }
       },
-      onGoal: async ({ args }) => {
+      onGoal: async ({ args, signal }) => {
+        if (run.signal.aborted || signal.aborted) return { text: 'Stopped by the user.', isError: true };
         if (!run.goal) return { text: 'This task isn’t for one of the user’s goals.', isError: true };
         const u = goalUpdate(args);
         try {
@@ -345,7 +348,7 @@ export async function runClaudeCode(run: EngineRun, inFolders: (p: string) => bo
     const approvalFile = join(privateDir, 'approval.json');
     writeFileSync(approvalFile, JSON.stringify({ url: bridge.url, token: bridge.token, askable: run.askable ?? [], goal: !!run.goal }), { mode: 0o600 });
     const serverEnv: Record<string, string> = { ELECTRON_RUN_AS_NODE: '1', WREN_APPROVAL_FILE: approvalFile };
-    if (hasSeatbelt()) serverEnv.WREN_APPROVAL_SB = approvalServerProfile(allowedRoots(run.folders), dataDir(), appPaths(approveScript), privateDir);
+    if (hasSeatbelt()) serverEnv.WREN_APPROVAL_SB = approvalServerProfile(allowedRoots(run.folders), dataDir(), appPaths(approveScript), privateDir, undefined, run.runId);
     const mcpFile = join(privateDir, 'mcp.json');
     writeFileSync(mcpFile, JSON.stringify({ mcpServers: { wren: { command: process.execPath, args: [approveScript], env: serverEnv } } }), { mode: 0o600 });
     // --settings still applies in restricted mode (the user's own settings files don't). The user's PATH
@@ -390,6 +393,9 @@ export async function runClaudeCode(run: EngineRun, inFolders: (p: string) => bo
     }
     const proc = await spawnClaude(cli, args, run, approveScript);
     spawned = proc;
+    proc.stdin.on('error', () => {});
+    proc.stdout.setEncoding('utf8');
+    proc.stderr.setEncoding('utf8');
     // Watch for Stop before Claude Code gets the prompt; a Stop that came meanwhile stops it at once (W-122).
     const onAbort = () => void stopEngine(proc);
     abortHandler = onAbort;
@@ -402,7 +408,7 @@ export async function runClaudeCode(run: EngineRun, inFolders: (p: string) => bo
     if (!run.signal.aborted) proc.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content } }) + '\n');
 
     let stderr = '';
-    proc.stderr.on('data', (c) => (stderr = (stderr + c).slice(-4000)));
+    proc.stderr.on('data', (c: string) => (stderr = (stderr + c).slice(-4000)));
     // The to-do list from TaskCreate/TaskUpdate, in creation order, becomes the plan panel.
     // A follow-up continues the session's list: start from the plan the last turn left.
     const todo = new Map<string, { text: string; status: string }>(
@@ -513,8 +519,8 @@ export async function runClaudeCode(run: EngineRun, inFolders: (p: string) => bo
         proc.stdin.end();
       }
     };
-    proc.stdout.on('data', (chunk) => {
-      buf += chunk.toString('utf8');
+    proc.stdout.on('data', (chunk: string) => {
+      buf += chunk;
       let nl: number;
       while ((nl = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, nl).trim();
@@ -523,7 +529,13 @@ export async function runClaudeCode(run: EngineRun, inFolders: (p: string) => bo
       }
     });
 
-    const code = await new Promise<number>((resolve) => proc.on('close', (c) => resolve(c ?? 1)));
+    const code = await new Promise<number>((resolve) => {
+      proc.once('error', (e) => {
+        stderr = (stderr + '\n' + e.message).slice(-4000);
+        resolve(1);
+      });
+      proc.once('close', (c) => resolve(c ?? 1));
+    });
     await chain;
     const r = result as { subtype?: string; result?: string; is_error?: boolean; num_turns?: number; usage?: Record<string, number> } | null;
     if (r) {
@@ -559,6 +571,7 @@ export async function runClaudeCode(run: EngineRun, inFolders: (p: string) => bo
     };
     attempt(() => bridge.close());
     if (privateDir) attempt(() => rmSync(privateDir, { recursive: true, force: true }));
+    attempt(() => removeRunSecrets(run.runId));
     if (abortHandler) run.signal.removeEventListener('abort', abortHandler);
     // Claude Code has exited (or never started): anything it left running ends with the turn.
     if (spawned) await finishEngine(spawned, writer).catch(() => {});

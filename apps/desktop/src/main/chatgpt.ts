@@ -186,7 +186,7 @@ export function status(): ChatGPTStatus {
 let jwks: ReturnType<typeof createRemoteJWKSet> | undefined;
 async function verifyIdToken(idToken: string, clientId: string, nonce: string | null) {
   if (!jwks) {
-    const conf = (await (await fetch(`${ISSUER}/.well-known/openid-configuration`)).json()) as { jwks_uri: string };
+    const conf = (await (await fetch(`${ISSUER}/.well-known/openid-configuration`, { signal: AbortSignal.timeout(15_000) })).json()) as { jwks_uri: string };
     jwks = createRemoteJWKSet(new URL(conf.jwks_uri));
   }
   const { payload } = await jwtVerify(idToken, jwks, { issuer: ISSUER, audience: clientId });
@@ -195,10 +195,11 @@ async function verifyIdToken(idToken: string, clientId: string, nonce: string | 
   return payload;
 }
 
-let pending: { server: Server; reject: (e: Error) => void } | null = null;
+let pending: { server: Server; reject: (e: Error) => void; timer: NodeJS.Timeout } | null = null;
 
 function cancelPending(why: string) {
   if (!pending) return;
+  clearTimeout(pending.timer);
   pending.reject(new Error(why));
   pending.server.close();
   pending = null;
@@ -240,25 +241,36 @@ export async function signIn(opts: { forceConsent?: boolean } = {}): Promise<Cha
   if (prior.email) params.set('login_hint', prior.email);
   if (opts.forceConsent) params.set('prompt', 'consent');
 
+  let signInTimer: NodeJS.Timeout | undefined;
   const result = new Promise<{ code: string; clientId: string }>((resolve, reject) => {
-    pending = { server, reject };
     const timer = setTimeout(() => reject(new Error('Sign-in timed out.')), 10 * 60 * 1000);
+    signInTimer = timer;
+    pending = { server, reject, timer };
     server.on('request', (req, res) => {
-      const url = new URL(req.url ?? '/', redirectUri);
+      let url: URL;
+      try {
+        url = new URL(req.url ?? '/', redirectUri);
+      } catch {
+        res.statusCode = 400;
+        res.end();
+        return;
+      }
       if (url.pathname !== '/callback') {
         res.statusCode = 404;
         res.end();
         return;
       }
-      const page = (title: string, body: string) => {
+      const page = (title: string, body: string, status = 200) => {
+        res.statusCode = status;
         res.setHeader('content-type', 'text/html; charset=utf-8');
         res.end(`<!doctype html><meta charset="utf-8"><title>${title}</title><body style="font-family:system-ui;display:grid;place-items:center;height:100vh;margin:0;background:#f4f4f3;color:#141414"><div style="text-align:center"><h1 style="font-weight:700;letter-spacing:-0.02em">${title}</h1><p>${body}</p></div></body>`);
       };
-      clearTimeout(timer);
+      // Ignore stray/CSRF callbacks with a mismatched state without aborting the active sign-in flow.
       if (url.searchParams.get('state') !== state) {
-        page('Sign-in failed', 'The response did not match this sign-in attempt. Please try again from Wren.');
-        return reject(new Error('State mismatch.'));
+        page('Sign-in failed', 'The response did not match this sign-in attempt. Please try again from Wren.', 400);
+        return;
       }
+      clearTimeout(timer);
       const err = url.searchParams.get('error');
       if (err) {
         page('Sign-in cancelled', 'You can close this tab and return to Wren.');
@@ -310,13 +322,14 @@ export async function signIn(opts: { forceConsent?: boolean } = {}): Promise<Cha
     writeSecret(HINT_SECRET, { id_token: reg.id_token });
     return status();
   } finally {
+    clearTimeout(signInTimer);
     server.close();
     if (pending?.server === server) pending = null;
   }
 }
 
 async function tokenRequest(form: Record<string, string>) {
-  const res = await fetch(TOKEN, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(form) });
+  const res = await fetch(TOKEN, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(form), signal: AbortSignal.timeout(15_000) });
   const j = (await res.json().catch(() => ({}))) as Record<string, string>;
   if (!res.ok) {
     const e = new Error(j.error_description ?? j.error ?? `Token request failed (${res.status})`) as Error & { code?: string };
@@ -386,12 +399,13 @@ export async function signOut(): Promise<{ revoked: boolean; cleared: boolean; r
   let revoked = false;
   if (r?.refresh_token) {
     try {
-      const conf = (await (await fetch(`${ISSUER}/.well-known/openid-configuration`)).json()) as { revocation_endpoint?: string };
+      const conf = (await (await fetch(`${ISSUER}/.well-known/openid-configuration`, { signal: AbortSignal.timeout(15_000) })).json()) as { revocation_endpoint?: string };
       if (conf.revocation_endpoint) {
         const res = await fetch(conf.revocation_endpoint, {
           method: 'POST',
           headers: { 'content-type': 'application/x-www-form-urlencoded' },
           body: new URLSearchParams({ token: r.refresh_token, token_type_hint: 'refresh_token', client_id: r.client_id }),
+          signal: AbortSignal.timeout(15_000),
         });
         revoked = res.ok;
       }
@@ -406,7 +420,7 @@ export async function signOut(): Promise<{ revoked: boolean; cleared: boolean; r
 /** The models the ChatGPT plan offers, with the reasoning levels each lists. */
 export async function models(): Promise<ModelInfo[]> {
   const token = await accessToken();
-  const res = await fetch(`${RESOURCE}/models`, { headers: { authorization: `Bearer ${token}` } });
+  const res = await fetch(`${RESOURCE}/models`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15_000) });
   if (!res.ok) return [];
   const j = (await res.json()) as { models?: { slug: string; display_name?: string; visibility?: string; supported_reasoning_levels?: unknown }[]; data?: { id: string }[] };
   if (j.models) return j.models.filter((m) => !m.visibility || m.visibility === 'list').map((m) => ({ id: m.slug, name: m.display_name ?? m.slug, ...chatgptEfforts(m) }));

@@ -40,8 +40,8 @@ export class RemoteStore implements RunStore {
     return this.call<{ cancel: boolean; pause: boolean }>('control');
   }
   async createApproval(req: ApprovalRequest): Promise<string> {
-    const { id } = await this.call<{ id: string }>('approval', { ...req, localOnly: this.localOnlyApprovals() });
-    this.onApproval?.(id, req);
+    const { id, approved } = await this.call<{ id: string; approved?: boolean }>('approval', { ...req, localOnly: this.localOnlyApprovals() });
+    if (!approved) this.onApproval?.(id, req);
     return id;
   }
   /** Deny an approval nobody waits for any more (the engine withdrew its request). */

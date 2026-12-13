@@ -9,14 +9,23 @@
 // windows, the plan's name and banked resets are kept; nothing is sent to Wren's server.
 
 import { spawn } from 'node:child_process';
-import { tmpdir } from 'node:os';
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { claudeSupportsRestricted, cliHasFlag, engineEnv, findClis } from '../engines/common';
 import { engineProgram } from '../engines/program';
 import { cliOutput } from './capabilities';
 import { dataDir } from './config';
 import { allowedRoots } from './paths';
+import { killTree, tracked } from './proctree';
 import { checkCodexProgram } from './sandbox';
 import { agentEnv, toolEnv } from './shellenv';
+
+/** A private, agent-unwritable directory used as cwd for unsandboxed CLI limit/capability probes. */
+function probeCwd(): string {
+  const dir = join(dataDir(), 'probe');
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return dir;
+}
 
 export interface LimitWindow {
   /** `session`, `weekly`, or `weekly:<model>` for a model's own weekly limit. */
@@ -66,12 +75,12 @@ const CLAUDE_WINDOWS: [key: string, id: string, label: string, minutes: number][
   ['seven_day_sonnet', 'weekly:sonnet', 'Sonnet weekly limit', WEEK_MINS],
 ];
 
-const PLANS: Record<string, string> = { pro: 'Pro', max: 'Max', team: 'Team', enterprise: 'Enterprise', plus: 'Plus', go: 'Go', free: 'Free', business: 'Business', edu: 'Edu' };
+const PLANS: Record<string, string> = Object.assign(Object.create(null), { pro: 'Pro', max: 'Max', team: 'Team', enterprise: 'Enterprise', plus: 'Plus', go: 'Go', free: 'Free', business: 'Business', edu: 'Edu' });
 
 /** A plan's name as the user knows it, from the app's own word for it (only a word that looks like one). */
 function planName(raw: unknown): string | undefined {
   const type = typeof raw === 'string' ? raw.toLowerCase() : '';
-  return PLANS[type] ?? (/^[a-z][a-z0-9_]{0,23}$/.test(type) ? type.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase()) : undefined);
+  return (Object.hasOwn(PLANS, type) ? PLANS[type] : undefined) ?? (/^[a-z][a-z0-9_]{0,23}$/.test(type) ? type.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase()) : undefined);
 }
 
 /** A window's name from its length: "5-hour limit", "Weekly limit", "Monthly limit", "3-day limit"… */
@@ -171,14 +180,14 @@ export function parseCodexLimits(res: unknown): AppLimits {
   type Snap = { limitId?: unknown; limitName?: unknown; primary?: unknown; secondary?: unknown; planType?: unknown };
   const main = (r.rateLimits && typeof r.rateLimits === 'object' ? r.rateLimits : null) as Snap | null;
   const others = (r.rateLimitsByLimitId && typeof r.rateLimitsByLimitId === 'object' ? Object.values(r.rateLimitsByLimitId) : []) as Snap[];
-  const banked = typeof r.rateLimitResetCredits?.availableCount === 'number' && r.rateLimitResetCredits.availableCount > 0 ? Math.min(99, Math.floor(r.rateLimitResetCredits.availableCount)) : undefined;
+  const banked = typeof r.rateLimitResetCredits?.availableCount === 'number' && Number.isFinite(r.rateLimitResetCredits.availableCount) && r.rateLimitResetCredits.availableCount > 0 ? Math.min(99, Math.floor(r.rateLimitResetCredits.availableCount)) : undefined;
   const plan = planName(main?.planType ?? others[0]?.planType);
   const windows: LimitWindow[] = [];
   const add = (snap: Snap, prefix: string) => {
     for (const slot of ['primary', 'secondary'] as const) {
       const w = snap[slot] as { usedPercent?: unknown; windowDurationMins?: unknown; resetsAt?: unknown } | null | undefined;
       if (!w || typeof w.usedPercent !== 'number' || !Number.isFinite(w.usedPercent)) continue;
-      const minutes = typeof w.windowDurationMins === 'number' && w.windowDurationMins > 0 ? Math.round(w.windowDurationMins) : null;
+      const minutes = typeof w.windowDurationMins === 'number' && Number.isFinite(w.windowDurationMins) && w.windowDurationMins > 0 ? Math.round(w.windowDurationMins) : null;
       const id = `${prefix ? `${prefix}:` : ''}${slot}`;
       if (windows.some((x) => x.id === id)) continue;
       const label = windowLabel(minutes);
@@ -196,7 +205,7 @@ export function parseCodexLimits(res: unknown): AppLimits {
 }
 
 /** Names for Grok Build's windows by their kind, with their length. */
-const GROK_KINDS: Record<string, { label: string; minutes: number }> = {
+const GROK_KINDS: Record<string, { label: string; minutes: number }> = Object.assign(Object.create(null), {
   session: { label: '5-hour limit', minutes: SESSION_MINS },
   five_hour: { label: '5-hour limit', minutes: SESSION_MINS },
   daily: { label: 'Daily limit', minutes: 1440 },
@@ -204,7 +213,7 @@ const GROK_KINDS: Record<string, { label: string; minutes: number }> = {
   seven_day: { label: 'Weekly limit', minutes: WEEK_MINS },
   monthly: { label: 'Monthly limit', minutes: 30 * 1440 },
   billing_period: { label: 'Billing period', minutes: 30 * 1440 },
-};
+});
 
 /**
  * Grok Build's limits from `grok usage --json` (its output and how it ended). Its JSON isn't documented, so windows
@@ -243,8 +252,9 @@ export function parseGrokUsage(r: { code: number | null; stdout: string; stderr:
       // A utilization of 0.42 is a share, not 0.42%.
       const used = usedField && /utilization/i.test(usedField.k) && usedField.v <= 1 ? usedField.v * 100 : raw;
       const kindRaw = [o.kind, o.window, o.period, o.type, key].find((x) => typeof x === 'string' && x) as string | undefined;
-      const kind = kindRaw ? GROK_KINDS[kindRaw.toLowerCase()] : undefined;
-      const mins = [o.window_minutes, o.windowMinutes, o.windowDurationMins, o.window_duration_mins, o.duration_minutes].find((x) => typeof x === 'number' && x > 0) as number | undefined;
+      const kindKey = kindRaw?.toLowerCase();
+      const kind = kindKey && Object.hasOwn(GROK_KINDS, kindKey) ? GROK_KINDS[kindKey] : undefined;
+      const mins = [o.window_minutes, o.windowMinutes, o.windowDurationMins, o.window_duration_mins, o.duration_minutes].find((x) => typeof x === 'number' && Number.isFinite(x) && x > 0) as number | undefined;
       const minutes = mins ? Math.round(mins) : (kind?.minutes ?? null);
       const label = typeof o.label === 'string' && o.label.trim() ? clip(o.label, 40) : typeof o.name === 'string' && o.name.trim() ? clip(o.name, 40) : (kind?.label ?? windowLabel(minutes));
       const resetKey = Object.keys(o).find((x) => /^(resets?_?at|reset_?time|resets?|next_?reset(_?at)?|period_?end(s_?at)?)$/i.test(x));
@@ -271,23 +281,25 @@ async function codexProgram(folders: string[]): Promise<{ program: string } | { 
 }
 
 /** Codex's environment: its own home and the network settings, nothing of Wren's. */
-function codexEnv(): NodeJS.ProcessEnv {
-  const env = agentEnv(process.env, {});
+async function codexEnv(): Promise<NodeJS.ProcessEnv> {
+  const env = agentEnv(process.env, await toolEnv());
+  delete env.WREN_AGENT;
   for (const [k, v] of Object.entries(process.env)) if (v !== undefined && /^(CODEX_HOME|HTTPS?_PROXY|https?_proxy|NO_PROXY|no_proxy|ALL_PROXY|all_proxy|SSL_CERT_FILE|SSL_CERT_DIR)$/.test(k)) env[k] = v;
   return env;
 }
 
 /** Asks `codex app-server` for `account/rateLimits/read` (JSON-RPC over its standard input and output). */
-function codexRateLimits(program: string, timeoutMs = 20_000): Promise<unknown> {
+async function codexRateLimits(program: string, timeoutMs = 20_000): Promise<unknown> {
+  const env = await codexEnv();
   return new Promise((resolve, reject) => {
-    const child = spawn(program, ['app-server'], { cwd: tmpdir(), env: codexEnv(), stdio: ['pipe', 'pipe', 'ignore'] });
+    const child = tracked(spawn(program, ['app-server'], { cwd: probeCwd(), env, stdio: ['pipe', 'pipe', 'ignore'], detached: process.platform !== 'win32' }));
     let out = '';
     let done = false;
     const end = (fn: () => void) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      if (child.exitCode === null && child.signalCode === null) child.kill();
+      if (child.exitCode === null && child.signalCode === null) void killTree(child, 500).catch(() => {});
       fn();
     };
     const timer = setTimeout(() => end(() => reject(new Error('Codex didn’t answer in time.'))), timeoutMs);
@@ -340,22 +352,24 @@ async function codexLimits(folders: string[]): Promise<AppLimits> {
 /** Runs a program (never in a shell) and gives back what it printed and how it ended. */
 function capture(program: string, args: string[], env: NodeJS.ProcessEnv, timeoutMs: number): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
-    const child = spawn(program, args, { cwd: tmpdir(), env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = tracked(spawn(program, args, { cwd: probeCwd(), env, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' }));
     let stdout = '';
     let stderr = '';
-    const timer = setTimeout(() => child.kill(), timeoutMs);
+    let settled = false;
+    const finish = (code: number | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (child.exitCode === null && child.signalCode === null) void killTree(child, 500).catch(() => {});
+      resolve({ code, stdout, stderr });
+    };
+    const timer = setTimeout(() => finish(null), timeoutMs);
     child.stdout.setEncoding('utf8');
     child.stderr.setEncoding('utf8');
     child.stdout.on('data', (c: string) => (stdout = (stdout + c).slice(0, 200_000)));
     child.stderr.on('data', (c: string) => (stderr = (stderr + c).slice(-4000)));
-    child.on('error', () => {
-      clearTimeout(timer);
-      resolve({ code: null, stdout, stderr });
-    });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      resolve({ code, stdout, stderr });
-    });
+    child.on('error', () => finish(null));
+    child.on('close', (code) => finish(code));
   });
 }
 

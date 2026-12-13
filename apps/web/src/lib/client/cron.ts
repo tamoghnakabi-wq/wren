@@ -7,8 +7,8 @@ export function describeCronClient(cron: string): string {
   if (time && dom === '*' && mon === '*') {
     if (dow === '*') return `Every day at ${time}`;
     if (dow === '1-5') return `Weekdays at ${time}`;
-    if (dow === '0,6' || dow === '6,0') return `Weekends at ${time}`;
-    if (/^\d$/.test(dow)) return `Every ${days[Number(dow)]} at ${time}`;
+    if (dow === '0,6' || dow === '6,0' || dow === '6,7' || dow === '7,6') return `Weekends at ${time}`;
+    if (/^[0-7]$/.test(dow)) return `Every ${days[Number(dow) % 7]} at ${time}`;
   }
   if (time && /^\d+$/.test(dom) && mon === '*' && dow === '*') return `Monthly on day ${dom} at ${time}`;
   if (m === '0' && h?.startsWith('*/')) return `Every ${h.slice(2)} hours`;

@@ -17,7 +17,8 @@ export interface ApprovalRule {
   label: string;
 }
 
-const MAX_KEY = 2000;
+const MAX_KEY_BYTES = 2000;
+const utf8Len = (s: string) => new TextEncoder().encode(s).length;
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 const text = (v: unknown) => (typeof v === 'string' ? v : '');
 
@@ -34,28 +35,38 @@ function webHost(url: string): { origin: string; host: string } | null {
 }
 
 /**
- * A GitHub path as one endpoint of one repository: query dropped, lower case, slashes merged, and numbers (an
- * issue, a pull request, a comment) as `*`, so "comment on issues in a/b" is one rule. Anything with dot segments
- * or encoded characters isn't remembered.
+ * A GitHub path as one endpoint of one repository: query dropped, lower case, slashes merged, and numeric
+ * resource ids (issues, PRs, comments, runs…) as `*`, so "comment on issues in a/b" is one rule without
+ * generalizing repo names, workflow ids, contents paths or git refs. Anything with dot segments or encoded
+ * characters isn't remembered.
  */
+const GITHUB_NUMERIC_COLLECTIONS = /\/(issues|pulls|comments|reviews|milestones|releases|assets|check-runs|check-suites|runs|jobs)\/\d+(?=\/|$)/g;
 function githubEndpoint(path: string): string | null {
   const p = path.split(/[?#]/)[0].toLowerCase().replace(/\/{2,}/g, '/');
   if (!p.startsWith('/') || /%|\\|(^|\/)\.\.?(\/|$)/.test(p)) return null;
-  return p.replace(/\/\d+(?=\/|$)/g, '/*').replace(/\/$/, '');
+  // Loop in case two collection/id pairs appear in one path (e.g. /pulls/1/reviews/2).
+  let prev = p;
+  for (;;) {
+    const next = prev.replace(GITHUB_NUMERIC_COLLECTIONS, '/$1/*');
+    if (next === prev) break;
+    prev = next;
+  }
+  return prev.replace(/\/$/, '');
 }
 
 /** The rule that would cover this action, or null when it can't be always allowed. */
 export function approvalRule(tool: string, args: Record<string, unknown>, risk: Risk | string): ApprovalRule | null {
   if (risk === 'critical' || ALWAYS_ASK.has(tool)) return null;
-  const out = (key: string, label: string): ApprovalRule | null => (key.length > MAX_KEY ? null : { key, label: clip(label, 300) });
+  // Postgres text can't hold NUL, and the unique B-tree index on rule_key caps entry size at 2,704 bytes.
+  const out = (key: string, label: string): ApprovalRule | null => (key.includes('\0') || utf8Len(key) > MAX_KEY_BYTES ? null : { key, label: clip(label, 300) });
   if (/^mcp_[a-z0-9]+\.[\w.-]+$/i.test(tool)) return out(`tool:${tool}`, `Use the ${tool.slice(tool.indexOf('.') + 1)} tool of a connected MCP server`);
   switch (tool) {
     case 'computer.shell': {
       const command = text(args.command).trim();
-      if (!command || command.includes('\n')) return null;
+      if (!command || /[\r\n]/.test(command)) return null;
       const cwd = text(args.cwd).trim();
-      if (cwd.includes('\n')) return null;
-      // A newline separates them: a command holding one is never remembered (above), and Postgres text can't hold NUL.
+      if (/[\r\n]/.test(cwd)) return null;
+      // A newline separates them: a command or folder holding one is never remembered (above).
       return out(`shell:${cwd}\n${command}`, `Run \`${clip(command, 160)}\`${cwd ? ` in ${clip(cwd, 80)}` : ''}`);
     }
     case 'computer.write_file':
@@ -65,9 +76,11 @@ export function approvalRule(tool: string, args: Record<string, unknown>, risk: 
       return out(`file:${tool}:${path}`, `${tool === 'computer.write_file' ? 'Write' : 'Edit'} ${clip(path, 200)}`);
     }
     case 'computer.open': {
-      const target = text(args.target ?? args.path ?? args.url).trim();
+      const target = text(args.target).trim();
       if (!target) return null;
-      return out(`open:${target}`, `Open ${clip(target, 200)}`);
+      const isUrl = /^https?:\/\//i.test(target);
+      const reveal = !isUrl && args.reveal === true;
+      return out(reveal ? `reveal:${target}` : `open:${target}`, `${reveal ? 'Show' : 'Open'} ${clip(target, 200)}`);
     }
     case 'web.fetch': {
       const h = webHost(text(args.url));

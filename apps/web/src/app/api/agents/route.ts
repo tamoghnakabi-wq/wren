@@ -10,6 +10,10 @@ export const POST = route(async (req) => {
   const b = normaliseAgent(await body(req, AgentSchema.extend({ name: z.string().trim().min(1).max(60) })));
   if (b.model?.source === 'platform') assertPlatformAllowed(user);
   const sql = db();
+  if (b.deviceId) {
+    const [dev] = await sql`select id from public.devices where id = ${b.deviceId} and user_id = ${user.id} and revoked_at is null`;
+    if (!dev) return json({ error: 'Computer not found.' }, 404);
+  }
   const [count] = await sql`select count(*)::int as n from public.agents where user_id = ${user.id} and archived_at is null`;
   if (count.n >= 30) return json({ error: 'You can have up to 30 agents.' }, 400);
   const [a] = await sql`

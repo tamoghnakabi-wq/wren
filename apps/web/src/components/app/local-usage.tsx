@@ -1,7 +1,7 @@
 'use client';
 
 import { RotateCw } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Card, EmptyState, formatTokens, Skeleton } from '@/components/ui';
 import { AppLogo } from './app-logo';
 import type { LimitWindow, LocalApp, LocalUsageReport, PlanLimitsReport, WrenDesktop } from '@/lib/client/desktop';
@@ -62,29 +62,70 @@ export function LocalUsage({ bridge, place }: { bridge: Required<Pick<WrenDeskto
   const [breakdown, setBreakdown] = useState<'model' | 'day'>('model');
   // null while the first ask is out; 'failed' when the desktop couldn't answer at all.
   const [limits, setLimits] = useState<PlanLimitsReport | 'failed' | null>(null);
-  const [asking, setAsking] = useState(false);
+  const [asking, setAsking] = useState(() => storedMeasure() === 'limits' && !!bridge.planLimits);
   const limitsView = measure === 'limits' && !!bridge.planLimits;
+  const mounted = useRef(true);
+  const readSeq = useRef(0);
+  const askSeq = useRef(0);
 
-  // Settles a read (the first one starts with `reading` already true).
-  const settle = (p: Promise<LocalUsageReport>) =>
-    p.then(
-      (r) => (setReport(r), setError(null)),
-      (e: unknown) => setError(e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : 'Reading usage failed.'),
-    ).finally(() => setReading(false));
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  const fetchUsage = useCallback(
+    (refresh: boolean) => {
+      const id = ++readSeq.current;
+      bridge
+        .localUsage({ refresh })
+        .then(
+          (r) => {
+            if (!mounted.current || readSeq.current !== id) return;
+            setReport(r);
+            setError(null);
+          },
+          (e: unknown) => {
+            if (!mounted.current || readSeq.current !== id) return;
+            setError(e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : 'Reading usage failed.');
+          },
+        )
+        .finally(() => {
+          if (mounted.current && readSeq.current === id) setReading(false);
+        });
+    },
+    [bridge],
+  );
   const read = (refresh: boolean) => {
     setReading(true);
-    void settle(bridge.localUsage({ refresh }));
+    fetchUsage(refresh);
   };
   // Each app is asked by running it (about a second), so only for the Limits view: when it's picked (the desktop
   // answers again from what it asked in the last minute), when the page opens on it, and on its refresh button.
+  const fetchLimits = useCallback(
+    (refresh: boolean) => {
+      if (!bridge.planLimits) return;
+      const id = ++askSeq.current;
+      void Promise.resolve(
+        askLimits(bridge, refresh, (updater) => {
+          if (mounted.current && askSeq.current === id) setLimits(updater);
+        }),
+      ).finally(() => {
+        if (mounted.current && askSeq.current === id) setAsking(false);
+      });
+    },
+    [bridge],
+  );
   const ask = (refresh: boolean) => {
+    if (!bridge.planLimits) return;
     setAsking(true);
-    void Promise.resolve(askLimits(bridge, refresh, setLimits)).finally(() => setAsking(false));
+    fetchLimits(refresh);
   };
   useEffect(() => {
     let live = true;
-    void settle(bridge.localUsage({ refresh: false }));
-    if (storedMeasure() === 'limits') void askLimits(bridge, false, setLimits);
+    fetchUsage(false);
+    if (storedMeasure() === 'limits') fetchLimits(false);
     fetch('/api/usage/prices')
       .then((r) => (r.ok ? r.json() : null))
       .then((d: { models?: PriceTable; fetchedAt?: string } | null) => live && setPrices(d?.models ? { models: d.models, fetchedAt: d.fetchedAt ?? '' } : 'none'))
@@ -92,8 +133,7 @@ export function LocalUsage({ bridge, place }: { bridge: Required<Pick<WrenDeskto
     return () => {
       live = false;
     };
-    // Once per bridge (once in practice): `settle` only sets state.
-  }, [bridge]);
+  }, [bridge, fetchUsage, fetchLimits]);
   const pickMeasure = (m: Measure) => {
     setMeasure(m);
     if (m === 'limits' && m !== measure) ask(false);
@@ -201,16 +241,18 @@ export function LocalUsage({ bridge, place }: { bridge: Required<Pick<WrenDeskto
 
   const value = (a: Amount) => (showCost ? a.cost : a.tokens);
   const fmt = (n: number) => (showCost ? formatUsd(n) : formatTokens(n));
+  const totalUnpriced = s.total.tokens > 0 && s.total.unpriced === s.total.tokens;
+  const activeDays = s.daily.filter((d) => d.total.tokens > 0).reverse();
 
   return (
     <div>
       {toolbar}
       <Card className="grid gap-6 p-5 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:p-6">
         <div>
-          <p className="font-display text-4xl tabular-nums sm:text-5xl">{showCost ? `~${formatUsd(s.total.cost)}` : formatTokens(s.total.tokens)}</p>
+          <p className="font-display text-4xl tabular-nums sm:text-5xl">{showCost ? (totalUnpriced ? 'No price' : `~${formatUsd(s.total.cost)}`) : formatTokens(s.total.tokens)}</p>
           <p className="mt-1 text-sm text-muted">
             {s.total.sessions} {s.total.sessions === 1 ? 'session' : 'sessions'}
-            {priced && !showCost && ` · ~${formatUsd(s.total.cost)} at API prices`}
+            {priced && !showCost && ` · ${totalUnpriced ? 'no price' : `~${formatUsd(s.total.cost)} at API prices`}`}
             {showCost && ` · ${formatTokens(s.total.tokens)} tokens`}
           </p>
           <ul className="mt-5 space-y-3">
@@ -224,7 +266,7 @@ export function LocalUsage({ bridge, place }: { bridge: Required<Pick<WrenDeskto
                   </p>
                   <p className="text-[12.5px] text-muted">{!a.found ? `Not on this ${place}` : a.tokens === 0 ? 'Nothing in this range' : `${share(a.tokens, s.total.tokens)} of tokens${priced ? ` · ${costText(a)}` : ''}`}</p>
                 </div>
-                {a.tokens > 0 && <p className="text-sm tabular-nums">{fmt(value(a))}</p>}
+                {a.tokens > 0 && <p className="text-sm tabular-nums">{showCost && a.unpriced === a.tokens ? <span className="text-faint">No price</span> : fmt(value(a))}</p>}
               </li>
             ))}
           </ul>
@@ -301,27 +343,31 @@ export function LocalUsage({ bridge, place }: { bridge: Required<Pick<WrenDeskto
                 </tr>
               </thead>
               <tbody>
-                {s.daily
-                  .filter((d) => d.total.tokens > 0)
-                  .reverse()
-                  .map((d) => {
-                    const top = (Object.entries(d.apps) as [LocalApp, Amount][]).sort((a, b) => b[1].tokens - a[1].tokens)[0];
-                    return (
-                      <tr key={d.day} className="border-t border-border">
-                        <td className="py-2 pr-3 whitespace-nowrap">{dayLabel(d.day)}</td>
-                        <td className="py-2 pr-3 text-muted">
-                          {top && (
-                            <span className="inline-flex items-center gap-1.5">
-                              <AppLogo app={top[0]} className="h-3.5 w-3.5" />
-                              {appLabel(top[0])}
-                            </span>
-                          )}
-                        </td>
-                        <td className="py-2 text-right tabular-nums">{formatTokens(d.total.tokens)}</td>
-                        {priced && <td className="py-2 text-right tabular-nums">{costText(d.total)}</td>}
-                      </tr>
-                    );
-                  })}
+                {activeDays.map((d) => {
+                  const top = (Object.entries(d.apps) as [LocalApp, Amount][]).sort((a, b) => b[1].tokens - a[1].tokens)[0];
+                  return (
+                    <tr key={d.day} className="border-t border-border">
+                      <td className="py-2 pr-3 whitespace-nowrap">{dayLabel(d.day)}</td>
+                      <td className="py-2 pr-3 text-muted">
+                        {top && (
+                          <span className="inline-flex items-center gap-1.5">
+                            <AppLogo app={top[0]} className="h-3.5 w-3.5" />
+                            {appLabel(top[0])}
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2 text-right tabular-nums">{formatTokens(d.total.tokens)}</td>
+                      {priced && <td className="py-2 text-right tabular-nums">{costText(d.total)}</td>}
+                    </tr>
+                  );
+                })}
+                {!activeDays.length && (
+                  <tr>
+                    <td className="py-3 text-muted" colSpan={priced ? 4 : 3}>
+                      Nothing in this range.
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           )}

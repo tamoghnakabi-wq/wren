@@ -13,15 +13,23 @@ export const POST = route<{ params: Promise<{ id: string }> }>(async (req, ctx) 
   const user = await requireUser(req);
   const id = uuid.parse((await ctx.params).id);
   const b = await body(req, Schema);
-  const facts = [...new Set(b.facts.map((f) => f.replace(/\s+/g, ' ').trim()))].filter(Boolean);
+  const seen = new Set<string>();
+  const facts: string[] = [];
+  for (const raw of b.facts) {
+    const f = raw.replace(/\s+/g, ' ').trim();
+    const k = f.toLowerCase();
+    if (!f || seen.has(k)) continue;
+    seen.add(k);
+    facts.push(f);
+  }
   const sql = db();
   const added = await sql.begin(async (tx) => {
     const [agent] = await tx`select id from public.agents where id = ${id} and user_id = ${user.id} and archived_at is null for no key update`;
     if (!agent) notFound('Agent not found.');
     const [n] = await tx`select count(*)::int as n from public.agent_memories where agent_id = ${id}`;
-    if (n.n + facts.length > MAX_MEMORIES) throw new HttpError(429, `An agent keeps up to ${MAX_MEMORIES} memories; this one has ${n.n}. Remove some first.`, 'too_many');
     const have = new Set((await tx`select lower(content) as c from public.agent_memories where agent_id = ${id}`).map((r) => r.c as string));
     const fresh = facts.filter((f) => !have.has(f.toLowerCase()));
+    if (n.n + fresh.length > MAX_MEMORIES) throw new HttpError(429, `An agent keeps up to ${MAX_MEMORIES} memories; this one has ${n.n}. Remove some first.`, 'too_many');
     for (const f of fresh) await tx`insert into public.agent_memories (user_id, agent_id, content) values (${user.id}, ${id}, ${f})`;
     return fresh.length;
   });

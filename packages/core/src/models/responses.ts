@@ -171,12 +171,18 @@ export class ResponsesClient implements ModelClient {
 
   private async request(body: Json, signal: AbortSignal | undefined, onEvent: (e: ModelStreamEvent) => void): Promise<ModelTurn> {
     const f = this.cfg.fetch ?? fetch;
-    const res = await f(`${this.cfg.baseUrl.replace(/\/$/, '')}/responses`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', accept: 'text/event-stream', ...(await this.cfg.headers()) },
-      body: JSON.stringify(body),
-      signal,
-    });
+    let res: Response;
+    try {
+      res = await f(`${this.cfg.baseUrl.replace(/\/$/, '')}/responses`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'text/event-stream', ...(await this.cfg.headers()) },
+        body: JSON.stringify(body),
+        signal,
+      });
+    } catch (e) {
+      if (signal?.aborted || (e as { name?: string })?.name === 'AbortError') throw new ModelError('Request aborted.', undefined, 'aborted', false);
+      throw new ModelError(`Could not reach the model provider: ${(e as Error).message}`, undefined, 'connection_error', true);
+    }
     const requestId = res.headers.get('x-request-id') ?? undefined;
     if (!res.ok || !res.body) throw await httpError(res, requestId);
 
@@ -198,11 +204,13 @@ export class ResponsesClient implements ModelClient {
       const type = (ev.type as string) ?? msg.event;
       switch (type) {
         case 'response.output_text.delta':
-          text += ev.delta as string;
-          onEvent({ type: 'text', delta: ev.delta as string });
+          if (typeof ev.delta === 'string') {
+            text += ev.delta;
+            onEvent({ type: 'text', delta: ev.delta });
+          }
           break;
         case 'response.reasoning_summary_text.delta':
-          onEvent({ type: 'reasoning', delta: ev.delta as string });
+          if (typeof ev.delta === 'string') onEvent({ type: 'reasoning', delta: ev.delta });
           break;
         case 'response.output_item.added': {
           const item = ev.item as Json;
@@ -235,11 +243,15 @@ export class ResponsesClient implements ModelClient {
         }
         case 'response.failed': {
           const err = ((ev.response as Json)?.error ?? {}) as Json;
-          throw classify(String(err.message ?? 'The model request failed.'), undefined, err.code as string | undefined, requestId);
+          const e = classify(String(err.message ?? 'The model request failed.'), undefined, err.code as string | undefined, requestId);
+          if (isPlanLimit(e.code)) e.resetAt = limitReset(err, null);
+          throw e;
         }
         case 'error': {
           const err = ((ev.error as Json) ?? ev) as Json;
-          throw classify(String(err.message ?? 'The model stream reported an error.'), undefined, (err.code ?? err.type) as string | undefined, requestId);
+          const e = classify(String(err.message ?? 'The model stream reported an error.'), undefined, (err.code ?? err.type) as string | undefined, requestId);
+          if (isPlanLimit(e.code)) e.resetAt = limitReset(err, null);
+          throw e;
         }
       }
     }

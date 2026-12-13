@@ -93,6 +93,7 @@ export function Label({ children, hint, htmlFor }: { children: ReactNode; hint?:
 export function Switch({ checked, onChange, disabled, label }: { checked: boolean; onChange: (v: boolean) => void | Promise<unknown>; disabled?: boolean; label?: string }) {
   const [shown, setShown] = useState<boolean | null>(null);
   const [settled, setSettled] = useState(0);
+  const seq = useRef(0);
   if (shown !== null && shown === checked) setShown(null);
   useEffect(() => {
     if (!settled || shown === null) return;
@@ -109,13 +110,18 @@ export function Switch({ checked, onChange, disabled, label }: { checked: boolea
       disabled={disabled}
       onClick={() => {
         const next = !on;
+        const id = ++seq.current;
         setShown(next);
         setSettled(0);
         Promise.resolve()
           .then(() => onChange(next))
           .then(
-            () => setSettled(Date.now()),
-            () => setShown(null),
+            () => {
+              if (seq.current === id) setSettled(Date.now());
+            },
+            () => {
+              if (seq.current === id) setShown(null);
+            },
           );
       }}
       className={cx('relative inline-flex h-6 w-10 shrink-0 items-center rounded-full transition-colors duration-200 disabled:cursor-not-allowed disabled:opacity-50', on ? 'bg-brand' : 'bg-border-strong')}
@@ -369,13 +375,33 @@ export const useConfirm = () => useContext(ConfirmCtx);
 
 export function ConfirmProvider({ children }: { children: ReactNode }) {
   const [req, setReq] = useState<(ConfirmOptions & { resolve: (v: boolean) => void }) | null>(null);
+  const reqRef = useRef<(ConfirmOptions & { resolve: (v: boolean) => void }) | null>(null);
   const [typed, setTyped] = useState('');
-  const ask = useCallback((o: ConfirmOptions) => new Promise<boolean>((resolve) => setReq({ ...o, resolve })), []);
+  const ask = useCallback(
+    (o: ConfirmOptions) =>
+      new Promise<boolean>((resolve) => {
+        reqRef.current?.resolve(false);
+        const next = { ...o, resolve };
+        reqRef.current = next;
+        setReq(next);
+        setTyped('');
+      }),
+    [],
+  );
   const done = (v: boolean) => {
-    req?.resolve(v);
+    const cur = reqRef.current;
+    reqRef.current = null;
+    cur?.resolve(v);
     setReq(null);
     setTyped('');
   };
+  useEffect(
+    () => () => {
+      reqRef.current?.resolve(false);
+      reqRef.current = null;
+    },
+    [],
+  );
   const blocked = !!req?.typeToConfirm && typed !== req.typeToConfirm;
   return (
     <ConfirmCtx.Provider value={ask}>
@@ -451,34 +477,71 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const box = useRef<HTMLDivElement>(null);
   const live = useRef(new Set<number>());
-  const dismiss = useCallback((id: number) => {
-    if (!live.current.delete(id)) return;
-    setToasts((t) => t.map((x) => (x.id === id ? { ...x, leaving: true } : x)));
-    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 160);
+  const timers = useRef(new Map<number, ReturnType<typeof setTimeout>>());
+  const clearTimer = useCallback((id: number) => {
+    const t = timers.current.get(id);
+    if (t) {
+      clearTimeout(t);
+      timers.current.delete(id);
+    }
   }, []);
+  useEffect(
+    () => () => {
+      for (const t of timers.current.values()) clearTimeout(t);
+      timers.current.clear();
+    },
+    [],
+  );
+  const dismiss = useCallback(
+    (id: number): boolean => {
+      if (!live.current.delete(id)) return false;
+      clearTimer(id);
+      setToasts((t) => t.map((x) => (x.id === id ? { ...x, leaving: true } : x)));
+      const rm = setTimeout(() => {
+        timers.current.delete(id);
+        setToasts((t) => t.filter((x) => x.id !== id));
+      }, 160);
+      timers.current.set(id, rm);
+      return true;
+    },
+    [clearTimer],
+  );
   // While the pointer is on a toast (or focus is in one) none of them go, so a long one can be read.
   const later = useCallback(
     (id: number, wait: number) => {
-      const tick = (ms: number) =>
-        setTimeout(() => {
+      const tick = (ms: number) => {
+        clearTimer(id);
+        const handle = setTimeout(() => {
+          timers.current.delete(id);
           if (!live.current.has(id)) return;
           const el = box.current;
           if (el && (el.matches(':hover') || el.contains(document.activeElement))) tick(1500);
           else dismiss(id);
         }, ms);
+        timers.current.set(id, handle);
+      };
       tick(wait);
     },
-    [dismiss],
+    [clearTimer, dismiss],
   );
   const push = useCallback(
     (text: string, tone: Toast['tone'] = 'info', action?: ToastAction) => {
       const id = Date.now() + Math.random();
       live.current.add(id);
-      setToasts((t) => [...t.filter((x) => !x.leaving).slice(-3), { id, ...splitToast(text), tone, action }]);
+      setToasts((t) => {
+        const leaving = t.filter((x) => x.leaving);
+        const active = t.filter((x) => !x.leaving);
+        const evicted = active.length > 3 ? active.slice(0, active.length - 3) : [];
+        for (const e of evicted) {
+          live.current.delete(e.id);
+          clearTimer(e.id);
+        }
+        return [...leaving, ...active.slice(-3), { id, ...splitToast(text), tone, action }];
+      });
       // A toast with a button stays long enough to reach it.
       later(id, tone === 'error' ? 7000 : action ? 6000 : 4000);
     },
-    [later],
+    [clearTimer, later],
   );
   return (
     <ToastCtx.Provider value={push}>
@@ -491,7 +554,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             <div
               key={t.id}
               role={t.tone === 'error' ? 'alert' : 'status'}
-              className={cx(t.leaving ? 'toast-out' : 'toast-in', 'pointer-events-auto relative flex w-full max-w-md items-start gap-3 rounded-xl border border-border-strong/60 bg-surface py-3 pr-10 pl-3.5 shadow-pop sm:w-[23rem]')}
+              className={cx(t.leaving ? 'toast-out pointer-events-none' : 'toast-in pointer-events-auto', 'relative flex w-full max-w-md items-start gap-3 rounded-xl border border-border-strong/60 bg-surface py-3 pr-10 pl-3.5 shadow-pop sm:w-[23rem]')}
             >
               <Icon className={cx('mt-px h-[18px] w-[18px] shrink-0', TOAST_TINT[t.tone])} aria-hidden />
               <div className="min-w-0 flex-1">
@@ -501,16 +564,16 @@ export function ToastProvider({ children }: { children: ReactNode }) {
               {t.action && (
                 <button
                   type="button"
+                  disabled={t.leaving}
                   onClick={() => {
-                    dismiss(t.id);
-                    t.action!.run();
+                    if (dismiss(t.id)) t.action!.run();
                   }}
-                  className="-my-0.5 shrink-0 self-center rounded-md border border-border px-2 py-1 text-[12.5px] font-medium text-text transition-colors hover:bg-bg-subtle"
+                  className="-my-0.5 shrink-0 self-center rounded-md border border-border px-2 py-1 text-[12.5px] font-medium text-text transition-colors hover:bg-bg-subtle disabled:opacity-50"
                 >
                   {t.action.label}
                 </button>
               )}
-              <button type="button" onClick={() => dismiss(t.id)} className="absolute top-2 right-2 rounded-md p-1 text-muted transition-colors hover:bg-bg-subtle hover:text-text" aria-label="Dismiss">
+              <button type="button" disabled={t.leaving} onClick={() => dismiss(t.id)} className="absolute top-2 right-2 rounded-md p-1 text-muted transition-colors hover:bg-bg-subtle hover:text-text disabled:opacity-50" aria-label="Dismiss">
                 <X className="h-3.5 w-3.5" />
               </button>
             </div>

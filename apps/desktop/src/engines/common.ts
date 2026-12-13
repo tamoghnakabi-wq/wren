@@ -1,5 +1,5 @@
 import { spawn, spawnSync, type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -115,7 +115,7 @@ export async function spawnEngine(engine: Engine, cli: string, args: string[], r
   const env = { ...engineEnv(engine), ...extraEnv };
   if (!hasSeatbelt()) return track(spawn(cli, args, { cwd: run.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32' }));
   Object.assign(env, await toolEnv(), await runTemp(run.runId));
-  const profile = engineProfile(engine, allowedRoots(run.folders), dataDir(), appPaths(helper), undefined, privateRead);
+  const profile = engineProfile(engine, allowedRoots(run.folders), dataDir(), appPaths(helper), undefined, privateRead, run.runId);
   return track(spawn('/usr/bin/sandbox-exec', ['-p', profile, cli, ...args], { cwd: run.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: true }));
 }
 
@@ -253,6 +253,37 @@ export function effortFlag(engine: Engine, cli: string): string | null {
   return cliHasFlag(engine, cli, flag) ? flag : null;
 }
 
+/** Private per-run folder holding exported task secrets for sandboxed shell commands on macOS. */
+export function runSecretsDir(runId: string): string {
+  return join(dataDir(), 'run-secrets', runId);
+}
+
+/** Remove a run's private secret env folder (best effort). */
+export function removeRunSecrets(runId: string): void {
+  try {
+    rmSync(runSecretsDir(runId), { recursive: true, force: true });
+  } catch {
+    /* cleaned at startup */
+  }
+}
+
+/**
+ * Write validated task secrets as a POSIX-quoted env file in an agent-unwritable private folder so
+ * Claude Code's sandboxed Bash commands load them without exposing secret values in `claude`'s env.
+ */
+function writeRunSecretEnv(runId: string, secrets: TaskSecret[]): { dir: string; file: string } | null {
+  const safe = taskSecretEnv(Object.fromEntries(secrets.map((x) => [x.name, x.value])));
+  const entries = Object.entries(safe);
+  if (!entries.length) return null;
+  const dir = runSecretsDir(runId);
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = join(dir, 'env.sh');
+  const lines = entries.map(([k, v]) => `export ${k}='${v.replace(/'/g, "'\\''")}'`);
+  writeFileSync(file, `${lines.join('\n')}\n`, { mode: 0o600, flag: 'wx' });
+  return { dir, file };
+}
+
 /**
  * Start Claude Code. It runs as the user's own `claude` (its sign-in stays in the user's
  * Keychain, untouched by agent commands) in --restricted mode, and on macOS every command or MCP
@@ -260,14 +291,23 @@ export function effortFlag(engine: Engine, cli: string): string | null {
  * the allowed folders and toolchains only, never the Keychain or Claude's own settings.
  */
 export async function spawnClaude(cli: string, args: string[], run: EngineRun, helper: string): Promise<ChildProcessWithoutNullStreams> {
-  // The task's secrets: its commands inherit them from the CLI (one saved during this turn comes as a file instead).
-  const env: NodeJS.ProcessEnv = { ...engineEnv('claude-code'), ...taskSecretEnv(Object.fromEntries((run.secrets ?? []).map((x) => [x.name, x.value]))) };
+  const env: NodeJS.ProcessEnv = { ...engineEnv('claude-code') };
   if (hasSeatbelt()) {
+    // On macOS, task secrets stay out of `claude`'s process env (and survive SHELL_PREFIX's `env -i`):
+    // they live in a read-only private folder granted only to this run's sandboxed shell profile.
+    const secretFile = run.secrets?.length ? writeRunSecretEnv(run.runId, run.secrets) : null;
     Object.assign(env, await toolEnv(), await runTemp(run.runId), {
       SHELL: /^\/bin\/(zsh|bash)$/.test(process.env.SHELL ?? '') ? process.env.SHELL : '/bin/zsh',
       CLAUDE_CODE_SHELL_PREFIX: shellPrefix(),
-      WREN_SHELL_SB: seatbeltProfile(allowedRoots(run.folders), dataDir(), undefined, appPaths(helper)),
+      WREN_SHELL_SB: seatbeltProfile(allowedRoots(run.folders), dataDir(), undefined, appPaths(helper), run.runId, secretFile ? [secretFile.dir] : []),
+      ...(secretFile ? { WREN_SECRET_ENV_FILE: secretFile.file } : {}),
     });
+  } else if (run.secrets?.length) {
+    // Windows has no shell prefix; merge task secrets without clobbering existing OS/engine vars (case-insensitively).
+    const existing = new Set(Object.keys(env).map((k) => k.toLowerCase()));
+    for (const [k, v] of Object.entries(taskSecretEnv(Object.fromEntries(run.secrets.map((x) => [x.name, x.value]))))) {
+      if (!existing.has(k.toLowerCase())) env[k] = v;
+    }
   }
   // Wren's own MCP calls wait for a person (an approval) or another agent (an answer), saying nothing
   // meanwhile: longer than Wren's own waits, which end them first. Claude Code 2.1.322 otherwise ends a call
@@ -526,6 +566,7 @@ export async function secretThroughWren(
   req: { name: string; why: string; signal: AbortSignal },
   opts: { pollMs?: number; waitMs?: number; stepWaitMs?: number } = {},
 ): Promise<{ text: string; isError?: boolean }> {
+  if (run.signal.aborted || req.signal.aborted) return { text: 'Stopped: the task was stopped while waiting for the secret.', isError: true };
   const name = req.name.trim();
   const why = req.why.trim().slice(0, 300);
   const problem = secretNameProblem(name);
@@ -533,18 +574,23 @@ export async function secretThroughWren(
   if (!why) return { text: 'Say what it is and what you need it for (why); the user sees it on the card.', isError: true };
   const deliver = (value: string) => {
     const file = writeSecretFile(run.runId, name, value);
-    return { text: `The user saved ${name}. It's in the file ${file}, for this task only. Use it inside a command as "$(cat '${file}')"; don't read or print it yourself. In this task's later turns your commands also get it as the environment variable $${name}.` };
+    const qFile = file.replace(/'/g, "'\\''");
+    return { text: `The user saved ${name}. It's in the file ${file}, for this task only. Use it inside a command as "$(cat '${qFile}')"; don't read or print it yourself. In this task's later turns your commands also get it as the environment variable $${name}.` };
   };
   const saved = async () => (await run.store.secrets().catch(() => [] as TaskSecret[])).find((x) => x.name === name);
   const known = await saved();
+  if (run.signal.aborted || req.signal.aborted) return { text: 'Stopped: the task was stopped while waiting for the secret.', isError: true };
   if (known) return deliver(known.value);
   // The step the CLI's stream showed for this call; it can come a moment after the request.
   const title = describeCall('task.request_secret', { name });
   let id = writer.matchOpen('task.request_secret', title, false);
   for (let waited = 0; !id && waited < (opts.stepWaitMs ?? 3000); waited += 250) {
+    if (run.signal.aborted || req.signal.aborted) return { text: 'Stopped: the task was stopped while waiting for the secret.', isError: true };
     await pause(250, run.signal, req.signal);
     id = writer.matchOpen('task.request_secret', title, false);
   }
+  if (run.signal.aborted || req.signal.aborted) return { text: 'Stopped: the task was stopped while waiting for the secret.', isError: true };
+  const synthetic = !id;
   if (!id) {
     id = `perm-${randomBytes(6).toString('hex')}`;
     await writer.toolStart(id, 'task.request_secret', { name, why }, title, true);
@@ -558,13 +604,27 @@ export async function secretThroughWren(
       await writer.setStep(step, 'cancelled', { endedAt: Date.now(), result: { output: 'Withdrawn: the task stopped or the request was cancelled.', isError: true } }).catch(() => {});
       return { text: 'Stopped: the task was stopped while waiting for the secret.', isError: true };
     }
-    if (Date.now() > giveUpAt) return { text: `No answer came in ${Math.round((opts.waitMs ?? ASK_WAIT_MS) / 60_000)} minutes. Carry on without ${name}, or ask the user again later.`, isError: true };
+    if (Date.now() > giveUpAt) {
+      const msg = `No answer came in ${Math.round((opts.waitMs ?? ASK_WAIT_MS) / 60_000)} minutes. Carry on without ${name}, or ask the user again later.`;
+      if (synthetic) await writer.setStep(step, 'error', { endedAt: Date.now(), result: { output: msg, isError: true } }).catch(() => {});
+      return { text: msg, isError: true };
+    }
     const answer = await run.store.secretAnswer(step.id).catch(() => null);
     if (answer === 'saved') {
       const s = await saved();
-      return s ? deliver(s.value) : { text: `The user saved ${name}, but Wren couldn't fetch it. Ask them to try again.`, isError: true };
+      if (s) {
+        if (synthetic) await writer.setStep(step, 'done', { endedAt: Date.now(), result: { output: `Saved ${name} for this task.` } }).catch(() => {});
+        return deliver(s.value);
+      }
+      const msg = `The user saved ${name}, but Wren couldn't fetch it. Ask them to try again.`;
+      if (synthetic) await writer.setStep(step, 'error', { endedAt: Date.now(), result: { output: msg, isError: true } }).catch(() => {});
+      return { text: msg, isError: true };
     }
-    if (answer === 'declined') return { text: `The user declined to give ${name}. Carry on without it, or ask them what they'd like instead.`, isError: true };
+    if (answer === 'declined') {
+      const msg = `The user declined to give ${name}. Carry on without it, or ask them what they'd like instead.`;
+      if (synthetic) await writer.setStep(step, 'denied', { endedAt: Date.now(), result: { output: msg, isError: true } }).catch(() => {});
+      return { text: msg, isError: true };
+    }
     await pause(opts.pollMs ?? 2000, run.signal, req.signal);
   }
 }

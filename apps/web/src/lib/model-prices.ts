@@ -64,9 +64,11 @@ export function priceOf(e: Record<string, unknown>): ModelPrice | null {
   return p;
 }
 
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 /** The price table from LiteLLM's document: bare model names, first-party prices preferred. */
 export function buildPriceTable(doc: unknown): PriceTable {
-  const out: PriceTable = {};
+  const out: PriceTable = Object.create(null);
   if (typeof doc !== 'object' || doc === null) return out;
   const aliases: [string, ModelPrice][] = [];
   for (const [name, raw] of Object.entries(doc as Record<string, unknown>)) {
@@ -76,21 +78,29 @@ export function buildPriceTable(doc: unknown): PriceTable {
     if (slash !== -1 && !FIRST_PARTY.has(key.slice(0, slash))) continue;
     const p = priceOf(raw as Record<string, unknown>);
     if (!p) continue;
-    if (slash === -1) out[key] = p;
-    else aliases.push([key.slice(key.lastIndexOf('/') + 1), p]);
+    if (slash === -1) {
+      if (!FORBIDDEN_KEYS.has(key)) out[key] = p;
+    } else {
+      const bare = key.slice(key.lastIndexOf('/') + 1);
+      if (bare && !FORBIDDEN_KEYS.has(bare)) aliases.push([bare, p]);
+    }
   }
-  for (const [bare, p] of aliases) if (!(bare in out)) out[bare] = p;
+  for (const [bare, p] of aliases) if (!Object.hasOwn(out, bare)) out[bare] = p;
   return out;
 }
+
+const ownPrice = (table: PriceTable, k: string): ModelPrice | null => (Object.hasOwn(table, k) ? table[k] : null);
 
 /** A model name as logged, matched to the table: exact, then without a date or variant suffix. */
 export function lookupPrice(table: PriceTable, model: string): ModelPrice | null {
   let k = model.trim().toLowerCase().replace(/\[.*$/, '');
   k = k.slice(k.lastIndexOf('/') + 1);
   if (!k || ['synthetic', '<synthetic>', 'opus', 'sonnet', 'haiku', 'fable', 'grok', 'antigravity'].includes(k)) return null;
-  if (table[k]) return table[k];
+  const direct = ownPrice(table, k);
+  if (direct) return direct;
   const dashed = k.startsWith('claude-') ? k.replaceAll('.', '-') : k;
-  if (table[dashed]) return table[dashed];
+  const dashedHit = ownPrice(table, dashed);
+  if (dashedHit) return dashedHit;
   // "claude-opus-4-5-20251101", "gemini-4-argon-trial", "gemini-3.8-flash-n": drop trailing parts while
   // what is left still names a version.
   let cut = dashed;
@@ -99,7 +109,8 @@ export function lookupPrice(table: PriceTable, model: string): ModelPrice | null
     if (i <= 0) break;
     cut = cut.slice(0, i);
     if (!/\d/.test(cut)) break;
-    if (table[cut]) return table[cut];
+    const hit = ownPrice(table, cut);
+    if (hit) return hit;
   }
   return null;
 }

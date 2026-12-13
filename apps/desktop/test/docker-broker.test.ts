@@ -62,14 +62,24 @@ beforeAll(async () => {
         volumes.set(v.Name, { Name: v.Name, Driver: v.Driver ?? 'local', Options: v.DriverOpts ?? null });
         return json(201, {});
       }
-      if ((m = /^\/containers\/([^/]+)\/json$/.exec(path))) return containers.has(m[1]) ? json(200, containers.get(m[1])) : json(404, { message: 'no such container' });
+      if ((m = /^\/containers\/([^/]+)\/json$/.exec(path))) {
+        const hit = containers.get(m[1]) ?? [...containers.values()].find((c) => (c as { Id?: string }).Id === m![1]);
+        return hit ? json(200, hit) : json(404, { message: 'no such container' });
+      }
       if (path === '/containers/create') return json(201, { Id: ID('c') });
       if (/^\/containers\/[0-9a-f]{64}\/exec$/.test(path)) return json(201, { Id: ID('e') });
       json(200, {});
     });
   });
+  let force200OnUpgrade = false;
   upstream.on('upgrade', (req: IncomingMessage, socket: Socket) => {
     seen.push({ method: req.method!, url: req.url!, body: '' });
+    if (force200OnUpgrade) {
+      // Simulates Docker returning HTTP 200 OK (e.g. detached exec or non-streaming attach) without hijacking.
+      socket.write('HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}');
+      socket.on('data', (c) => (smuggled += c));
+      return;
+    }
     if (req.url!.includes(`/exec/${ID('e')}/start`) && !refuseExec) {
       socket.write('HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.raw-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n');
       socket.on('data', (c) => socket.write(`echo:${c}`));
@@ -80,6 +90,9 @@ beforeAll(async () => {
     socket.write('HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: 22\r\n\r\n{"message":"no such."}');
     socket.on('data', (c) => (smuggled += c));
   });
+  (globalThis as Record<string, unknown>).__setForce200 = (v: boolean) => {
+    force200OnUpgrade = v;
+  };
   await new Promise<void>((r) => upstream.listen(join(sockDir, 'u.sock'), () => r()));
   broker = await startDockerBroker({ socketPath: join(sockDir, 'b.sock'), upstream: () => join(sockDir, 'u.sock'), roots: () => [proj, holder, loose], dataDir: data, runId: 'run-1', home: base });
 });
@@ -181,8 +194,13 @@ describe.skipIf(process.platform === 'win32')('Docker through Wren’s broker', 
   });
 
   it('checks updates like creates', async () => {
+    volumes.set('wren-folder-x', { Name: 'wren-folder-x', Driver: 'local', Options: { type: 'none', o: 'bind', device: proj } });
+    containers.set('mine', inspect(ID('a'), [{ Type: 'volume', Name: 'wren-folder-x', Driver: 'local' }, { Type: 'tmpfs' }]));
+    containers.set('priv', inspect(ID('f'), [], { Privileged: true }));
     expect((await call('POST', '/v1.56/containers/mine/update', { Devices: [{ PathOnHost: '/dev/vda', PathInContainer: '/x', CgroupPermissions: 'rwm' }] })).status).toBe(403);
     expect((await call('POST', '/v1.56/containers/mine/update', { CgroupParent: '/' })).status).toBe(403);
+    expect((await call('POST', '/v1.56/containers/mine/update', { NetworkMode: 'host' })).status).toBe(403);
+    expect((await call('POST', '/v1.56/containers/priv/update', { Memory: 268435456 })).status).toBe(403);
     expect((await call('POST', '/v1.56/containers/mine/update', { Memory: 268435456, RestartPolicy: { Name: 'unless-stopped' } })).status).toBe(200);
   });
 
@@ -307,6 +325,49 @@ describe.skipIf(process.platform === 'win32')('Docker through Wren’s broker', 
     expect(lstatSync(makeRunTemp(run)).isDirectory()).toBe(true);
     rmSync(runTempDir(run), { recursive: true, force: true });
     rmSync(decoy, { recursive: true, force: true });
+  });
+
+  it('refuses NetworkMode host/container, gates container read/export/commit/stop/delete, and blocks 200 OK upgrade smuggling', async () => {
+    expect((await call('POST', '/v1.56/containers/create', { HostConfig: { NetworkMode: 'host' } })).status).toBe(403);
+    expect((await call('POST', '/v1.56/containers/create', { HostConfig: { NetworkMode: 'container:db' } })).status).toBe(403);
+    // Disallowed containers cannot be inspected, exported, committed, stopped or deleted.
+    for (const [m, p] of [
+      ['GET', '/v1.56/containers/priv/json'],
+      ['GET', '/v1.56/containers/socket/export'],
+      ['POST', '/v1.56/containers/priv/stop'],
+      ['DELETE', '/v1.56/containers/socket'],
+      ['POST', '/v1.56/commit?container=priv'],
+      ['POST', '/v1.56/commit?container=mine&container=priv'],
+    ]) {
+      expect((await call(m, p)).status, `${m} ${p}`).toBeGreaterThanOrEqual(400);
+    }
+    expect((await call('GET', '/v1.56/containers/mine/json')).status).toBe(200);
+    expect((await call('POST', '/v1.56/commit?container=mine')).status).toBe(200);
+
+    // Upgrade smuggling protections: Detach:true on exec-start, attach without stream=1, and 200 OK from upstream.
+    const rawUpgrade = (path: string, body: string, extra = '') =>
+      new Promise<string>((resolve) => {
+        const s = connect(broker.path);
+        let got = '';
+        s.on('data', (c) => (got += c));
+        s.on('close', () => resolve(got));
+        s.write(`POST ${path} HTTP/1.1\r\nHost: docker\r\nConnection: Upgrade\r\nUpgrade: tcp\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\n\r\n${body}${extra}`);
+      });
+    const ex = await call('POST', '/v1.56/containers/mine/exec', { Cmd: ['sh'] });
+    expect(ex.json.Id).toBe(ID('e'));
+    const hidden = 'POST /v1.56/containers/create HTTP/1.1\r\nHost: docker\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}';
+    expect(await rawUpgrade(`/v1.56/exec/${ID('e')}/start`, '{"Detach":true}', hidden)).toMatch(/^HTTP\/1\.1 403/);
+    expect(await rawUpgrade(`/v1.56/containers/mine/attach?stream=0`, '', hidden)).toMatch(/^HTTP\/1\.1 403/);
+    expect(await rawUpgrade(`/v1.56/containers/mine/attach?stream=1&stream=0`, '', hidden)).toMatch(/^HTTP\/1\.1 403/);
+    const setForce200 = (globalThis as Record<string, unknown>).__setForce200 as (v: boolean) => void;
+    setForce200(true);
+    try {
+      const res200 = await rawUpgrade(`/v1.56/exec/${ID('e')}/start`, '{"Detach":false}', hidden);
+      expect(res200).toMatch(/^HTTP\/1\.1 200/);
+      expect(smuggled).toBe('');
+    } finally {
+      setForce200(false);
+    }
   });
 
   it('reads JSON the way Docker does, keeping big numbers as written', () => {

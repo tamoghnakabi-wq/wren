@@ -7,7 +7,7 @@ import { notifyUser } from '@/lib/notify';
 import { runCleanups } from '@/lib/cleanup';
 import { endOrphanedRuns, revokeUnclaimedDevices } from '@/lib/devices';
 import { checkInGoals } from '@/lib/goals';
-import { cleanUpCloudRun, endRemovedAgentRuns, kickRun, kickTick, resumeLimitedRuns, startTask, tidyAsks } from '@/lib/runs';
+import { cleanUpCloudRun, endRemovedAgentRuns, kickRun, kickTick, resumeLimitedRuns, startTask, taskTx, tidyAsks } from '@/lib/runs';
 import { nextRunAfter } from '@/lib/schedules';
 
 // Called every minute by pg_cron (Supabase) with the cron secret:
@@ -151,8 +151,13 @@ export const POST = route(async (req) => {
     // Woken even past the deadline: no later call would find these runs again.
     await Promise.allSettled(
       expired.map(async (a) => {
-        const [run] = await sql`update public.runs set status = 'queued' where id = ${a.run_id} and status = 'waiting' returning id`;
-        if (run) await kickRun(a.run_id);
+        const woke = await taskTx(async (tx) => {
+          await tx`select id from public.sessions where id = ${a.session_id} for no key update`;
+          const [run] = await tx`update public.runs set status = 'queued' where id = ${a.run_id} and status = 'waiting' returning id`;
+          if (run) await tx`update public.sessions set status = 'queued' where id = ${a.session_id}`;
+          return !!run;
+        });
+        if (woke) await kickRun(a.run_id);
       }),
     );
   });

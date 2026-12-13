@@ -3,7 +3,7 @@
 import { AlertTriangle, ArrowDownUp, Bell, NotebookPen, Target, Brain, CalendarClock, Camera, Check, ChevronRight, CircleHelp, CircleX, Code2, Copy, Eye, EyeOff, FileText, FolderTree, Globe, Hand, Info, KeyRound, Keyboard, LayoutTemplate, ListChecks, Loader2, MessagesSquare, Monitor, MousePointerClick, Pencil, Plug, Search, Share2, Terminal, Undo2, X } from 'lucide-react';
 import Link from 'next/link';
 import { GithubMark as Github } from '../brand';
-import { createContext, useContext, useEffect, useId, useMemo, useState } from 'react';
+import { createContext, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { Approval, EventRow, PlanItem } from '@/lib/client/types';
 import { AgentAvatar } from '../agent-avatar';
 import { Markdown } from '../markdown';
@@ -12,7 +12,8 @@ import { Button, cx, formatBytes, useToast } from '../ui';
 import { ApprovalCard } from './approval-card';
 import { PageCard } from './page-frame';
 import { CodeText } from '@/components/app/code-text';
-import { ANSWER_EVENT } from './composer-events';
+import { ANSWER_EVENT, type AnswerDetail } from './composer-events';
+import { isSafeSegment, isUuid } from '@/lib/markdown-rules';
 import { askOptions } from '@wren/core/goals';
 
 const TOOL_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
@@ -160,7 +161,7 @@ export function Timeline({ events, agent, approvals, working, waitingFor, stoppe
             return <AssistantTurn key={it.ev.id} ev={it.ev} tools={it.tools} agent={agent} approvals={approvals} thinkingEv={it.streaming} />;
           case 'tools':
             return (
-              <div key={`t${i}`} className="pl-11">
+              <div key={it.tools[0]?.id ?? `t${i}`} className="pl-11">
                 <Steps tools={it.tools} approvals={approvals} />
               </div>
             );
@@ -231,7 +232,7 @@ function QuietFor({ at, thinking, asking }: { at?: string; thinking: boolean; /*
 
 function UserBubble({ ev }: { ev: EventRow }) {
   const text = String(ev.data.text ?? '').replace(/\n\n\[Attached files: [^\]]*\]$/, '');
-  const atts = (ev.data.attachments as { artifactId: string; name: string; mime: string; size: number }[] | undefined) ?? [];
+  const atts = ((ev.data.attachments as { artifactId: string; name: string; mime: string; size: number }[] | undefined) ?? []).filter((a) => isUuid(a.artifactId));
   const answered = !!ev.data.answersCallId;
   return (
     <div className="flex scroll-mt-24 justify-end" data-seq={ev.seq}>
@@ -268,7 +269,7 @@ function AssistantTurn({ ev, tools, agent, approvals, thinkingEv }: { ev: EventR
   const pages = tools.flatMap((t) => {
     const d = t.data as unknown as ToolData;
     const page = d.name === 'task.show_page' && t.status === 'done' ? d.result?.meta?.page : undefined;
-    return typeof page === 'string' ? [{ ev: t, id: page, title: String(d.args.title ?? '') || 'Page' }] : [];
+    return isUuid(page) ? [{ ev: t, id: page, title: String(d.args.title ?? '') || 'Page' }] : [];
   });
   const visible = tools.filter((t) => (t.data as unknown as ToolData).name !== 'task.update_plan' && !pages.some((p) => p.ev.id === t.id));
   if (!text && !visible.length && !pages.length && !streaming && !failed && !thinking) return null;
@@ -352,8 +353,8 @@ function Step({ ev, approval }: { ev: EventRow; approval?: Approval }) {
   const unanswered = raw === 'running' || raw === 'pending' || raw === 'awaiting_agent';
   const status = runEnded === 'stopping' && (unanswered || raw === 'cancelled') ? 'stopping' : unanswered && runEnded ? 'unfinished' : raw;
   const dur = d.startedAt && d.endedAt ? Math.max(0, Math.round((d.endedAt - d.startedAt) / 100) / 10) : null;
-  const images = d.result?.images?.filter((i) => i.artifactId) ?? [];
-  const artifacts = d.result?.artifacts ?? [];
+  const images = d.result?.images?.filter((i) => isUuid(i.artifactId)) ?? [];
+  const artifacts = (d.result?.artifacts ?? []).filter((a) => isUuid(a.id));
 
   if (status === 'awaiting_input') return <QuestionCard question={String(d.args.question ?? '')} options={askOptions(d.args)} />;
 
@@ -386,7 +387,7 @@ function Step({ ev, approval }: { ev: EventRow; approval?: Approval }) {
       )}
       {status === 'awaiting_approval' && !approval && <p className="px-3.5 pb-2.5 text-[12.5px] text-warning">Waiting for approval…</p>}
       {d.name === 'task.request_secret' && status === 'done' && <SavedSecret ev={ev} name={String(d.args.name ?? '')} />}
-      {d.name === 'task.ask_agent' && d.ask && (
+      {d.name === 'task.ask_agent' && d.ask && isSafeSegment(d.ask.sessionId) && (
         <p className="px-3.5 pb-2.5 pl-10 text-[12.5px] text-muted">
           {status === 'awaiting_agent' ? `${d.ask.agent} is working on the answer. ` : ''}
           <Link href={`/app/s/${d.ask.sessionId}`} className="font-medium text-text underline decoration-border-strong underline-offset-2 hover:decoration-text">
@@ -425,6 +426,13 @@ function Step({ ev, approval }: { ev: EventRow; approval?: Approval }) {
 /** An agent's question: its answers to tap (task.ask_user options), and the box below for anything else. */
 function QuestionCard({ question, options }: { question: string; options: string[] }) {
   const [tapped, setTapped] = useState<string | null>(null);
+  const mounted = useRef(true);
+  useEffect(
+    () => () => {
+      mounted.current = false;
+    },
+    [],
+  );
   return (
     <div className="border-b border-border bg-info-soft/60 px-3.5 py-3 last:border-0">
       <p className="flex items-center gap-2 text-[13px] font-semibold text-info">
@@ -442,7 +450,13 @@ function QuestionCard({ question, options }: { question: string; options: string
               loading={tapped === o}
               onClick={() => {
                 setTapped(o);
-                window.dispatchEvent(new CustomEvent(ANSWER_EVENT, { detail: o }));
+                const detail: AnswerDetail = {
+                  text: o,
+                  onDone: (sent) => {
+                    if (!sent && mounted.current) setTapped(null);
+                  },
+                };
+                window.dispatchEvent(new CustomEvent(ANSWER_EVENT, { detail }));
               }}
             >
               {o}
@@ -459,6 +473,8 @@ function SecretCard({ ev, d }: { ev: EventRow; d: ToolData }) {
   const toast = useToast();
   const name = String(d.args.name ?? '');
   const answered = (d as ToolData & { secretAnswer?: string }).secretAnswer;
+  const [localAnswer, setLocalAnswer] = useState<'saved' | 'declined' | null>(null);
+  const resolved = answered ?? localAnswer;
   // A step an engine CLI made (only Claude Code can ask): its commands get the value as a file, and the CLI sees
   // what they print.
   const engine = (d as ToolData & { engine?: unknown }).engine ? 'Claude Code' : null;
@@ -471,6 +487,7 @@ function SecretCard({ ev, d }: { ev: EventRow; d: ToolData }) {
     try {
       await api(`/api/sessions/${ev.session_id}/secrets`, { body: decline ? { eventId: ev.id, decline: true } : { eventId: ev.id, value } });
       setValue('');
+      setLocalAnswer(decline ? 'declined' : 'saved');
     } catch (e) {
       toast((e as Error).message, 'error');
     } finally {
@@ -483,8 +500,8 @@ function SecretCard({ ev, d }: { ev: EventRow; d: ToolData }) {
         <KeyRound className="h-4 w-4" aria-hidden /> A secret for this task
       </p>
       <p className="mt-1 text-[15px] break-words">{String(d.args.why ?? '')}</p>
-      {answered ? (
-        <p className="mt-1.5 text-[12.5px] text-muted">{answered === 'saved' ? 'Saved. The agent carries on.' : 'Declined. The agent carries on without it.'}</p>
+      {resolved ? (
+        <p className="mt-1.5 text-[12.5px] text-muted">{resolved === 'saved' ? 'Saved. The agent carries on.' : 'Declined. The agent carries on without it.'}</p>
       ) : (
         <form
           className="mt-2"
@@ -536,12 +553,17 @@ function SecretCard({ ev, d }: { ev: EventRow; d: ToolData }) {
 function SavedSecret({ ev, name }: { ev: EventRow; name: string }) {
   const toast = useToast();
   const [gone, setGone] = useState(false);
+  const [busy, setBusy] = useState(false);
   const remove = async () => {
+    if (busy) return;
+    setBusy(true);
     try {
       await api(`/api/sessions/${ev.session_id}/secrets?name=${encodeURIComponent(name)}`, { method: 'DELETE' });
       setGone(true);
     } catch (e) {
       toast((e as Error).message, 'error');
+    } finally {
+      setBusy(false);
     }
   };
   return (
@@ -551,8 +573,8 @@ function SavedSecret({ ev, name }: { ev: EventRow; name: string }) {
       ) : (
         <>
           Saved for this task’s commands for 24 hours.{' '}
-          <button type="button" className="font-medium text-text underline decoration-border-strong underline-offset-2 hover:decoration-text" onClick={remove}>
-            Remove it now
+          <button type="button" disabled={busy} className="font-medium text-text underline decoration-border-strong underline-offset-2 hover:decoration-text disabled:opacity-50" onClick={remove}>
+            {busy ? 'Removing…' : 'Remove it now'}
           </button>
         </>
       )}
@@ -578,7 +600,9 @@ export function whenLabel(ms: number, now = Date.now()): string {
   const day = (t: number) => new Date(t).toDateString();
   const time = new Date(ms).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
   if (day(ms) === day(now)) return `at ${time}`;
-  if (day(ms) === day(now + 86_400_000)) return `tomorrow at ${time}`;
+  const tomorrow = new Date(now);
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  if (day(ms) === day(tomorrow.getTime())) return `tomorrow at ${time}`;
   return `on ${new Date(ms).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })} at ${time}`;
 }
 
@@ -595,7 +619,7 @@ function StatusLine({ ev }: { ev: EventRow }) {
       <span>
         {String(ev.data.text ?? '')}
         {resetAt > 0 && `${/[.!?)]$/.test(String(ev.data.text ?? '').trim()) ? '' : '.'} It resets ${whenLabel(resetAt)}.`}
-        {code === 'handed_off' && typeof ev.data.sessionId === 'string' && (
+        {code === 'handed_off' && isSafeSegment(ev.data.sessionId) && (
           <>
             {' '}
             <Link href={`/app/s/${ev.data.sessionId}`} className="font-medium underline">

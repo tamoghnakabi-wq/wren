@@ -414,9 +414,22 @@ let trayHintShown = false;
 const OFFLINE_MARK =
   '<svg width="44" height="44" viewBox="0 0 32 32" aria-hidden="true" style="display:block;margin:0 auto"><rect width="32" height="32" rx="8" fill="#f4f4f2"/><g transform="translate(-1.6 -1.5)"><path d="M8.5 19.2c0-4.6 3.6-8.3 8.1-8.3 2.2 0 4 .8 5.3 2.2l3.7-1.6-1.9 3.4c.4 1 .6 2.1.6 3.3 0 .5 0 .9-.1 1.4l2 2.6-3.2-.6c-1.5 2.1-3.9 3.4-6.6 3.4H8.5l2.6-2.4c-1.6-.9-2.6-2-2.6-3.4Z" fill="#131313"/><circle cx="20.2" cy="15.6" r="1.35" fill="#ffb23f"/></g></svg>';
 
+function escapeHtml(s: string): string {
+  return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+}
+
 function offlinePage(desc: string, url: string) {
+  let target = `${APP_URL}/app`;
+  try {
+    const parsed = new URL(url);
+    if (parsed.origin === APP_ORIGIN) target = parsed.href;
+  } catch {
+    /* keep default */
+  }
+  const safeDesc = escapeHtml(desc);
+  const safeHref = escapeHtml(target);
   // A strip across the top to drag the window by (macOS has no title bar on it).
-  return `<!doctype html><title>Wren</title><body style="font-family:system-ui,-apple-system,sans-serif;background:#000000;color:#f4f4f2;display:grid;place-items:center;height:100vh;margin:0"><div style="position:fixed;inset:0 0 auto 0;height:38px;-webkit-app-region:drag"></div><div style="text-align:center;max-width:420px;padding:0 24px">${OFFLINE_MARK}<h2 style="font-weight:700;font-size:28px;letter-spacing:-0.02em;margin:20px 0 0">Can’t reach Wren</h2><p style="color:#a6a6a2;line-height:1.55">${desc}. Check your connection — agents already running on this computer keep going.</p><button onclick="location.href='${url.replace(/'/g, '')}'" style="margin-top:12px;padding:11px 20px;border-radius:10px;border:0;background:#f4f4f2;color:#000000;font:600 15px system-ui,-apple-system,sans-serif;cursor:pointer">Try again</button></div></body>`;
+  return `<!doctype html><title>Wren</title><body style="font-family:system-ui,-apple-system,sans-serif;background:#000000;color:#f4f4f2;display:grid;place-items:center;height:100vh;margin:0"><div style="position:fixed;inset:0 0 auto 0;height:38px;-webkit-app-region:drag"></div><div style="text-align:center;max-width:420px;padding:0 24px">${OFFLINE_MARK}<h2 style="font-weight:700;font-size:28px;letter-spacing:-0.02em;margin:20px 0 0">Can’t reach Wren</h2><p style="color:#a6a6a2;line-height:1.55">${safeDesc}. Check your connection — agents already running on this computer keep going.</p><a href="${safeHref}" style="display:inline-block;margin-top:12px;padding:11px 20px;border-radius:10px;background:#f4f4f2;color:#000000;font:600 15px system-ui,-apple-system,sans-serif;text-decoration:none">Try again</a></div></body>`;
 }
 
 /** Settings… (⌘, / Ctrl+,): Wren's window on its Settings page, reloaded only if it's elsewhere. */
@@ -588,7 +601,8 @@ const pairing = createPairing({
 // ------------------------------------------------------------------ IPC
 
 function fromApp(e: IpcMainInvokeEvent) {
-  const url = e.senderFrame?.url ?? '';
+  if (!e.senderFrame || e.senderFrame !== e.sender.mainFrame) return false;
+  const url = e.senderFrame.url ?? '';
   try {
     return new URL(url).origin === APP_ORIGIN;
   } catch {
@@ -657,7 +671,8 @@ function registerIpc() {
     return next;
   });
   handle('addFolder', async () => {
-    const r = await dialog.showOpenDialog(win!, { title: 'Allow agents to use a folder', buttonLabel: 'Allow folder', properties: ['openDirectory', 'createDirectory'] });
+    const opts: Electron.OpenDialogOptions = { title: 'Allow agents to use a folder', buttonLabel: 'Allow folder', properties: ['openDirectory', 'createDirectory'] };
+    const r = win && !win.isDestroyed() ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
     const cur = loadPolicy();
     if (!r.canceled && r.filePaths[0] && !cur.folders.includes(r.filePaths[0])) {
       cur.folders.push(r.filePaths[0]);
@@ -811,7 +826,7 @@ if (!process.argv.includes('--selftest')) app.whenReady().then(async () => {
   setInterval(() => void retryGiveBacks().catch(() => {}), 10 * 60_000).unref();
   // Engine runs keep files in the data folder (Grok's hook plugin, Claude Code's approval files) and remove
   // them when they end; a crash can leave some behind (W-137). No run has started yet, so none are in use.
-  for (const d of ['engines', 'approvals']) {
+  for (const d of ['engines', 'approvals', 'run-secrets']) {
     try {
       rmSync(join(dataDir(), d), { recursive: true, force: true });
     } catch {

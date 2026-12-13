@@ -5,7 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { Eye, EyeOff, MailCheck } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { mfaInfo } from '@/lib/client/mfa';
-import { safeNext } from '@/lib/next-path';
+import { safeAuthError, safeNext } from '@/lib/next-path';
 import { supabase } from '@/lib/client/supabase';
 import { forgetPushHere } from './app/push';
 import { Logo } from './brand';
@@ -55,7 +55,7 @@ export function AuthForm({ mode }: { mode: 'login' | 'signup' }) {
   const [password, setPassword] = useState('');
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(params.get('error'));
+  const [error, setError] = useState<string | null>(() => safeAuthError(params.get('error')));
   const notice = mode === 'login' && params.get('notice') === 'confirmed' ? 'Your email is confirmed. Sign in to continue.' : null;
   const [sent, setSent] = useState<'confirm' | 'reset' | null>(null);
   const [showPassword, setShowPassword] = useState(false);

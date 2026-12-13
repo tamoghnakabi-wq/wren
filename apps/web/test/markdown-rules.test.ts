@@ -33,10 +33,29 @@ describe('images in agent output', () => {
 
 describe('links in agent output', () => {
   it('web, mail and in-app addresses are kept', () => {
-    for (const href of ['https://example.com/a?b=1', 'http://example.com', 'mailto:someone@example.com', '/app/files']) expect(safeHref(href)).toBe(href);
+    for (const href of ['https://example.com/a?b=1', 'http://example.com', 'mailto:someone@example.com', '/app/files', `/api/files/${ID}`, `/api/files/${ID}?download`]) expect(safeHref(href), href).toBe(href);
   });
 
   it('anything that would run or open something else is dropped', () => {
-    for (const href of ['javascript:alert(1)', 'JaVaScRiPt:alert(1)', 'data:text/html,<script>1</script>', 'vbscript:x', 'file:///etc/passwd', 'wren://x', ' javascript:alert(1)', '', undefined, null]) expect(safeHref(href)).toBeUndefined();
+    for (const href of [
+      'javascript:alert(1)',
+      'JaVaScRiPt:alert(1)',
+      'data:text/html,<script>1</script>',
+      'vbscript:x',
+      'file:///etc/passwd',
+      'wren://x',
+      ' javascript:alert(1)',
+      '//evil.example/phish',
+      '/\\evil.example/phish',
+      '/api/account/export',
+      '/api/files/not-a-uuid',
+      '/auth/callback',
+      '/app/link?code=ABCD-EFGH',
+      '/app?prompt=delete+everything',
+      '',
+      undefined,
+      null,
+    ])
+      expect(safeHref(href), String(href)).toBeUndefined();
   });
 });

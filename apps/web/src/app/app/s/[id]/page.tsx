@@ -1,9 +1,9 @@
 'use client';
 
 import Link from 'next/link';
-import { useParams, useRouter } from 'next/navigation';
+import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { ArrowLeft, Archive, Clock, Cloud, Download, FileText, Forward, Laptop, LayoutTemplate, Maximize2, MoreHorizontal, PanelRightClose, PanelRightOpen, Pause, Play, Quote, Square, Trash2 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
+import { Suspense, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { flushSync } from 'react-dom';
 import { AgentAvatar } from '@/components/agent-avatar';
 import type { Mood } from '@/lib/characters';
@@ -27,13 +27,6 @@ import { isLiveDevice, type Artifact, type EventRow, type PlanItem, type Run, ty
 /** Events per page of task history. */
 const PAGE = TASK_EVENTS_PAGE;
 
-// The address's query, read as an outside store (search opens a task at one message with `?at=<seq>`).
-const subscribeUrl = (cb: () => void) => {
-  window.addEventListener('popstate', cb);
-  return () => window.removeEventListener('popstate', cb);
-};
-const urlSearch = () => window.location.search;
-
 /** Scrolls an event of the task into view and marks it for a moment; false when it isn't shown. */
 function revealEvent(container: HTMLElement | null, seq: number): boolean {
   const el = container?.querySelector<HTMLElement>(`[data-seq="${seq}"]`);
@@ -45,7 +38,16 @@ function revealEvent(container: HTMLElement | null, seq: number): boolean {
 }
 
 export default function SessionPage() {
+  return (
+    <Suspense fallback={<SessionSkeleton />}>
+      <SessionView />
+    </Suspense>
+  );
+}
+
+function SessionView() {
   const { id } = useParams<{ id: string }>();
+  const searchParams = useSearchParams();
   const router = useRouter();
   const toast = useToast();
   const { agentById, approvals, devices } = useApp();
@@ -96,14 +98,13 @@ export default function SessionPage() {
     if (el) el.scrollTop = el.scrollHeight - fromBottom;
   };
   // Opened from search at one message (`?at=<seq>`): history back to it is loaded, then it's scrolled to.
-  const search = useSyncExternalStore(subscribeUrl, urlSearch, () => '');
-  const atParam = Number(new URLSearchParams(search).get('at'));
+  const atParam = Number(searchParams.get('at'));
   const jumpTo = Number.isSafeInteger(atParam) && atParam > 0 ? atParam : null;
   const jumpKey = jumpTo ? `${id}:${jumpTo}` : '';
   const [jumpLoad, setJumpLoad] = useState<{ key: string; stage: 'loading' | 'loaded' | 'done' } | null>(null);
   const jumpStage = jumpLoad?.key === jumpKey ? jumpLoad.stage : 'look';
   useEffect(() => {
-    if (!jumpTo || jumpStage === 'loading' || jumpStage === 'done' || eventsLive.loading) return;
+    if (!jumpTo || jumpStage === 'loading' || jumpStage === 'done' || session.loading || eventsLive.loading || !scroller.current) return;
     const first = events.rows[0];
     const shown = revealEvent(scroller.current, jumpTo);
     if (shown || jumpStage === 'loaded' || !first || first.seq <= jumpTo) {
@@ -113,6 +114,7 @@ export default function SessionPage() {
       setJumpLoad({ key: jumpKey, stage: 'done' });
       return;
     }
+    let cancelled = false;
     setJumpLoad({ key: jumpKey, stage: 'loading' });
     // Everything from just before that message up to the history already shown, a page at a time (the
     // database answers at most 1000 rows per request), so the timeline has no hole in between.
@@ -121,6 +123,7 @@ export default function SessionPage() {
       let below = first.seq;
       for (let page = 0; page < 6; page++) {
         const { data, error } = await supabase().from('events').select('*').eq('session_id', id).gte('seq', jumpTo - 20).lt('seq', below).order('seq', { ascending: false }).limit(1000);
+        if (cancelled) return;
         if (error) {
           toast(error.message, 'error');
           break;
@@ -129,11 +132,15 @@ export default function SessionPage() {
         if (!data || data.length < 1000) break;
         below = (data[data.length - 1] as EventRow).seq;
       }
+      if (cancelled) return;
       rows.reverse();
       setOlder((o) => ({ session: id, rows: [...rows, ...(o.session === id ? o.rows : [])], more: true }));
       setJumpLoad((j) => (j?.key === jumpKey ? { key: jumpKey, stage: 'loaded' } : j));
     })();
-  }, [jumpTo, jumpKey, jumpStage, id, eventsLive.loading, events.rows, toast]);
+    return () => {
+      cancelled = true;
+    };
+  }, [jumpTo, jumpKey, jumpStage, id, session.loading, eventsLive.loading, events.rows, toast]);
   const runs = useLive<Run>(q.runs);
   const live = useLive<RunLive>(q.live);
   const files = useLive<Artifact>(q.files);
@@ -167,7 +174,7 @@ export default function SessionPage() {
   const liveShot = live.rows.find((l) => l.run_id === run?.id) ?? live.rows[0];
   const shareable = files.rows.filter((f) => f.kind !== 'screenshot');
   const usage = runs.rows.reduce((n, r) => n + (r.usage?.input_tokens ?? 0) + (r.usage?.output_tokens ?? 0), 0);
-  const askingQuestion = events.rows.some((e) => e.type === 'tool' && e.status === 'awaiting_input');
+  const askingQuestion = !!run && run.status === 'waiting' && events.rows.some((e) => e.type === 'tool' && e.run_id === run.id && e.status === 'awaiting_input');
   // Paused by a plan's usage limit (not by the user): the newest limit line of the run says so, and the run
   // says whether it carries on by itself (wake_at) or waits for the user.
   const limitLine = run?.status === 'paused' && !run.pause_requested ? events.rows.findLast((e) => e.run_id === run.id && e.type === 'status' && e.data.code === 'usage_limit') : undefined;
@@ -525,10 +532,10 @@ export default function SessionPage() {
                   <span className="flex flex-wrap gap-2">
                     {limitWake ? (
                       <>
-                        <Button size="sm" variant="secondary" onClick={() => act('resume')}>
+                        <Button size="sm" variant="secondary" onClick={() => act('resume')} loading={acting === 'resume'} disabled={!!acting}>
                           Resume now
                         </Button>
-                        <Button size="sm" variant="ghost" onClick={() => act('hold')}>
+                        <Button size="sm" variant="ghost" onClick={() => act('hold')} loading={acting === 'hold'} disabled={!!acting}>
                           Don’t resume
                         </Button>
                       </>

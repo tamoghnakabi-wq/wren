@@ -357,7 +357,8 @@ export async function finishRun(runId: string, outcome: LoopOutcome, leaseId?: s
     }
     let o = outcome;
     // The answer and the error are saved and sent as notifications: the task's secrets are blanked out of them.
-    if (o.kind === 'completed' || o.kind === 'failed') o = await scrubForSession(o, run.session_id, run.user_id);
+    // Query on `tx` (never `db()`) so concurrent finishRun calls can't self-deadlock the small connection pool.
+    if (o.kind === 'completed' || o.kind === 'failed') o = await scrubForSession(o, run.session_id, run.user_id, undefined, tx);
     // Stop was pressed while the worker was busy: whatever it reports next, the run ends cancelled.
     const cancelledLate = run.cancel_requested && !['completed', 'failed', 'cancelled'].includes(o.kind);
     if (cancelledLate) o = { kind: 'cancelled', steps: o.steps };
@@ -445,7 +446,7 @@ export async function finishRun(runId: string, outcome: LoopOutcome, leaseId?: s
   const url = `/app/s/${run.session_id}`;
   if (o.kind === 'failed') {
     await notifyUser({ userId: run.user_id, kind: 'run_failed', title: `${run.agent_name} couldn't finish`, body: `${run.title}: ${o.error}`.slice(0, 300), url, sessionId: run.session_id });
-  } else if (o.kind === 'completed' && run.trigger !== 'agent') {
+  } else if (o.kind === 'completed' && !resume && run.trigger !== 'agent') {
     // An asked agent's answer goes to the agent that asked, which reports to the user.
     await notifyUser({ userId: run.user_id, kind: 'run_completed', title: `${run.agent_name} finished`, body: (o.result || run.title).replace(/[#*_`>]/g, '').slice(0, 280), url, sessionId: run.session_id });
   } else if (limit) {
@@ -473,15 +474,14 @@ export async function cleanUpCloudRun(agentId: string, runId: string): Promise<b
 /** Approve or deny a pending approval; resumes the run. */
 export async function decideApproval(userId: string, approvalId: string, approve: boolean, via: string, note?: string, remember?: boolean): Promise<{ runId: string; status: string; rule?: string }> {
   const sql = db();
-  const [pre] = await sql`select detail, tool, risk, agent_id from public.approvals where id = ${approvalId} and user_id = ${userId}`;
-  if (pre?.detail?.localOnly && via !== 'desktop') {
+  const [a] = await sql`select run_id, session_id, detail, tool, risk, agent_id from public.approvals where id = ${approvalId} and user_id = ${userId}`;
+  if (!a) throw new HttpError(404, 'Approval not found.', 'not_found');
+  if (a.detail?.localOnly && via !== 'desktop') {
     throw new HttpError(403, 'This computer only accepts approvals made on it (remote approvals are turned off in its Wren settings).', 'local_only');
   }
   // "Always allow": decided first which rule it would be (refused before anything is approved if there's none).
-  const rule = remember && approve && pre ? approvalRule(pre.tool as string, (pre.detail?.args ?? {}) as Record<string, unknown>, pre.risk as string) : null;
-  if (remember && approve && pre && !rule) throw new HttpError(400, 'This action can’t be always allowed. Approve it this once.', 'not_rememberable');
-  const [a] = await sql`select run_id, session_id from public.approvals where id = ${approvalId} and user_id = ${userId}`;
-  if (!a) throw new HttpError(404, 'Approval not found.', 'not_found');
+  const rule = remember && approve && !a.detail?.localOnly ? approvalRule(a.tool as string, (a.detail?.args ?? {}) as Record<string, unknown>, a.risk as string) : null;
+  if (remember && approve && !rule) throw new HttpError(400, 'This action can’t be always allowed. Approve it this once.', 'not_rememberable');
   // Same lock order as finishRun: if the worker is switching the run to "waiting", this waits
   // and then sees "waiting"; if it hasn't started yet, finishRun sees the decision instead.
   const r = await taskTx(async (tx) => {
@@ -494,20 +494,26 @@ export async function decideApproval(userId: string, approvalId: string, approve
     if (!rows.length) {
       const [now] = await tx`select status, detail from public.approvals where id = ${approvalId}`;
       if (now?.status === 'pending' && now.detail?.localOnly && via !== 'desktop') throw new HttpError(403, 'This computer only accepts approvals made on it (remote approvals are turned off in its Wren settings).', 'local_only');
-      return { status: now?.status as string, kick: false };
+      return { status: now?.status as string, kick: false, transitioned: false };
     }
     const [run] = await tx`update public.runs set status = 'queued' where id = ${a.run_id} and status = 'waiting' returning id`;
     if (run) await tx`update public.sessions set status = 'queued' where id = ${a.session_id}`;
-    return { status: approve ? 'approved' : 'denied', kick: !!run };
+    return { status: approve ? 'approved' : 'denied', kick: !!run, transitioned: true };
   });
   if (r.kick) await kickRun(a.run_id);
-  if (rule && r.status === 'approved') {
-    const [saved] = await sql`
-      insert into public.approval_rules (user_id, agent_id, tool, rule_key, label)
-      select ${userId}::uuid, ${pre!.agent_id}::uuid, ${pre!.tool}, ${rule.key}, ${rule.label}
-      where (select count(*) from public.approval_rules where user_id = ${userId}::uuid) < ${MAX_APPROVAL_RULES}
-      on conflict (agent_id, rule_key) do update set label = excluded.label
-      returning id`;
+  // Only save a rule when this call actually transitioned the approval from pending -> approved.
+  if (rule && r.transitioned && r.status === 'approved') {
+    const saved = await sql.begin(async (tx) => {
+      await tx`select pg_advisory_xact_lock(hashtext(${'wren-rules:' + userId}))`;
+      const [row] = await tx`
+        insert into public.approval_rules (user_id, agent_id, tool, rule_key, label)
+        select ${userId}::uuid, ${a.agent_id}::uuid, ${a.tool}, ${rule.key}, ${rule.label}
+        where (select count(*) from public.approval_rules where user_id = ${userId}::uuid) < ${MAX_APPROVAL_RULES}
+           or exists (select 1 from public.approval_rules where agent_id = ${a.agent_id}::uuid and rule_key = ${rule.key})
+        on conflict (agent_id, rule_key) do update set label = excluded.label
+        returning id`;
+      return row;
+    });
     if (!saved) throw new HttpError(429, `Approved, but you have ${MAX_APPROVAL_RULES} always-allowed actions already. Remove some in Settings → Permissions.`, 'too_many');
     return { runId: a.run_id, status: r.status, rule: rule.label };
   }
@@ -629,8 +635,14 @@ export async function handOff(userId: string, sessionId: string, agentId: string
   if (s.agent_id === agentId) throw new HttpError(400, 'Pick another agent: this one already has the task.', 'invalid');
   const [to] = await sql`select name from public.agents where id = ${agentId} and user_id = ${userId} and archived_at is null`;
   if (!to) throw new HttpError(404, 'Agent not found.', 'not_found');
-  const [busy] = await sql`select 1 from public.runs where session_id = ${sessionId} and status in ('queued', 'running') limit 1`;
-  if (busy) throw new HttpError(409, 'It’s still working. Pause or stop it first, then carry it on with another agent.', 'conflict');
+  // Check under the session's lock so a concurrent follow-up or wake-up can't race with hand-off,
+  // and hold any usage-limit-paused run immediately so it won't auto-resume alongside the new task.
+  await taskTx(async (tx) => {
+    await tx`select id from public.sessions where id = ${sessionId} and user_id = ${userId} for no key update`;
+    const [busy] = await tx`select 1 from public.runs where session_id = ${sessionId} and status in ('queued', 'running', 'waiting') limit 1`;
+    if (busy) throw new HttpError(409, 'It’s still working or waiting on an answer. Pause or stop it first, then carry it on with another agent.', 'conflict');
+    await tx`update public.runs set wake_at = null, pause_requested = true where session_id = ${sessionId} and user_id = ${userId} and status = 'paused'`;
+  });
   // Only what the transcript reads, and long texts cut, so a long task's tool outputs never come back here.
   const pick = sql`jsonb_build_object('role', data->'role', 'text', left(data->>'text', 20000), 'attachments', data->'attachments', 'answersCallId', data->'answersCallId',
     'name', data->'name', 'title', left(data->>'title', 300), 'result', jsonb_build_object('isError', data->'result'->'isError'), 'items', data->'items', 'level', data->'level')`;
@@ -639,7 +651,21 @@ export async function handOff(userId: string, sessionId: string, agentId: string
     where session_id = ${sessionId} and type in ('message', 'tool', 'status', 'plan') order by seq desc limit ${HANDOFF_EVENTS}`;
   const rows = [...(first && !newest.some((e) => e.seq === first.seq) ? [first] : []), ...[...newest].reverse()];
   const fromAgent = String(s.agent_name ?? 'Another agent');
-  const files = await sql`select id, name, mime, size from public.artifacts where session_id = ${sessionId} and user_id = ${userId} and kind in ('file', 'upload') order by created_at desc limit 10`;
+  // User uploads have session_id = null (they're referenced in message events), so collect both session-bound files
+  // and attachments referenced in the task's user messages, ownership-verified in artifacts.
+  const attachedIds = [
+    ...new Set(
+      rows
+        .filter((e) => e.type === 'message' && Array.isArray((e.data as { attachments?: unknown })?.attachments))
+        .flatMap((e) => ((e.data as { attachments: { artifactId?: unknown }[] }).attachments ?? []).map((a) => a?.artifactId))
+        .filter((id): id is string => typeof id === 'string' && /^[0-9a-f-]{36}$/i.test(id)),
+    ),
+  ];
+  const files = attachedIds.length
+    ? await sql`select id, name, mime, size from public.artifacts
+        where user_id = ${userId} and kind in ('file', 'upload') and (session_id = ${sessionId} or id = any(${attachedIds}::uuid[]))
+        order by created_at desc limit 10`
+    : await sql`select id, name, mime, size from public.artifacts where session_id = ${sessionId} and user_id = ${userId} and kind in ('file', 'upload') order by created_at desc limit 10`;
   const r = await startTask({
     userId,
     agentId,
@@ -647,8 +673,6 @@ export async function handOff(userId: string, sessionId: string, agentId: string
     attachments: files.map((f) => ({ artifactId: String(f.id), name: String(f.name), mime: String(f.mime), size: Number(f.size) })),
     handoff: { fromSessionId: sessionId, fromAgent, title: String(s.title), transcript: handoffTranscript(rows as unknown as Parameters<typeof handoffTranscript>[0], fromAgent) },
   });
-  const [paused] = await sql`select id from public.runs where session_id = ${sessionId} and status = 'paused' order by created_at desc limit 1`;
-  if (paused) await holdRun(userId, String(paused.id));
   const [last] = await sql`select id from public.runs where session_id = ${sessionId} order by created_at desc limit 1`;
   await sql`insert into public.events (user_id, session_id, run_id, type, status, data)
     values (${userId}, ${sessionId}, ${last?.id ?? null}, 'status', 'done', ${sql.json({ text: `Carried on with ${to.name} in a new task.`, level: 'info', code: 'handed_off', sessionId: r.sessionId } as unknown as Json)})`;
@@ -883,7 +907,7 @@ export async function wakeForAnswer(runId: string): Promise<boolean> {
     const [r] = await tx`update public.runs set status = 'queued', wake_at = null
       where id = ${runId} and status = 'waiting'
         and exists (select 1 from public.events where run_id = ${runId} and type = 'tool' and status = 'awaiting_agent')
-        and not exists (select 1 from public.events where run_id = ${runId} and type = 'tool' and status in ('awaiting_approval', 'awaiting_input'))
+        and not exists (select 1 from public.events where run_id = ${runId} and type = 'tool' and status in ('awaiting_approval', 'awaiting_input', 'awaiting_secret'))
       returning id`;
     if (r) await tx`update public.sessions set status = 'queued' where id = ${ref.session_id}`;
     return !!r;

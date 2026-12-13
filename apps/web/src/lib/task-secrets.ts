@@ -3,15 +3,18 @@
 // variable (cloud ticks here, desktop runs through the device API), and blanked out of everything the task
 // saves (DbRunStore and finishRun call `scrubForSession`). Never sent to a browser.
 
+import type { TransactionSql } from 'postgres';
 import { scrubSecrets, SECRET_MAX_CHARS, SECRET_MIN_CHARS, SECRET_TTL_MS, secretNameProblem, type TaskSecret } from '@wren/core';
 import { HttpError } from './auth';
 import { decryptSecret, encryptSecret } from './crypto';
 import { db, type Json } from './db';
 import { kickRun, taskTx } from './runs';
 
+type QuerySql = ReturnType<typeof db> | TransactionSql;
+
 /** The task's secrets that haven't expired (one that can't be decrypted is left out). */
-export async function loadTaskSecrets(sessionId: string, userId: string): Promise<TaskSecret[]> {
-  const rows = await db()`select name, ciphertext from public.task_secrets where session_id = ${sessionId} and user_id = ${userId} and expires_at > now() order by name`;
+export async function loadTaskSecrets(sessionId: string, userId: string, sql: QuerySql = db()): Promise<TaskSecret[]> {
+  const rows = await sql`select name, ciphertext from public.task_secrets where session_id = ${sessionId} and user_id = ${userId} and expires_at > now() order by name`;
   const out: TaskSecret[] = [];
   for (const r of rows) {
     try {
@@ -24,8 +27,8 @@ export async function loadTaskSecrets(sessionId: string, userId: string): Promis
 }
 
 /** `data` with the task's secrets blanked out; reads them once per `cache` (one per store or request). */
-export async function scrubForSession<T>(data: T, sessionId: string, userId: string, cache?: { secrets?: Promise<TaskSecret[]> }): Promise<T> {
-  const secrets = await (cache ? (cache.secrets ??= loadTaskSecrets(sessionId, userId)) : loadTaskSecrets(sessionId, userId));
+export async function scrubForSession<T>(data: T, sessionId: string, userId: string, cache?: { secrets?: Promise<TaskSecret[]> }, sql?: QuerySql): Promise<T> {
+  const secrets = await (cache ? (cache.secrets ??= loadTaskSecrets(sessionId, userId, sql)) : loadTaskSecrets(sessionId, userId, sql));
   return scrubSecrets(data, secrets);
 }
 
@@ -36,8 +39,8 @@ export async function scrubForSession<T>(data: T, sessionId: string, userId: str
  */
 export async function answerSecret(userId: string, sessionId: string, eventId: string, answer: { value: string } | { decline: true }): Promise<{ ok: true }> {
   const value = 'value' in answer ? answer.value.trim() : null;
-  if (value !== null && (value.length < SECRET_MIN_CHARS || value.length > SECRET_MAX_CHARS)) {
-    throw new HttpError(400, `A secret here is ${SECRET_MIN_CHARS} to ${SECRET_MAX_CHARS.toLocaleString('en-US')} characters.`, 'invalid');
+  if (value !== null && (value.length < SECRET_MIN_CHARS || value.length > SECRET_MAX_CHARS || value.includes('\0'))) {
+    throw new HttpError(400, `A secret here is ${SECRET_MIN_CHARS} to ${SECRET_MAX_CHARS.toLocaleString('en-US')} characters and can’t contain NUL bytes.`, 'invalid');
   }
   const r = await taskTx(async (tx) => {
     // The task's lock first, as finishRun takes it: a run switching to "waiting" sees this answer, or waits.

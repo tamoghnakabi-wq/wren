@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import type { EmailOtpType } from '@supabase/supabase-js';
 import { supabaseServer } from '@/lib/auth';
-import { safeNext, urlFor } from '@/lib/next-path';
+import { AUTH_ERROR_DIFFERENT_BROWSER, AUTH_ERROR_EXPIRED, AUTH_ERROR_GENERIC, safeNext, urlFor } from '@/lib/next-path';
 
 // Finishes email confirmation, magic links and password resets (PKCE code or
 // token hash), then sends the user on to the app.
@@ -23,7 +23,7 @@ export async function GET(request: NextRequest) {
     if (failed?.code === 'pkce_code_verifier_not_found') {
       const target = urlFor(url.origin, '/login');
       if (url.searchParams.get('signup') === '1') target.searchParams.set('notice', 'confirmed');
-      else target.searchParams.set('error', 'That link was opened in a different browser from the one you asked from. Open it there, or ask for a new one.');
+      else target.searchParams.set('error', AUTH_ERROR_DIFFERENT_BROWSER);
       if (next !== '/app') target.searchParams.set('next', next);
       return NextResponse.redirect(target);
     }
@@ -31,6 +31,6 @@ export async function GET(request: NextRequest) {
   } else if (!error && tokenHash && type) error = (await sb.auth.verifyOtp({ token_hash: tokenHash, type })).error?.message ?? null;
   if (!error) return NextResponse.redirect(urlFor(url.origin, next));
   const target = urlFor(url.origin, '/login');
-  target.searchParams.set('error', /expired|invalid/i.test(error) ? 'That link has expired. Sign in, or request a new one.' : error);
+  target.searchParams.set('error', /expired|invalid/i.test(error) ? AUTH_ERROR_EXPIRED : AUTH_ERROR_GENERIC);
   return NextResponse.redirect(target);
 }

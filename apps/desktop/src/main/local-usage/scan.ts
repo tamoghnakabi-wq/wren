@@ -2,20 +2,22 @@
 // app and model. Runs in a worker (worker.ts): the first read of a few GB takes seconds. What was read is
 // cached per file (size and modification time), so later reads only open files that changed.
 
-import { createReadStream, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { closeSync, constants, createReadStream, fstatSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { createInterface } from 'node:readline';
-import { zstdDecompressSync } from 'node:zlib';
-import { agMetadata, agRecords, claudeLine, codexText, grokLine, mergeInto, openCodeRow, total, type AgEntry, type AppId, type Speed, type UsageRec } from './parse';
+import { createZstdDecompress } from 'node:zlib';
+import { agMetadata, agRecords, claudeLine, createCodexParser, grokLine, mergeInto, MIN_USAGE_TS, openCodeRow, total, type AgEntry, type AppId, type Speed, type UsageRec } from './parse';
 
 export const APPS: AppId[] = ['claude-code', 'codex', 'grok-build', 'antigravity', 'opencode'];
 /** The report's days go back at least this far (all of the logs since 0.1.57, which brought "All time"). */
 export const WINDOW_DAYS = 90;
 /** Prompt sizes past which some models charge more: every `above_<n>k_tokens` tier in the price list. */
 export const PROMPT_TIERS = [32_000, 100_000, 128_000, 200_000, 256_000, 272_000, 512_000];
-/** Codex files are read whole; anything bigger than this isn't a rollout. */
-const MAX_TEXT = 768 * 1024 * 1024;
+/** Maximum decompressed/uncompressed bytes read from a single Codex rollout (guards against zip bombs). */
+const MAX_CODEX_BYTES = 256 * 1024 * 1024;
+/** Maximum single line length in any JSONL log; longer lines are skipped without buffering unbounded memory. */
+const MAX_LINE_BYTES = 8 * 1024 * 1024;
 // 3 (0.1.57): every request is kept, not just the last 90 days', so older caches are read again from the files.
 const CACHE_VERSION = 3;
 
@@ -107,31 +109,177 @@ async function walk(root: string, match: (n: string) => boolean, depth = 0): Pro
 /** A record as cached: [ts, model, session, input, cacheRead, cacheWrite, cacheWrite1h, output, reasoning, speed, costUsd, key]. */
 type Packed = [number, string, string, number, number, number, number, number, number, Speed, number | null, string | null];
 const pack = (r: UsageRec): Packed => [r.ts, r.model, r.session, r.input, r.cacheRead, r.cacheWrite, r.cacheWrite1h, r.output, r.reasoning, r.speed, r.costUsd, r.key];
-const unpack = (p: Packed): UsageRec => ({ ts: p[0], model: p[1], session: p[2], input: p[3], cacheRead: p[4], cacheWrite: p[5], cacheWrite1h: p[6], output: p[7], reasoning: p[8], speed: p[9], costUsd: p[10], key: p[11] });
+function unpack(p: unknown): UsageRec {
+  if (!Array.isArray(p) || p.length !== 12) throw new Error('bad cache row');
+  const [ts, model, session, input, cacheRead, cacheWrite, cacheWrite1h, output, reasoning, speed, costUsd, key] = p;
+  if (
+    typeof ts !== 'number' ||
+    !Number.isFinite(ts) ||
+    typeof model !== 'string' ||
+    typeof session !== 'string' ||
+    typeof input !== 'number' ||
+    typeof cacheRead !== 'number' ||
+    typeof cacheWrite !== 'number' ||
+    typeof cacheWrite1h !== 'number' ||
+    typeof output !== 'number' ||
+    typeof reasoning !== 'number' ||
+    (speed !== 'standard' && speed !== 'fast' && speed !== 'ultrafast') ||
+    (costUsd !== null && (typeof costUsd !== 'number' || !Number.isFinite(costUsd))) ||
+    (key !== null && typeof key !== 'string')
+  ) {
+    throw new Error('bad cache row');
+  }
+  return { ts, model, session, input, cacheRead, cacheWrite, cacheWrite1h, output, reasoning, speed, costUsd, key };
+}
+
+/** Open a regular file without following symlinks or blocking on FIFOs/devices. */
+function openRegularStream(path: string, maxFileBytes?: number) {
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+  const fd = openSync(path, flags);
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) throw new Error('not a regular file');
+    if (maxFileBytes !== undefined && st.size > maxFileBytes) throw new Error('file too large');
+    return createReadStream('', { fd, autoClose: true });
+  } catch (e) {
+    closeSync(fd);
+    throw e;
+  }
+}
+
+/** Stream UTF-8 lines with bounded memory per line and an optional total byte cap. */
+function forEachLine(stream: NodeJS.ReadableStream, onLine: (line: string) => void, maxBytes?: number): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const fail = (e: Error) => {
+      if (settled) return;
+      settled = true;
+      (stream as { destroy?: () => void }).destroy?.();
+      reject(e);
+    };
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    let totalBytes = 0;
+    let parts: Buffer[] = [];
+    let partBytes = 0;
+    let skip = false;
+    const emit = () => {
+      if (!skip && partBytes > 0) {
+        let line = Buffer.concat(parts, partBytes).toString('utf8');
+        if (line.endsWith('\r')) line = line.slice(0, -1);
+        onLine(line);
+      }
+      parts = [];
+      partBytes = 0;
+      skip = false;
+    };
+    stream.on('data', (chunk: Buffer | string) => {
+      if (settled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      totalBytes += buf.length;
+      if (maxBytes !== undefined && totalBytes > maxBytes) {
+        fail(new Error('stream too large'));
+        return;
+      }
+      let off = 0;
+      while (off < buf.length) {
+        const nl = buf.indexOf(0x0a, off);
+        const end = nl < 0 ? buf.length : nl;
+        if (!skip) {
+          const segLen = end - off;
+          if (partBytes + segLen > MAX_LINE_BYTES) {
+            parts = [];
+            partBytes = 0;
+            skip = true;
+          } else if (segLen > 0) {
+            parts.push(buf.subarray(off, end));
+            partBytes += segLen;
+          }
+        }
+        if (nl >= 0) {
+          emit();
+          off = nl + 1;
+        } else {
+          break;
+        }
+      }
+    });
+    stream.on('end', () => {
+      if (settled) return;
+      emit();
+      done();
+    });
+    stream.on('error', (e) => fail(e instanceof Error ? e : new Error(String(e))));
+  });
+}
 
 async function readLines(path: string, parseLine: (l: string) => UsageRec[]): Promise<UsageRec[]> {
   const out: UsageRec[] = [];
-  const rl = createInterface({ input: createReadStream(path), crlfDelay: Infinity });
-  for await (const line of rl) for (const r of parseLine(line)) out.push(r);
+  const src = openRegularStream(path);
+  await forEachLine(src, (line) => {
+    for (const r of parseLine(line)) out.push(r);
+  });
   return out;
 }
 
-function readCodex(path: string): UsageRec[] {
-  const raw = readFileSync(path);
-  const text = path.endsWith('.zst') ? zstdDecompressSync(raw, { maxOutputLength: MAX_TEXT }) : raw;
-  return codexText(text.toString('utf8'));
+async function readCodex(path: string): Promise<UsageRec[]> {
+  const parser = createCodexParser();
+  const compressed = path.endsWith('.zst');
+  const src = openRegularStream(path, compressed ? undefined : MAX_CODEX_BYTES);
+  if (!compressed) {
+    await forEachLine(src, parser.feed, MAX_CODEX_BYTES);
+    return parser.finish();
+  }
+  const gunzip = createZstdDecompress();
+  src.on('error', (e) => gunzip.destroy(e));
+  src.pipe(gunzip);
+  try {
+    await forEachLine(gunzip, parser.feed, MAX_CODEX_BYTES);
+  } finally {
+    src.destroy();
+    gunzip.destroy();
+  }
+  return parser.finish();
 }
 
 type Sqlite = { prepare(sql: string): { all(...p: unknown[]): Record<string, unknown>[] }; exec(sql: string): void; close(): void };
 function openDb(path: string): Sqlite {
+  // Refuse symlinks/FIFOs before handing the path to SQLite.
+  if (!lstatSync(path).isFile()) throw new Error('not a regular file');
   // node:sqlite is loaded only here, so a Node without it fails just these two apps.
   // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { DatabaseSync } = require('node:sqlite') as { DatabaseSync: new (p: string, o: { readOnly: boolean }) => Sqlite };
-  const db = new DatabaseSync(path, { readOnly: true });
-  db.exec('PRAGMA busy_timeout = 200');
+  const { DatabaseSync } = require('node:sqlite') as { DatabaseSync: new (p: string, o: { readOnly: boolean; defensive?: boolean }) => Sqlite };
+  const db = new DatabaseSync(path, { readOnly: true, defensive: true });
+  try {
+    db.exec('PRAGMA trusted_schema = OFF; PRAGMA query_only = ON; PRAGMA busy_timeout = 200;');
+  } catch (e) {
+    db.close();
+    throw e;
+  }
   return db;
 }
-const tablesOf = (db: Sqlite) => new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => String(r.name)));
+/** Plain tables only: never virtual tables, which can run arbitrary module code on SELECT. */
+const tablesOf = (db: Sqlite) =>
+  new Set(
+    db
+      .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table'")
+      .all()
+      .filter((r) => typeof r.sql !== 'string' || !/^\s*CREATE\s+VIRTUAL\s+TABLE\b/i.test(r.sql))
+      .map((r) => String(r.name)),
+  );
+/** Column names for a known plain table, or null if the table defines generated columns (hidden 2/3). */
+function safeColumns(db: Sqlite, table: string): Set<string> | null {
+  const info = db.prepare(`PRAGMA table_xinfo(${table})`).all();
+  const cols = new Set<string>();
+  for (const r of info) {
+    if (r.hidden === 2 || r.hidden === 3) return null;
+    cols.add(String(r.name));
+  }
+  return cols;
+}
 
 /** Only the message tables, and only the usage fields of each message (never its text). */
 function readOpenCode(path: string): UsageRec[] {
@@ -141,8 +289,8 @@ function readOpenCode(path: string): UsageRec[] {
     const out: UsageRec[] = [];
     for (const table of ['message', 'session_message']) {
       if (!tables.has(table)) continue;
-      const cols = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((r) => String(r.name)));
-      if (!cols.has('data')) continue;
+      const cols = safeColumns(db, table);
+      if (!cols || !cols.has('data')) continue;
       const created = cols.has('time_created') ? 'time_created' : 'NULL';
       const where = [table === 'session_message' && cols.has('type') ? "type IN ('assistant', 'compaction')" : '', "typeof(data) = 'text' AND json_valid(data)", "(json_type(data, '$.role') IS NULL OR data ->> '$.role' = 'assistant')"].filter(Boolean);
       const rows = db
@@ -165,7 +313,11 @@ function readAntigravity(path: string, fileMtime: number, names: Map<number, str
   const db = openDb(path);
   try {
     const tables = tablesOf(db);
-    if (!tables.has('steps') && !tables.has('gen_metadata')) return [];
+    const genCols = tables.has('gen_metadata') ? safeColumns(db, 'gen_metadata') : null;
+    const stepCols = tables.has('steps') ? safeColumns(db, 'steps') : null;
+    const hasGen = !!genCols && genCols.has('idx') && genCols.has('data');
+    const hasSteps = !!stepCols && stepCols.has('idx') && stepCols.has('metadata');
+    if (!hasGen && !hasSteps) return [];
     const read = (sql: string, step: boolean) => {
       const out: (AgEntry & { idx: number })[] = [];
       for (const row of db.prepare(sql).all()) {
@@ -178,8 +330,8 @@ function readAntigravity(path: string, fileMtime: number, names: Map<number, str
       }
       return out.sort((a, b) => a.idx - b.idx);
     };
-    const gens = tables.has('gen_metadata') ? read('SELECT idx, data FROM gen_metadata', false) : [];
-    const steps = tables.has('steps') ? read('SELECT idx, metadata AS data FROM steps WHERE metadata IS NOT NULL', true) : [];
+    const gens = hasGen ? read('SELECT idx, data FROM gen_metadata', false) : [];
+    const steps = hasSteps ? read('SELECT idx, metadata AS data FROM steps WHERE metadata IS NOT NULL', true) : [];
     // Names learned here help entries elsewhere that carry only a model number.
     for (const e of [...gens, ...steps]) if (e.modelId > 0 && /^(?:gemini-\d|claude-|gpt-)/.test(e.model)) names.set(e.modelId, e.model);
     const session = path.replace(/^.*[\\/]/, '').replace(/\.db$/, '');
@@ -199,13 +351,17 @@ interface CachedFile {
 interface Cache {
   v: number;
   files: Record<string, CachedFile>;
+  agNames?: Record<string, string>;
 }
 const cachePath = (dataDir: string) => join(dataDir, 'local-usage.json');
 
 function loadCache(dataDir: string): Cache {
   try {
     const c = JSON.parse(readFileSync(cachePath(dataDir), 'utf8')) as Cache;
-    if (c?.v === CACHE_VERSION && c.files && typeof c.files === 'object') return c;
+    if (c?.v === CACHE_VERSION && c.files && typeof c.files === 'object' && !Array.isArray(c.files)) {
+      const agNames = c.agNames && typeof c.agNames === 'object' && !Array.isArray(c.agNames) ? c.agNames : undefined;
+      return { v: CACHE_VERSION, files: c.files, ...(agNames ? { agNames } : {}) };
+    }
   } catch {
     /* none yet, or unreadable: read everything again */
   }
@@ -213,9 +369,18 @@ function loadCache(dataDir: string): Cache {
 }
 function saveCache(dataDir: string, c: Cache) {
   const p = cachePath(dataDir);
-  const tmp = `${p}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(c), { mode: 0o600 });
-  renameSync(tmp, p);
+  const tmp = `${p}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+  try {
+    writeFileSync(tmp, JSON.stringify(c), { mode: 0o600 });
+    renameSync(tmp, p);
+  } catch (e) {
+    try {
+      rmSync(tmp, { force: true });
+    } catch {
+      /* ignore */
+    }
+    throw e;
+  }
 }
 function stampOf(path: string, db: boolean): string | null {
   try {
@@ -263,6 +428,12 @@ export async function scan(input: ScanInput): Promise<LocalUsageReport> {
   const apps: LocalUsageReport['apps'] = [];
   const byApp = new Map<AppId, UsageRec[]>();
   const agNames = new Map<number, string>();
+  if (cache.agNames) {
+    for (const [k, v] of Object.entries(cache.agNames)) {
+      const id = Number(k);
+      if (Number.isInteger(id) && id > 0 && typeof v === 'string' && /^(?:gemini-\d|claude-|gpt-)/.test(v)) agNames.set(id, v);
+    }
+  }
 
   for (const src of sources(input)) {
     const seenRoots = new Set<string>();
@@ -287,14 +458,20 @@ export async function scan(input: ScanInput): Promise<LocalUsageReport> {
         if (stamp === null) continue;
         files++;
         const key = `${src.app}\0${path}`;
-        const hit = cache.files[key];
-        let got: UsageRec[];
-        if (hit && hit.stamp === stamp) got = hit.recs.map(unpack);
-        else {
+        const hit = Object.hasOwn(cache.files, key) ? cache.files[key] : undefined;
+        let got: UsageRec[] | null = null;
+        if (hit && typeof hit === 'object' && hit.stamp === stamp && Array.isArray(hit.recs)) {
+          try {
+            got = hit.recs.map(unpack);
+          } catch {
+            got = null;
+          }
+        }
+        if (got === null) {
           try {
             got =
               src.kind === 'codex'
-                ? readCodex(path)
+                ? await readCodex(path)
                 : src.kind === 'opencode'
                   ? readOpenCode(path)
                   : src.kind === 'antigravity'
@@ -312,6 +489,7 @@ export async function scan(input: ScanInput): Promise<LocalUsageReport> {
     apps.push({ id: src.app, found, files, unreadable });
     byApp.set(src.app, recs);
   }
+  if (agNames.size) next.agNames = Object.fromEntries([...agNames.entries()].map(([k, v]) => [String(k), v]));
   try {
     saveCache(input.dataDir, next);
   } catch {
@@ -319,12 +497,14 @@ export async function scan(input: ScanInput): Promise<LocalUsageReport> {
   }
 
   // The same request seen twice (content blocks, copied history) counts once.
+  const maxTs = input.now + 86_400_000;
   const rows = new Map<string, LocalUsageRow>();
   const sessions = new Map<string, [AppId, string]>();
   for (const [app, recs] of byApp) {
     const byKey = new Map<string, UsageRec>();
     const unique: UsageRec[] = [];
     for (const r of recs) {
+      if (!Number.isFinite(r.ts) || r.ts < MIN_USAGE_TS || r.ts > maxTs) continue;
       if (r.key === null) unique.push(r);
       else {
         const had = byKey.get(r.key);

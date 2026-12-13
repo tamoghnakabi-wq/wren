@@ -95,6 +95,8 @@ export type ToolStatus =
   | 'pending'
   | 'awaiting_approval'
   | 'awaiting_input'
+  | 'awaiting_secret'
+  | 'awaiting_agent'
   | 'running'
   | 'done'
   | 'error'
@@ -144,6 +146,8 @@ export interface ToolCallData {
   engine?: boolean; // emitted by an external CLI engine (display only)
   /** task.ask_agent: the task that asks the other agent, and that agent's name. */
   ask?: { sessionId: string; agent: string };
+  /** task.ask_user / task.request_secret: latest event seq when this step began waiting, so earlier answers aren't reused. */
+  askedAtSeq?: number;
   /** The page element a browser action was assessed (and approved) against. */
   /**
    * The browser element a click/type/press was assessed (and approved) against: the exact DOM

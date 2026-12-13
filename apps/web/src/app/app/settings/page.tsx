@@ -187,7 +187,17 @@ function ModelAccess() {
       >
         {d &&
           (status?.chatgpt.signedIn ? (
-            <Button size="sm" variant="secondary" onClick={() => d.chatgptSignOut()}>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={async () => {
+                try {
+                  await d.chatgptSignOut();
+                } catch (e) {
+                  toast((e as Error).message || 'Could not sign out', 'error');
+                }
+              }}
+            >
               Sign out
             </Button>
           ) : (
@@ -196,9 +206,14 @@ function ModelAccess() {
               loading={busy}
               onClick={async () => {
                 setBusy(true);
-                const r = await d.chatgptSignIn();
-                setBusy(false);
-                if (!r.ok) toast(r.error ?? 'Sign-in failed', 'error');
+                try {
+                  const r = await d.chatgptSignIn();
+                  if (!r.ok) toast(r.error ?? 'Sign-in failed', 'error');
+                } catch (e) {
+                  toast((e as Error).message || 'Sign-in failed', 'error');
+                } finally {
+                  setBusy(false);
+                }
               }}
             >
               Continue with ChatGPT
@@ -206,10 +221,8 @@ function ModelAccess() {
           ))}
       </Row>
       <Row title="ChatGPT plan usage" body="Review usage and set limits for Wren in your ChatGPT settings.">
-        <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer">
-          <Button size="sm" variant="secondary">
-            Manage usage <ExternalLink className="h-3.5 w-3.5" />
-          </Button>
+        <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer" className={buttonClass('secondary', 'sm')}>
+          Manage usage <ExternalLink className="h-3.5 w-3.5" />
         </a>
       </Row>
     </Section>
@@ -275,8 +288,12 @@ function Notifications() {
             size="sm"
             variant="secondary"
             onClick={async () => {
-              const r = await api<{ sent: number }>('/api/push/test', { body: {} });
-              toast(r.sent ? 'Test notification sent.' : 'No subscribed devices yet.');
+              try {
+                const r = await api<{ sent: number }>('/api/push/test', { body: {} });
+                toast(r.sent ? 'Test notification sent.' : 'No subscribed devices yet.');
+              } catch (e) {
+                toast((e as Error).message, 'error');
+              }
             }}
           >
             Send test
@@ -289,11 +306,21 @@ function Notifications() {
 
 function ThisComputer({ d }: { d: WrenDesktop }) {
   const { desktop: status } = useApp();
+  const toast = useToast();
   const [policy, setPolicy] = useState<DesktopPolicy | null>(null);
   useEffect(() => {
-    d.getPolicy().then(setPolicy);
-  }, [d]);
-  const update = async (p: Partial<DesktopPolicy>) => setPolicy(await d.setPolicy(p));
+    d.getPolicy()
+      .then(setPolicy)
+      .catch((e: unknown) => toast(e instanceof Error ? e.message : 'Could not read desktop settings.', 'error'));
+  }, [d, toast]);
+  const update = async (p: Partial<DesktopPolicy>) => {
+    try {
+      setPolicy(await d.setPolicy(p));
+    } catch (e) {
+      toast((e as Error).message || 'Could not save desktop setting.', 'error');
+      throw e;
+    }
+  };
   if (!policy) return null;
   return (
     <Section title="This computer" subtitle="These permissions are stored on this computer and can only be changed here — not from the web or your phone.">
@@ -311,13 +338,24 @@ function ThisComputer({ d }: { d: WrenDesktop }) {
           {policy.folders.map((f) => (
             <li key={f} className="flex items-center gap-2 rounded-lg bg-bg-subtle px-3 py-1.5 font-mono text-[12.5px]">
               <span className="min-w-0 flex-1 truncate">{f}</span>
-              <button onClick={() => update({ folders: policy.folders.filter((x) => x !== f) })} className="text-faint hover:text-danger" aria-label={`Remove ${f}`}>
+              <button onClick={() => void update({ folders: policy.folders.filter((x) => x !== f) }).catch(() => {})} className="text-faint hover:text-danger" aria-label={`Remove ${f}`}>
                 <X className="h-3.5 w-3.5" />
               </button>
             </li>
           ))}
         </ul>
-        <Button size="sm" variant="secondary" className="mt-2" onClick={async () => setPolicy(await d.addFolder())}>
+        <Button
+          size="sm"
+          variant="secondary"
+          className="mt-2"
+          onClick={async () => {
+            try {
+              setPolicy(await d.addFolder());
+            } catch (e) {
+              toast((e as Error).message || 'Could not add folder.', 'error');
+            }
+          }}
+        >
           <FolderPlus className="h-4 w-4" /> Add folder
         </Button>
       </div>
@@ -343,7 +381,7 @@ function ThisComputer({ d }: { d: WrenDesktop }) {
           Local model server
         </Label>
         <div className="flex gap-2">
-          <Input id="s-local" defaultValue={policy.localModelUrl} onBlur={(e) => e.target.value !== policy.localModelUrl && update({ localModelUrl: e.target.value })} />
+          <Input id="s-local" defaultValue={policy.localModelUrl} onBlur={(e) => e.target.value !== policy.localModelUrl && void update({ localModelUrl: e.target.value }).catch(() => {})} />
           <Badge tone={status?.local.reachable ? 'success' : 'neutral'}>{status?.local.reachable ? `${status.local.models.length} models` : 'Not reachable'}</Badge>
         </div>
       </div>
@@ -391,7 +429,7 @@ function UpdateRow({ d, status }: { d: WrenDesktop; status: DesktopStatus | null
   return (
     <Row title="Updates" body={body}>
       {u?.ready ? (
-        <Button size="sm" onClick={() => d.installUpdate()}>
+        <Button size="sm" onClick={() => void d.installUpdate().catch((e: unknown) => toast(e instanceof Error ? e.message : 'Could not install update.', 'error'))}>
           Restart & update
         </Button>
       ) : u?.downloading ? null : (
@@ -399,11 +437,15 @@ function UpdateRow({ d, status }: { d: WrenDesktop; status: DesktopStatus | null
           size="sm"
           variant="secondary"
           onClick={async () => {
-            const r = await d.checkUpdate();
-            if (r?.ready) toast(`Version ${r.version} is ready to install.`, 'success');
-            else if (r?.downloading) toast(`Downloading ${r.version}…`);
-            else if (r?.error) toast(r.available ? `Couldn’t download ${r.version}: ${sentence(r.error)}` : sentence(r.error), 'error');
-            else toast('Wren is up to date.');
+            try {
+              const r = await d.checkUpdate();
+              if (r?.ready) toast(`Version ${r.version} is ready to install.`, 'success');
+              else if (r?.downloading) toast(`Downloading ${r.version}…`);
+              else if (r?.error) toast(r.available ? `Couldn’t download ${r.version}: ${sentence(r.error)}` : sentence(r.error), 'error');
+              else toast('Wren is up to date.');
+            } catch (e) {
+              toast((e as Error).message || 'Could not check for updates.', 'error');
+            }
           }}
         >
           <RefreshCw className="h-4 w-4" /> {u?.error ? 'Try again' : 'Check'}

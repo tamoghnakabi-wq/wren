@@ -12,7 +12,7 @@ import { AgentAvatar } from '../agent-avatar';
 import { cx, formatBytes, useToast } from '../ui';
 import { useApp } from './provider';
 import { ChatGPTPlanBadge, useUsesChatGPTPlan } from './chatgpt-ui';
-import { ANSWER_EVENT, FILL_EVENT } from './composer-events';
+import { ANSWER_EVENT, FILL_EVENT, type AnswerDetail } from './composer-events';
 
 /** Sent with the text the user chose to quote from an agent's answer (the task page's composer adds it). */
 export const QUOTE_EVENT = 'wren:quote';
@@ -66,6 +66,9 @@ export function Composer({
   const [fromLink, setFromLink] = useState(() => !!initialText?.trim());
   const [busy, setBusy] = useState(false);
   const [files, setFiles] = useState<Attachment[]>([]);
+  const filesRef = useRef<Attachment[]>([]);
+  const pendingUploads = useRef(0);
+  const pendingNames = useRef<string[]>([]);
   const [uploading, setUploading] = useState(0);
   const [pickAgent, setPickAgent] = useState(false);
   // The list drops down from the composer (it sits near the top of the home page), unless there
@@ -132,6 +135,14 @@ export function Composer({
   const deviceOnline = device ? isLiveDevice(device) : false;
   const usesPlan = useUsesChatGPTPlan(agent, effectiveRuntime);
 
+  const updateFiles = (next: Attachment[] | ((cur: Attachment[]) => Attachment[])) => {
+    setFiles((cur) => {
+      const updated = typeof next === 'function' ? next(cur) : next;
+      filesRef.current = updated;
+      return updated;
+    });
+  };
+
   // Long text pasted in becomes an attached file; an image pasted on its own (a screenshot) is attached too.
   function paste(e: ClipboardEvent<HTMLTextAreaElement>) {
     if (holding || !agent) return;
@@ -149,20 +160,29 @@ export function Composer({
       toast('That’s over 1 MB of text, more than an agent can read from a message. Save it in a file the agent can open instead.', 'error');
       return;
     }
-    void upload([new File([pasted], pastedFileName(files.map((f) => f.name)), { type: 'text/plain' })]);
+    const existingNames = [...filesRef.current.map((f) => f.name), ...pendingNames.current];
+    void upload([new File([pasted], pastedFileName(existingNames), { type: 'text/plain' })]);
   }
 
   async function upload(list: File[]) {
-    if (list.length > 10 - files.length) toast('A message can have up to 10 files.', 'error');
-    for (const f of list.slice(0, 10 - files.length)) {
-      setUploading((n) => n + 1);
+    const slots = Math.max(0, 10 - filesRef.current.length - pendingUploads.current);
+    if (list.length > slots) toast('A message can have up to 10 files.', 'error');
+    const batch = list.slice(0, slots);
+    if (!batch.length) return;
+    pendingUploads.current += batch.length;
+    for (const f of batch) pendingNames.current.push(f.name);
+    setUploading((n) => n + batch.length);
+    for (const f of batch) {
       try {
         const a = await uploadFile(f);
-        setFiles((cur) => [...cur, a]);
+        updateFiles((cur) => [...cur, a]);
       } catch (e) {
         toast((e as Error).message, 'error');
       } finally {
-        setUploading((n) => n - 1);
+        pendingUploads.current = Math.max(0, pendingUploads.current - 1);
+        const idx = pendingNames.current.indexOf(f.name);
+        if (idx >= 0) pendingNames.current.splice(idx, 1);
+        setUploading((n) => Math.max(0, n - 1));
       }
     }
   }
@@ -180,14 +200,14 @@ export function Composer({
         if (uploading) return toast('Wait for the files to finish uploading, then put the draft aside.', 'error');
         putAside(localStorage, userId, { text, files, ...(fromLink ? { fromLink: true } : {}) });
         setText('');
-        setFiles([]);
+        updateFiles([]);
         setFromLink(false);
         toast(`Draft put aside. Press ${keys} in an empty box to bring it back.`);
       } else {
         const back = takeBack(localStorage, userId);
         if (!back) return toast(`No drafts put aside. ${keys} puts aside the one you’re writing.`);
         setText(back.draft.text);
-        setFiles(back.draft.files);
+        updateFiles(back.draft.files);
         setFromLink(!!back.draft.fromLink);
         if (back.left) toast(`Brought back a draft. ${back.left} more ${back.left === 1 ? 'is' : 'are'} put aside.`);
         caretToEnd(ta);
@@ -237,28 +257,34 @@ export function Composer({
   }, [sessionId, holding]);
 
   // A tapped answer goes through the same send as a typed one (busy state, errors), without touching the draft.
-  const sendRef = useRef<(answer?: string) => Promise<void>>(async () => {});
+  const sendRef = useRef<(answer?: string) => Promise<boolean>>(async () => false);
   useEffect(() => {
     sendRef.current = send;
   });
   useEffect(() => {
     if (!sessionId) return;
     const onAnswer = (e: Event) => {
-      const answer = String((e as CustomEvent<string>).detail ?? '').trim();
-      if (answer && !holding) void sendRef.current(answer);
+      const detail = (e as CustomEvent<AnswerDetail>).detail;
+      const answer = (typeof detail === 'string' ? detail : detail?.text ?? '').trim();
+      const onDone = typeof detail === 'object' && detail ? detail.onDone : undefined;
+      if (!answer || holding) {
+        onDone?.(false);
+        return;
+      }
+      void sendRef.current(answer).then((sent) => onDone?.(sent));
     };
     window.addEventListener(ANSWER_EVENT, onAnswer);
     return () => window.removeEventListener(ANSWER_EVENT, onAnswer);
   }, [sessionId, holding]);
 
-  async function send(answer?: unknown) {
+  async function send(answer?: unknown): Promise<boolean> {
     // `answer`: a tapped option (a string); a click event or nothing means the box's own text.
     const tapped = typeof answer === 'string' ? answer : null;
-    if (!agent || busy || uploading) return;
-    if (tapped === null && !text.trim() && !files.length) return;
+    if (!agent || busy || uploading) return false;
+    if (tapped === null && !text.trim() && !files.length) return false;
     if (tapped === null && text.length > MAX_MESSAGE_CHARS) {
       toast(`A message can be up to ${MAX_MESSAGE_CHARS.toLocaleString()} characters. Paste longer text and it’s attached as a file.`, 'error');
-      return;
+      return false;
     }
     setBusy(true);
     // What's being sent leaves the box right away, so anything typed or attached meanwhile is a new
@@ -267,7 +293,7 @@ export function Composer({
     const sentFiles = tapped === null ? files : [];
     if (sessionId && tapped === null) {
       setText('');
-      setFiles([]);
+      updateFiles([]);
     }
     try {
       const r = await api<{ sessionId: string; runId: string }>('/api/tasks', {
@@ -275,16 +301,18 @@ export function Composer({
       });
       if (!sessionId) {
         setText('');
-        setFiles([]);
+        updateFiles([]);
       }
       if (tapped === null) setFromLink(false);
       onSent?.(r);
+      return true;
     } catch (e) {
       if (sessionId && tapped === null) {
         setText((cur) => (cur.trim() ? `${sentText}\n\n${cur}` : sentText));
-        setFiles((cur) => [...sentFiles, ...cur.filter((f) => !sentFiles.some((s) => s.artifactId === f.artifactId))].slice(0, 10));
+        updateFiles((cur) => [...sentFiles, ...cur.filter((f) => !sentFiles.some((s) => s.artifactId === f.artifactId))].slice(0, 10));
       }
       toast((e as Error).message, 'error');
+      return false;
     } finally {
       setBusy(false);
     }
@@ -324,7 +352,7 @@ export function Composer({
             <span key={f.artifactId} className="pop-in inline-flex items-center gap-1.5 rounded-lg border border-border bg-bg-subtle py-1 pr-1.5 pl-2.5 text-[12.5px]">
               <span className="max-w-[160px] truncate">{f.name}</span>
               <span className="text-faint">{formatBytes(f.size)}</span>
-              <button onClick={() => setFiles((c) => c.filter((x) => x !== f))} disabled={holding} className="text-faint hover:text-text disabled:opacity-50" aria-label={`Remove ${f.name}`}>
+              <button onClick={() => updateFiles((c) => c.filter((x) => x !== f))} disabled={holding} className="text-faint hover:text-text disabled:opacity-50" aria-label={`Remove ${f.name}`}>
                 <X className="h-3.5 w-3.5" />
               </button>
             </span>

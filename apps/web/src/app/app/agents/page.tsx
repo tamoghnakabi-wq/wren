@@ -5,11 +5,12 @@ import { Cloud, Laptop, Plus } from 'lucide-react';
 import { AgentAvatar } from '@/components/agent-avatar';
 import { AgentCharacter } from '@/components/agent-character';
 import { useApp } from '@/components/app/provider';
-import { ButtonLink, EmptyState, PageHeader, timeAgo } from '@/components/ui';
+import { ButtonLink, EmptyState, PageHeader, Skeleton, timeAgo } from '@/components/ui';
 import { modelLabel } from '@/lib/client/sources';
 
 export default function AgentsPage() {
-  const { agents, active, devices } = useApp();
+  const { agents, agentsLoading, active, approvals, devices } = useApp();
+  const asked = new Set(approvals.map((a) => a.session_id));
   return (
     <div>
       <PageHeader
@@ -21,7 +22,13 @@ export default function AgentsPage() {
           </ButtonLink>
         }
       />
-      {!agents.length ? (
+      {agentsLoading && !agents.length ? (
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3" aria-busy="true">
+          {[0, 1, 2].map((i) => (
+            <Skeleton key={i} className="h-36 rounded-2xl" />
+          ))}
+        </div>
+      ) : !agents.length ? (
         <EmptyState
           art={
             <span className="flex items-end">
@@ -36,8 +43,8 @@ export default function AgentsPage() {
       ) : (
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {agents.map((a) => {
-            const sessions = active.filter((s) => s.agent_id === a.id);
-            const live = sessions.some((s) => s.status === 'running') ? 'running' : sessions.some((s) => s.status === 'waiting') ? 'waiting' : null;
+            const sessions = active.filter((s) => s.agent_id === a.id && !s.archived_at && s.status !== 'paused');
+            const live = sessions.some((s) => s.status === 'waiting' || asked.has(s.id)) ? 'waiting' : sessions.some((s) => s.status === 'running' || s.status === 'queued') ? 'running' : null;
             const dev = devices.find((d) => d.id === a.device_id);
             return (
               <Link key={a.id} href={`/app/agents/${a.id}`} className="group flex flex-col rounded-2xl border border-border bg-surface p-4 shadow-card transition-[border-color,box-shadow,transform] duration-200 hover:-translate-y-0.5 hover:border-border-strong hover:shadow-pop motion-reduce:hover:translate-y-0">

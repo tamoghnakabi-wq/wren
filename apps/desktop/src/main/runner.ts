@@ -21,9 +21,10 @@ import {
   type SessionEvent,
   type ToolSpec,
 } from '@wren/core';
+import { removeRunSecrets } from '../engines/common';
 import { runClaudeCode } from '../engines/claude-code';
 import { runGrokBuild } from '../engines/grok-build';
-import { removeRunTemp, type Engine } from './sandbox';
+import { removeRunTemp, removeRunTempSecrets, type Engine } from './sandbox';
 import { stopContainersOutside, stopRunDocker } from './docker-broker';
 import { deviceJson } from './api';
 import { engineImages, withSkipped } from '../engines/images';
@@ -288,13 +289,19 @@ export class DeviceRunner {
       this.stopReasons.delete(runId);
       this.userStops.delete(runId);
       this.engineRuns.delete(runId);
-      // A finished run's commands (background ones included) end with it.
+      // A finished run's commands (background ones included) end with it; a paused run also drops its broker and secrets.
       if (outcome.kind === 'completed' || outcome.kind === 'failed' || outcome.kind === 'cancelled') {
         killRunJobs(runId);
         void closeRunTab(runId);
+        removeRunSecrets(runId);
+        removeRunTempSecrets(runId);
         // Its Docker broker, and its temp folder (TMPDIR) once what it left running has had time to go.
         stopRunDocker(runId);
         setTimeout(() => removeRunTemp(runId), 10_000).unref();
+      } else if (outcome.kind === 'paused') {
+        removeRunSecrets(runId);
+        removeRunTempSecrets(runId);
+        stopRunDocker(runId);
       }
       log(`run ${runId.slice(0, 8)} -> ${outcome.kind}`);
       if (lease) await deviceJson(`/api/device/runs/${runId}/finish`, outcome, { lease }).catch(() => {});

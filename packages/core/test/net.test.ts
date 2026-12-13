@@ -23,15 +23,22 @@ describe('connect-time guard', () => {
     const err = await new Promise<NodeJS.ErrnoException | null>((r) => publicOnlyLookup('localhost', {}, (e) => r(e)));
     expect(err?.code).toBe('EPRIVATE');
   });
-  it('refuses to connect to a local server even without the URL pre-check', async () => {
+  it('refuses to connect to a local server by hostname or direct IP literal (0.1.58)', async () => {
     const server = createServer((_q, s) => s.end('secret'));
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
     const port = (server.address() as AddressInfo).port;
     try {
-      const e = await guardedFetch(`http://localhost:${port}/`).then(() => null, (x: Error & { cause?: { code?: string } }) => x);
-      expect(e?.cause?.code).toBe('EPRIVATE');
+      for (const url of [`http://localhost:${port}/`, `http://localhost.:${port}/`, `http://127.0.0.1:${port}/`, `http://[::ffff:127.0.0.1]:${port}/`]) {
+        const e = await guardedFetch(url).then(() => null, (x: Error & { cause?: { code?: string }; code?: string }) => x);
+        expect(e?.cause?.code ?? e?.code, url).toBe('EPRIVATE');
+      }
     } finally {
       server.close();
     }
+  });
+  it('blocks SIIT IPv4-translated IPv6, zone IDs, and trailing-dot metadata names', async () => {
+    for (const ip of ['::ffff:0:127.0.0.1', '::ffff:0:169.254.169.254', 'fe80::1%eth0']) expect(isPrivateAddress(ip), ip).toBe(true);
+    const err = await new Promise<NodeJS.ErrnoException | null>((r) => publicOnlyLookup('metadata.google.internal.', {}, (e) => r(e)));
+    expect(err?.code).toBe('EPRIVATE');
   });
 });

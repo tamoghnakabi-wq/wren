@@ -1,3 +1,4 @@
+import { ipFamily, isPrivateAddress } from './ip';
 import type { Autonomy, Risk, Runtime } from './types';
 
 // Risk policy shared by cloud and desktop runners.
@@ -96,7 +97,7 @@ const RULES: Rule[] = [
   { re: /\bdiskutil\s+(erase|zeroDisk|secureErase|partitionDisk)|\bformat\s+[a-z]:|\bClear-Disk\b/i, risk: 'critical', reason: 'erases a disk', block: true },
   // critical: credentials, privilege, system state
   { re: /(^|[;&|]\s*)sudo\b|\bsu\s+-|\bdoas\b|runas\s/i, risk: 'critical', reason: 'runs with elevated privileges' },
-  { re: /\bsecurity\s+(find|dump|export|delete)-|\bkeychain\b|\bcmdkey\b|credential(s)?\.(json|db)|\.ssh\/id_|\.aws\/credentials|\.netrc|wallet\.dat|seed\s*phrase/i, risk: 'critical', reason: 'touches credentials or keychains' },
+  { re: /\bsecurity\s+(find|dump|export|delete)-|\bkeychain\b|\bcmdkey\b|\bgh\s+auth\s+status\b[^|;&]*(-[a-zA-Z]*t|--show-token)\b|credential(s)?\.(json|db)|\.ssh\/id_|\.aws\/credentials|\.netrc|wallet\.dat|seed\s*phrase/i, risk: 'critical', reason: 'touches credentials or keychains' },
   { re: /\b(shutdown|reboot|halt|poweroff|launchctl\s+(unload|bootout|remove)|systemctl\s+(stop|disable|mask)|Stop-Computer|Restart-Computer)\b/i, risk: 'critical', reason: 'changes system state' },
   { re: /\b(csrutil|spctl\s+--master-disable|nvram|bcdedit|reg\s+(delete|add)|Set-ExecutionPolicy|defaults\s+write\s+\/Library)\b/i, risk: 'critical', reason: 'changes system security settings' },
   { re: /\bchmod\s+-R\s+[0-7]*7[0-7]*\s+\/(\s|$)|\bchown\s+-R\s+\S+\s+\/(\s|$)/i, risk: 'critical', reason: 'changes permissions on the whole system' },
@@ -104,7 +105,7 @@ const RULES: Rule[] = [
   // Not an option of that name (`docker run --rm`, `--del`).
   { re: /(?<![-\w.])rm\s|\brmdir\b|\bunlink\b|Remove-Item|(?<![-\w.])del\s|(?<![-\w.])erase\s|\bshred\b|(?<![-\w.])truncate\s|\bfind\b[^|;&]*\s-delete\b/i, risk: 'high', reason: 'deletes files' },
   { re: /\bgit\s+(push|reset\s+--hard|clean\s+-[a-z]*f|checkout\s+--\s|branch\s+-D|rebase|filter-branch|filter-repo|update-ref\s+-d)/i, risk: 'high', reason: 'rewrites or publishes git history' },
-  { re: /\bgh\s+(pr\s+(create|merge|close|comment|review|edit)|issue\s+(create|close|comment|edit|delete)|repo\s+(create|delete|archive|edit|rename)|release\s+(create|delete|upload)|api\s+.*((-X|--method)[\s=]*(POST|PUT|PATCH|DELETE)|\s(-f|-F|--field|--raw-field|--input)(\s|=))|secret|workflow\s+run)/i, risk: 'high', reason: 'changes things on GitHub' },
+  { re: /\bgh\s+(pr\s+(create|merge|close|comment|review|edit)|issue\s+(create|close|comment|edit|delete)|repo\s+(create|delete|archive|edit|rename)|release\s+(create|delete|upload)|api\s+.*((-[a-zA-Z]*X|--method)[\s=]*(POST|PUT|PATCH|DELETE)|\s(-[a-zA-Z]*[fF]|--field|--raw-field|--input)(\s|=|$))|secret|workflow\s+run)/i, risk: 'high', reason: 'changes things on GitHub' },
   { re: /\b(npm|pnpm|yarn)\s+publish|\bcargo\s+publish|\btwine\s+upload|\bgem\s+push|\bvercel\s+(deploy\s+.*--prod|--prod|promote|remove|rm)|\bnetlify\s+deploy\s+--prod|\bfly\s+deploy|\bterraform\s+(apply|destroy)|\bkubectl\s+(apply|delete)|\bheroku\b/i, risk: 'high', reason: 'publishes or deploys' },
   { re: new RegExp(`${CMD}(ssh|scp|rsync|sftp|ftp|telnet|nc|ncat|socat)\\s`), risk: 'high', reason: 'connects to another machine' },
   { re: new RegExp(`${CMD}(kill|killall|pkill|taskkill|Stop-Process)\\b`, 'i'), risk: 'high', reason: 'stops processes' },
@@ -124,8 +125,10 @@ const HTTP_CLIENT = String.raw`^(curl|wget|https?|xh|invoke-webrequest|iwr|invok
  */
 const PROGRAM_RULES: Rule[] = [
   // POST bodies, uploads, forms and other methods, however they're spelled (A-P3): curl --json, --request PUT,
-  // -sd @file (short options in a cluster), -K (options read from a file); wget --post-file, --method, --body-data.
-  { re: new RegExp(`${HTTP_CLIENT}(-X\\s*(POST|PUT|PATCH|DELETE)|--request[\\s=]*(POST|PUT|PATCH|DELETE)|--method[\\s=]*(POST|PUT|PATCH|DELETE)|--data|--json\\b|--form\\b|--upload-file|--config\\b|--post-(data|file)|--body-(data|file)|-Method\\s+(Post|Put|Patch|Delete))`, 'i'), risk: 'high', reason: 'sends data to a server' },
+  // -sd @file / -sX DELETE (short options in a cluster), -K (options read from a file); wget --post-file, --method,
+  // --body-data; http/xh positional HTTP methods.
+  { re: new RegExp(`${HTTP_CLIENT}(-[a-zA-Z]*X\\s*(POST|PUT|PATCH|DELETE)|--request[\\s=]*(POST|PUT|PATCH|DELETE)|--method[\\s=]*(POST|PUT|PATCH|DELETE)|--data|--json\\b|--form\\b|--upload-file|--config\\b|--post-(data|file)|--body-(data|file)|-Method\\s+(Post|Put|Patch|Delete))`, 'i'), risk: 'high', reason: 'sends data to a server' },
+  { re: /^(https?|xh)\s+(POST|PUT|PATCH|DELETE)\b/i, risk: 'high', reason: 'sends data to a server' },
   { re: /^curl\s(.*\s)?-[a-zA-Z]*[dFTK]/, risk: 'high', reason: 'sends data to a server' },
   // Docker (through Wren's broker on macOS): what deletes volumes and stopped containers wholesale.
   { re: /^docker\s(.*\s)?(((system|container|image|volume|network|builder|buildx)\s+prune)|(compose\s(.*\s)?down\s(.*\s)?(-v|--volumes)))(\s|$)/, risk: 'high', reason: 'deletes containers’ data' },
@@ -247,25 +250,32 @@ export function parseShell(command: string): { commands: SimpleCommand[]; normal
       i = end;
       continue;
     }
-    if (c === '"') {
+    if (c === '"' || (c === '$' && command[i + 1] === '"')) {
+      if (c === '$') i++; // $"..." (bash locale-translated double quote) behaves like "..."
       quoting();
       inWord = true;
       let j = i + 1;
       for (; j < n && command[j] !== '"'; j++) {
+        // Backslash-newline inside double quotes is line continuation (POSIX §2.2.3: both removed).
+        if (command[j] === '\\' && command[j + 1] === '\n') {
+          j++;
+          continue;
+        }
         if (command[j] === '\\' && j + 1 < n && '"\\$`'.includes(command[j + 1])) {
           j++;
           word += command[j];
           norm += command[j];
           continue;
         }
-        // "$(...)" and "`...`" still run commands: check them like any other.
-        if (command[j] === '$' && command[j + 1] === '(' && command[j + 2] !== '(') {
-          const end = closingParen(command, j + 2);
-          const inner = sub(command.slice(j + 2, end));
+        // "$(...)" (including "$((cmd); true)" subshells) and "`...`" still run commands: check them like any other.
+        if (command[j] === '$' && command[j + 1] === '(' && !isArithmetic(command, j + 1)) {
+          const closed = closingParen(command, j + 2);
+          if (closed.unsupported) unsupported = true;
+          const inner = sub(command.slice(j + 2, closed.end));
           word += '$(…)';
           norm += `$(${inner.normalized})`;
           dyn = true;
-          j = end;
+          j = closed.end;
           continue;
         }
         if (command[j] === '`') {
@@ -314,17 +324,18 @@ export function parseShell(command: string): { commands: SimpleCommand[]; normal
       i++;
       continue;
     }
-    if ((c === '$' || c === '<' || c === '>') && command[i + 1] === '(' && !(c === '$' && command[i + 2] === '(')) {
+    if ((c === '$' || c === '<' || c === '>') && command[i + 1] === '(' && !(c === '$' && isArithmetic(command, i + 1))) {
       // $(...) / <(...) / >(...): the inner commands are checked on their own; this word's value is unknown
-      const j = closingParen(command, i + 2);
-      const inner = sub(command.slice(i + 2, j));
+      const closed = closingParen(command, i + 2);
+      if (closed.unsupported) unsupported = true;
+      const inner = sub(command.slice(i + 2, closed.end));
       if (c !== '$') endWord();
       quoting();
       word += '$(…)';
       dyn = true;
       inWord = true;
       norm += `${c}(${inner.normalized})`;
-      i = j;
+      i = closed.end;
       continue;
     }
     if (c === '`') {
@@ -369,10 +380,11 @@ export function parseShell(command: string): { commands: SimpleCommand[]; normal
       while (command[i + 1] === '>' || command[i + 1] === '|') op += command[++i];
       norm += op;
       if (command[i + 1] === '&') {
-        // >&2, 2>&1, >&-: duplicates a descriptor, no file
+        // >&2, 2>&1, >&-: duplicates a descriptor only when the entire following word is digits or "-" (not >&1.txt or >&-file).
         let k = i + 2;
-        while (k < n && /[0-9-]/.test(command[k])) k++;
-        if (k > i + 2) {
+        while (k < n && !/[ \t\n;&|()<>]/.test(command[k])) k++;
+        const tok = command.slice(i + 2, k);
+        if (/^(\d+-?|-)$/.test(tok)) {
           norm += command.slice(i + 1, k);
           i = k - 1;
           continue;
@@ -422,26 +434,117 @@ function unBackquote(text: string, inDoubleQuotes: boolean): string {
 function decodeAnsiC(raw: string): string {
   const named: Record<string, string> = { n: '\n', t: '\t', r: '\r', a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', v: '\v', '\\': '\\', "'": "'", '"': '"', '?': '?' };
   return raw.replace(/\\(x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3}|c.|.)/g, (_, e: string) => {
-    if (e[0] === 'x' || e[0] === 'u' || e[0] === 'U') return String.fromCodePoint(parseInt(e.slice(1), 16));
+    if (e[0] === 'x' || e[0] === 'u' || e[0] === 'U') {
+      const cp = parseInt(e.slice(1), 16);
+      return cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '\\' + e;
+    }
     if (/^[0-7]/.test(e)) return String.fromCharCode(parseInt(e, 8));
     if (e[0] === 'c') return String.fromCharCode(e.charCodeAt(1) & 31);
-    return named[e] ?? '\\' + e;
+    return Object.hasOwn(named, e) ? named[e] : '\\' + e;
   });
 }
 
-/** Index of the ")" closing a "(" whose contents start at `from` (quotes respected). */
-function closingParen(s: string, from: number): number {
+/**
+ * True when `s` at `from` (pointing at the first `(` of `$((`) is arithmetic `$((...))` rather than a
+ * command substitution containing a subshell (`$((cmd); true)`): the inner `(` must close right before `)`.
+ */
+function isArithmetic(s: string, from: number): boolean {
+  if (s[from] !== '(' || s[from + 1] !== '(') return false;
+  const inner = closingParen(s, from + 2);
+  return !inner.unsupported && inner.end + 1 < s.length && s[inner.end + 1] === ')';
+}
+
+/**
+ * Index of the ")" closing a "(" whose contents start at `from`. Respects single quotes, $'...' ANSI-C
+ * quotes (with \' escapes), double quotes (with nested $(...)), comments, and bash `case ... in ... esac`
+ * pattern terminators so nothing can close the substitution early and hide trailing commands.
+ */
+function closingParen(s: string, from: number): { end: number; unsupported: boolean } {
   let depth = 1;
+  let unsupported = false;
+  let word = '';
+  let caseDepth = 0;
+  let expectingCasePattern = false;
+  const flushWord = () => {
+    if (!word) return;
+    if (word === 'case') {
+      caseDepth++;
+      expectingCasePattern = false;
+      unsupported = true;
+    } else if (word === 'in' && caseDepth > 0) {
+      expectingCasePattern = true;
+    } else if (word === 'esac' && caseDepth > 0) {
+      caseDepth--;
+      expectingCasePattern = false;
+    }
+    word = '';
+  };
   for (let i = from; i < s.length; i++) {
     const c = s[i];
-    if (c === '\\') i++;
-    else if (c === "'") i = s.indexOf("'", i + 1) < 0 ? s.length : s.indexOf("'", i + 1);
-    else if (c === '"') {
-      for (i++; i < s.length && s[i] !== '"'; i++) if (s[i] === '\\') i++;
-    } else if (c === '(') depth++;
-    else if (c === ')' && --depth === 0) return i;
+    if (c === '\\') {
+      flushWord();
+      i++;
+      continue;
+    }
+    if (c === '$' && s[i + 1] === "'") {
+      flushWord();
+      for (i += 2; i < s.length && s[i] !== "'"; i++) if (s[i] === '\\') i++;
+      continue;
+    }
+    if (c === "'") {
+      flushWord();
+      const j = s.indexOf("'", i + 1);
+      i = j < 0 ? s.length : j;
+      continue;
+    }
+    if (c === '"') {
+      flushWord();
+      for (i++; i < s.length && s[i] !== '"'; i++) {
+        if (s[i] === '\\') {
+          i++;
+        } else if (s[i] === '$' && s[i + 1] === '(') {
+          const nested = closingParen(s, i + 2);
+          if (nested.unsupported) unsupported = true;
+          i = nested.end;
+        }
+      }
+      continue;
+    }
+    if (c === '#' && !word && (i === from || /[ \t\n;&|()]/.test(s[i - 1]))) {
+      unsupported = true;
+      const nl = s.indexOf('\n', i + 1);
+      i = nl < 0 ? s.length : nl;
+      continue;
+    }
+    if (c === ';' && s[i + 1] === ';' && caseDepth > 0) {
+      flushWord();
+      expectingCasePattern = true;
+      i++;
+      continue;
+    }
+    if (c === ';' && s[i + 1] === '&' && caseDepth > 0) {
+      flushWord();
+      expectingCasePattern = true;
+      i++;
+      continue;
+    }
+    if (/[A-Za-z0-9_]/.test(c)) {
+      word += c;
+      continue;
+    }
+    flushWord();
+    if (c === '(') {
+      if (caseDepth > 0 && expectingCasePattern) continue; // optional leading "(" in bash case pattern
+      depth++;
+    } else if (c === ')') {
+      if (caseDepth > 0 && expectingCasePattern) {
+        expectingCasePattern = false;
+        continue;
+      }
+      if (--depth === 0) return { end: i, unsupported };
+    }
   }
-  return s.length;
+  return { end: s.length, unsupported: true };
 }
 
 const SAFE_OUTPUTS = new Set(['/dev/null', '/dev/stdout', '/dev/stderr']);
@@ -480,7 +583,7 @@ function readOnlyForm(cmd: string, args: string[]): boolean {
     case 'less':
     case 'more':
       // +cmd runs less commands (including !shell); -o/-O write a log; -k loads key bindings.
-      return !args.some((w) => w.startsWith('+') || /^-[a-zA-Z]*[oOk]/.test(w) || longOpt(w, '--log-file', '--LOG-FILE', '--lesskey-file', '--lesskey-src', '--lesskey-content'));
+      return !args.some((w) => w.startsWith('+') || /^-[a-zA-Z]*[oOk]/.test(w) || longOpt(w, '--log-file', '--LOG-FILE', '--lesskey-file', '--lesskey-src', '--lesskey-content', '--lesskey-context'));
     case 'file':
       // -z/-Z may run decompressors found on PATH; -C (--compile) writes a compiled magic file (W-117).
       return !args.some((w) => /^-[a-zA-Z]*[zZC]/.test(w) || longOpt(w, '--uncompress', '--uncompress-noreport', '--compile'));
@@ -491,8 +594,8 @@ function readOnlyForm(cmd: string, args: string[]): boolean {
     case 'xxd':
       return !args.some((w) => /^-r|^-revert/.test(w)) && positional.length <= 1;
     case 'yq':
-      // -i edits in place; -s (--split-exp) writes each result to a file it names.
-      return !args.some((w) => /^-[a-zA-Z]*[is]/.test(w) || longOpt(w, '--inplace', '--split-exp'));
+      // -i edits in place; -s (--split-exp / --split-exp-file) writes each result to a file it names.
+      return !args.some((w) => /^-[a-zA-Z]*[is]/.test(w) || longOpt(w, '--inplace', '--in-place', '--split-exp', '--split-exp-file'));
     case 'rg':
       // --pre runs a program; -z runs decompressors found on PATH.
       return !args.some((w) => /^-[a-zA-Z]*z/.test(w) || longOpt(w, '--pre', '--search-zip'));
@@ -514,17 +617,30 @@ function readOnlyForm(cmd: string, args: string[]): boolean {
 
 /** `gh` subcommands that only read: list/view commands, and `gh api` with GET and no fields. */
 function ghReadOnly(args: string[]): boolean {
-  const [group, sub] = args;
-  if (group === 'auth' && sub === 'status') return true;
+  const [group, sub, ...rest] = args;
+  if (group === 'auth' && sub === 'status') {
+    return !rest.some((a) => /^-[a-zA-Z]*t/.test(a) || longOpt(a, '--show-token'));
+  }
   if (['pr', 'issue', 'repo', 'run', 'release', 'workflow'].includes(group) && ['list', 'view', 'status', 'diff', 'checks'].includes(sub)) return true;
   if (group !== 'api') return false;
   let method = 'GET';
   for (let i = 1; i < args.length; i++) {
     const a = args[i];
+    if (a === '--') break;
     if (a === '-X' || a === '--method') method = args[++i] ?? '';
     else if (a.startsWith('--method=')) method = a.slice(9);
-    else if (a.startsWith('-X')) method = a.slice(2).replace(/^=/, '');
-    else if (/^(-f|-F|--field|--raw-field|--input)($|=)/.test(a) || /^-[fF]./.test(a)) return false; // fields imply a write
+    else if (/^(--field|--raw-field|--input)($|=)/.test(a)) return false; // fields imply a write
+    else if (a.startsWith('-') && !a.startsWith('--') && a.length > 1) {
+      // pflag allows clustered short options (`-iX DELETE`, `-if title=x`, `-sf query=...`).
+      const flags = a.slice(1);
+      const xAt = flags.indexOf('X');
+      const beforeX = xAt >= 0 ? flags.slice(0, xAt) : flags;
+      if (/[fF]/.test(beforeX)) return false;
+      if (xAt >= 0) {
+        const inline = flags.slice(xAt + 1).replace(/^=/, '');
+        method = inline || (args[++i] ?? '');
+      }
+    }
   }
   return method.toUpperCase() === 'GET';
 }
@@ -585,7 +701,7 @@ const assignsAndExpands = (commands: SimpleCommand[]) => commands.some((c) => c.
 /** True when every command in the line is a known read-only form with fully known arguments. */
 export function isReadOnlyCommand(command: string, trust?: ProgramTrust): boolean {
   const { commands, unsupported } = parseShell(command);
-  return !unsupported && commands.length > 0 && commands.every((c) => commandIsReadOnly(c, trust) && !c.dynamic.some(Boolean)) && !credentialFiles(commands);
+  return !unsupported && commands.length > 0 && commands.length <= 400 && commands.every((c) => commandIsReadOnly(c, trust) && !c.dynamic.some(Boolean)) && !credentialFiles(commands);
 }
 
 /**
@@ -616,11 +732,24 @@ const NAME_ONLY = new Set(['ls', 'test', '[', '[[', 'stat', 'echo', 'printf']);
 /** Programs through which a name on the line could reach another program that reads the file. */
 const PASSES_ON = new Set(['xargs', 'parallel', 'read', 'eval', 'source', '.', 'sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'python', 'python3', 'node', 'perl', 'ruby', 'php', 'deno', 'bun', 'osascript', 'pwsh', 'powershell']);
 
+/** Normalize Windows NTFS trailing dots/spaces and alternate data streams (`::$DATA`) per segment. */
+function normalizeWinPath(path: string): string {
+  return path
+    .split(/([\\/])/)
+    .map((part, idx) => {
+      if (idx % 2 === 1) return part;
+      // Preserve drive letters (`C:`), strip NTFS alternate data streams (`file.env::$DATA`) and trailing dots/spaces.
+      const noAds = idx === 0 && /^[a-z]:$/i.test(part) ? part : part.replace(/:.*$/, '');
+      return noAds.replace(/[. ]+$/, '');
+    })
+    .join('');
+}
+
 /**
  * A path to a credentials file, for Wren's own file tools (read, share, write): the same test as a shell
- * command's words (A-P4), Windows separators included.
+ * command's words (A-P4), Windows separators and NTFS suffixes included.
  */
-export const credentialPath = (path: string) => CREDENTIAL_FILE.test(path);
+export const credentialPath = (path: string) => CREDENTIAL_FILE.test(path) || CREDENTIAL_FILE.test(normalizeWinPath(path));
 
 /** One wildcard path segment as a regular expression: * ? [..] and {a,b} as the shell reads them. */
 function globSegment(seg: string): RegExp | null {
@@ -669,18 +798,34 @@ export interface ShellPlace {
  * which reveal what's in it (0.1.50 review).
  */
 function credentialFiles(commands: SimpleCommand[], place: ShellPlace = {}): boolean {
-  const names = (w: string) => [w, ...(w.includes('=') ? [w.slice(w.indexOf('=') + 1)] : [])];
+  const stripPrefix = (v: string) => v.replace(/^[@<+]+/, '');
+  const names = (w: string) => {
+    const out = [w];
+    const bare = stripPrefix(w);
+    if (bare !== w) out.push(bare);
+    if (w.includes('=')) {
+      const rhs = w.slice(w.indexOf('=') + 1);
+      out.push(rhs);
+      const rhsBare = stripPrefix(rhs);
+      if (rhsBare !== rhs) out.push(rhsBare);
+    }
+    return out;
+  };
   const re = place.backslashPaths ? CREDENTIAL_FILE : CREDENTIAL_WORD;
   const sep = place.backslashPaths ? /[\\/]/ : /\//;
   // An expansion or substitution can carry a name anywhere (a wildcard only expands into this program's arguments).
   const expands = (c: SimpleCommand) => c.dynamic.some((d, k) => d && /[$`]|[<>]\(/.test(c.words[k]));
   const passesOn = commands.some((c) => expands(c) || PASSES_ON.has(program(c).words[0]?.replace(/^.*[\\/]/, '').toLowerCase() ?? ''));
-  const credential = (w: string) => {
-    if (re.test(w)) {
-      // A project's own settings folder, inside the sandbox: not a login (the home folder's is unreadable there).
-      if (place.sandboxed && HOME_ONLY_LOGINS.test(w) && !HOME_ANCHORED.test(w)) return re.test(w.replace(HOME_ONLY_LOGINS, '$1'));
-      return true;
+  const credential = (raw: string) => {
+    const candidates = place.backslashPaths ? [raw, normalizeWinPath(raw)] : [raw];
+    for (const w of candidates) {
+      if (re.test(w)) {
+        // A project's own settings folder, inside the sandbox: not a login (the home folder's is unreadable there).
+        if (place.sandboxed && HOME_ONLY_LOGINS.test(w) && !HOME_ANCHORED.test(w)) return re.test(w.replace(HOME_ONLY_LOGINS, '$1'));
+        return true;
+      }
     }
+    const w = candidates[candidates.length - 1];
     // A wildcard only stands for a dot name when it starts with "." itself (bash's `*` skips them), and for
     // another name when it starts like it (`id_*`, not `*.json`); {a,b} spells its names out.
     return w.split(sep).some((seg) => {
@@ -709,22 +854,65 @@ function credentialFiles(commands: SimpleCommand[], place: ShellPlace = {}): boo
  */
 function roughWords(text: string, shell: 'posix' | 'powershell'): (string | null)[] {
   // PowerShell's "," makes a list of arguments ('C:\Users\me','C:\Temp' is two paths, W-180), and
-  // ( ) group them (@('a','b')): neither ends a command there.
-  const operator = shell === 'posix' ? /[ \t\n;&|()<>`]/ : /[ \t\n;&|()<>{},]/;
+  // ( ) group them (@('a','b')): neither ends a command there. Redirections (< / >) never end a command:
+  // `rm -rf 2>/dev/null /` is still one `rm` command.
+  const operator = shell === 'posix' ? /[ \t\n;&|()`]/ : /[ \t\n;&|(){},]/;
   const separator = shell === 'posix' ? /[ \t]/ : /[ \t,()]/;
   const out: (string | null)[] = [];
   let w = '';
-  // PowerShell's ${env:USERPROFILE} is a variable, not a script block.
-  for (const c of shell === 'posix' ? text : text.replace(/\$\{([^}]*)\}/g, '$$$1')) {
+  // PowerShell's ${env:USERPROFILE} is a variable, not a script block; POSIX backslash-newline joins lines.
+  const src = shell === 'posix' ? text.replace(/\\\n/g, '') : text.replace(/\$\{([^}]*)\}/g, '$$$1');
+  let quote: '"' | "'" | null = null;
+  let skipNext = false;
+  const flush = () => {
+    if (!w) return;
+    if (skipNext) skipNext = false;
+    else out.push(w);
+    w = '';
+  };
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+    if (quote) {
+      if (c === quote) quote = null;
+      else if (shell === 'posix' && quote === '"' && c === '\\' && i + 1 < src.length) {
+        w += c + src[++i];
+        continue;
+      } else if (shell === 'powershell' && c === '`' && i + 1 < src.length) {
+        w += c + src[++i];
+        continue;
+      }
+      w += c;
+      continue;
+    }
+    if (shell === 'posix' && c === '\\' && i + 1 < src.length) {
+      w += c + src[++i];
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      quote = c;
+      w += c;
+      continue;
+    }
+    if (c === '>' || c === '<') {
+      // Skip redirection operator (and leading fd like `2>`) plus its target without breaking the command.
+      if (/^\d+$/.test(w)) w = '';
+      else flush();
+      while (i + 1 < src.length && (src[i + 1] === '>' || src[i + 1] === '<' || src[i + 1] === '&' || src[i + 1] === '|')) i++;
+      while (i + 1 < src.length && (src[i + 1] === ' ' || src[i + 1] === '\t')) i++;
+      skipNext = true;
+      continue;
+    }
     if (operator.test(c)) {
-      if (w) out.push(w);
-      w = '';
-      if (!separator.test(c)) out.push(null);
+      flush();
+      if (!separator.test(c)) {
+        skipNext = false;
+        out.push(null);
+      }
     } else w += c;
   }
-  if (w) out.push(w);
+  flush();
   return out.map((x) =>
-    x && (shell === 'posix' ? x.replace(/\$'((?:\\.|[^'])*)'?/g, (_, e: string) => decodeAnsiC(e)).replace(/['"\\]/g, '') : x.replace(/['"`]/g, '').replace(/\\/g, '/')),
+    x && (shell === 'posix' ? x.replace(/\$'((?:\\.|[^'])*)'?/g, (_, e: string) => decodeAnsiC(e)).replace(/\$"/g, '"').replace(/['"\\]/g, '') : x.replace(/['"`]/g, '').replace(/\\/g, '/')),
   );
 }
 
@@ -765,42 +953,47 @@ const REMOVERS = new Set(['rm', 'remove-item', 'ri', 'del', 'erase', 'rd', 'rmdi
  * `RM -r ~ -Force` and `Remove-Item -Recurse -Path:C:\\` in PowerShell (W-175). Read from the words of the
  * text, not the parse, so it holds wherever the lexer and the shell disagree.
  */
-function wipesEverything(text: string): boolean {
-  for (const shell of ['posix', 'powershell'] as const) {
-    const words = roughWords(text, shell);
-    for (let i = 0; i < words.length; i++) {
-      const name = (words[i] ?? '').toLowerCase();
-      const base = name.startsWith('[') ? name : name.replace(/^.*\//, '').replace(/\.exe$/, '');
-      // Each shell by its own rules: POSIX has rm; PowerShell has rm and Remove-Item's other names.
-      if (shell === 'posix' ? base !== 'rm' : !REMOVERS.has(base)) continue;
-      let recursive = false;
-      let operands = false;
-      const targets: string[] = [];
-      const cmd = base === 'rd' || base === 'rmdir';
-      // Directory.Delete's arguments follow its "(".
-      for (let k = name.startsWith('[') && words[i + 1] === null ? i + 2 : i + 1; k < words.length && words[k] !== null; k++) {
-        // PowerShell takes en and em dashes for "-" too.
-        const w = words[k]!.replace(/^[\u2013\u2014\u2015]/, '-');
-        // cmd's rd /s (its /q is just quiet), and Directory.Delete(path, $true), are recursive too.
-        if (shell === 'powershell' && cmd && /^\/[sq]$/i.test(w)) {
-          recursive ||= /s/i.test(w);
-          continue;
-        }
-        if (name.startsWith('[') && w.toLowerCase() === '$true') recursive = true;
-        if (operands || w === '-' || !w.startsWith('-')) targets.push(w);
-        else if (w === '--') operands = true;
-        else if (shell === 'posix') {
-          // -r, -R, -rf, --rec… (GNU long options in any abbreviation)
-          recursive ||= w.startsWith('--') ? longOpt(w, '--recursive') : /[rR]/.test(w);
-        } else {
-          // PowerShell's -Recurse, in any abbreviation and case (not -Confirm or -ErrorAction); -Path:C:\ names a target too.
-          const param = w.split(':')[0].slice(1).toLowerCase();
-          recursive ||= param.length > 0 && 'recurse'.startsWith(param);
-          if (w.includes(':')) targets.push(w.slice(w.indexOf(':') + 1));
-        }
+function wipesWords(words: (string | null)[], shell: 'posix' | 'powershell'): boolean {
+  for (let i = 0; i < words.length; i++) {
+    const name = (words[i] ?? '').toLowerCase();
+    const base = name.startsWith('[') ? name : name.replace(/^.*\//, '').replace(/\.exe$/, '');
+    // Each shell by its own rules: POSIX has rm; PowerShell has rm and Remove-Item's other names.
+    if (shell === 'posix' ? base !== 'rm' : !REMOVERS.has(base)) continue;
+    let recursive = false;
+    let operands = false;
+    const targets: string[] = [];
+    const cmd = base === 'rd' || base === 'rmdir';
+    // Directory.Delete's arguments follow its "(".
+    for (let k = name.startsWith('[') && words[i + 1] === null ? i + 2 : i + 1; k < words.length && words[k] !== null; k++) {
+      // PowerShell takes en and em dashes for "-" too.
+      const w = words[k]!.replace(/^[\u2013\u2014\u2015]/, '-');
+      // cmd's rd /s (its /q is just quiet), and Directory.Delete(path, $true), are recursive too.
+      if (shell === 'powershell' && cmd && /^\/[sq]$/i.test(w)) {
+        recursive ||= /s/i.test(w);
+        continue;
       }
-      if (recursive && targets.some(wholeTree)) return true;
+      if (name.startsWith('[') && w.toLowerCase() === '$true') recursive = true;
+      if (operands || w === '-' || !w.startsWith('-')) targets.push(w);
+      else if (w === '--') operands = true;
+      else if (shell === 'posix') {
+        // -r, -R, -rf, --rec… (GNU long options in any abbreviation)
+        recursive ||= w.startsWith('--') ? longOpt(w, '--recursive') : /[rR]/.test(w);
+      } else {
+        // PowerShell's -Recurse, in any abbreviation and case (not -Confirm or -ErrorAction); -Path:C:\ names a target too.
+        const param = w.split(':')[0].slice(1).toLowerCase();
+        recursive ||= param.length > 0 && 'recurse'.startsWith(param);
+        if (w.includes(':')) targets.push(w.slice(w.indexOf(':') + 1));
+      }
     }
+    if (recursive && targets.some(wholeTree)) return true;
+  }
+  return false;
+}
+
+function wipesEverything(text: string, parsed?: SimpleCommand[]): boolean {
+  if (parsed && parsed.some((c) => wipesWords(c.words, 'posix'))) return true;
+  for (const shell of ['posix', 'powershell'] as const) {
+    if (wipesWords(roughWords(text, shell), shell)) return true;
   }
   return false;
 }
@@ -830,7 +1023,29 @@ const WRAPPERS: Record<string, string> = {
   flock: 'wEc', // its lock file comes first, below; -c runs a script
   watch: 'nq', // its command words are joined and run by sh, below
 };
-const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh']);
+/** Long options of WRAPPERS that take a separate value argument (without `=`). */
+const WRAPPER_LONG_VALS: Record<string, Set<string>> = {
+  sudo: new Set(['--user', '--group', '--chdir', '--host', '--prompt', '--role', '--type', '--close-from', '--other-user', '--command-timeout']),
+  env: new Set(['--unset', '--chdir', '--split-string', '--block-signal', '--default-signal', '--ignore-signal']),
+  xargs: new Set(['--arg-file', '--eof', '--max-lines', '--replace', '--max-args', '--max-procs', '--delimiter', '--max-chars', '--process-slot-var']),
+  nice: new Set(['--adjustment']),
+  timeout: new Set(['--signal', '--kill-after']),
+  stdbuf: new Set(['--input', '--output', '--error']),
+  time: new Set(['--format', '--output']),
+  flock: new Set(['--timeout', '--wait', '--conflict-exit-code', '--command']),
+  watch: new Set(['--interval', '--equexit']),
+};
+/** Known boolean (no-argument) long options of WRAPPERS. Any other `--flag` without `=` marks `unknown`. */
+const WRAPPER_LONG_BOOLS: Record<string, Set<string>> = {
+  sudo: new Set(['--askpass', '--background', '--bell', '--edit', '--preserve-env', '--set-home', '--login', '--non-interactive', '--reset-timestamp', '--remove-timestamp', '--stdin', '--shell', '--validate']),
+  env: new Set(['--ignore-environment', '--null', '--debug', '--verbose', '--list-signal-handling']),
+  xargs: new Set(['--null', '--no-run-if-empty', '--interactive', '--open-tty', '--verbose', '--exit']),
+  timeout: new Set(['--foreground', '--preserve-status', '--verbose']),
+  setsid: new Set(['--ctty', '--fork', '--wait']),
+  flock: new Set(['--shared', '--exclusive', '--nonblock', '--nb', '--unlock', '--no-fork', '--verbose', '--close']),
+  watch: new Set(['--beep', '--color', '--differences', '--errexit', '--chgexit', '--no-title', '--precise', '--exec']),
+};
+const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish']);
 
 /**
  * Every program a simple command runs, as `name args…` with its folder, case, leading assignments,
@@ -882,7 +1097,22 @@ function programLines(c: SimpleCommand, out: { lines: string[]; scripts: string[
         }
         if (o.startsWith('--')) {
           if (name === 'env' && o.startsWith('--split-string=')) out.scripts.push(o.slice(15));
-          if (name === 'flock' && o.startsWith('--command=')) script = o.slice(10);
+          else if (name === 'flock' && o.startsWith('--command=')) script = o.slice(10);
+          else if (!o.includes('=')) {
+            if (WRAPPER_LONG_VALS[name]?.has(o)) {
+              const k = i++;
+              const value = words[k] ?? '';
+              if (name === 'env' && o === '--split-string') {
+                if (dynamic[k]) out.unknown = true;
+                else out.scripts.push(value);
+              }
+              if (name === 'flock' && o === '--command') toScript(value, k);
+            } else if (!WRAPPER_LONG_BOOLS[name]?.has(o)) {
+              // Unknown long option without `=`: we can't know if the next word is its value or the program.
+              out.unknown = true;
+              return;
+            }
+          }
           continue;
         }
         const at = [...o.slice(1)].findIndex((ch) => takes.includes(ch));
@@ -910,12 +1140,25 @@ function programLines(c: SimpleCommand, out: { lines: string[]; scripts: string[
       continue;
     }
     if (SHELLS.has(name)) {
-      // sh -c 'script' (also -lc, -ec …): the script's own commands are rated like any others
+      // sh -c 'script' (also -lc, -ec, -eo pipefail -c, --rcfile /dev/null -c …): check the script's commands
       let k = i + 1;
       let script = false;
       for (; k < words.length && /^[-+]./.test(words[k]) && words[k] !== '--'; k++) {
-        if (/^-[a-zA-Z]*c/.test(words[k])) script = true;
-        else if (/^[-+][oO]$/.test(words[k])) k++; // -o pipefail
+        const opt = words[k];
+        if (opt.startsWith('--')) {
+          if (opt === '--rcfile' || opt === '--init-file' || opt === '--command') {
+            if (opt === '--command') script = true;
+            else k++;
+          } else if (opt.startsWith('--command=')) {
+            if (dynamic[k]) out.unknown = true;
+            else out.scripts.push(opt.slice(10));
+            return;
+          }
+          continue;
+        }
+        if (/^-[a-zA-Z]*c/.test(opt)) script = true;
+        // Clustered `-eo pipefail` or bare `-o pipefail` consumes the next word as the option name.
+        if (/^[-+][a-zA-Z]*[oO]$/.test(opt)) k++;
       }
       if (words[k] === '--') k++;
       if (script && k < words.length) {
@@ -929,9 +1172,13 @@ function programLines(c: SimpleCommand, out: { lines: string[]; scripts: string[
       else out.scripts.push(args.join(' '));
       return;
     }
-    if (name === 'find' && depth < 8) {
+    if (name === 'find') {
       for (let k = i + 1; k < words.length; k++) {
         if (!/^-(exec|execdir|ok|okdir)$/.test(words[k])) continue;
+        if (depth >= 8) {
+          out.unknown = true;
+          return;
+        }
         let e = k + 1;
         while (e < words.length && words[e] !== ';' && words[e] !== '+') e++;
         const span = (a: boolean[]) => a.slice(k + 1, e);
@@ -951,7 +1198,7 @@ export function assessShell(command: string, runtime: Runtime, trust?: ProgramTr
   let reason: string | undefined;
   // Rules see both the text as written and with quoting removed ("rm" -rf ~ is rm -rf ~).
   const { commands, normalized, unsupported } = parseShell(command);
-  if (wipesEverything(command) || wipesEverything(normalized)) {
+  if (wipesEverything(command, commands) || wipesEverything(normalized)) {
     const reason = 'deletes the whole filesystem, a top-level folder or a home folder';
     return { risk: 'critical', reason, blocked: `Blocked: this command ${reason}.` };
   }
@@ -968,14 +1215,19 @@ export function assessShell(command: string, runtime: Runtime, trust?: ProgramTr
   // commands of `sh -c '…'` and `eval` (whose own text is checked for wiping everything too).
   const all = [...commands];
   const found = { lines: [] as string[], scripts: [] as string[], unknown: false };
-  for (let k = 0; k < all.length && k < 400; k++) {
+  for (let k = 0; k < all.length; k++) {
+    if (k >= 400) {
+      found.unknown = true;
+      break;
+    }
     programLines(all[k], found);
     for (const script of found.scripts.splice(0)) {
-      if (wipesEverything(script)) {
+      const inner = parseShell(script);
+      if (wipesEverything(script, inner.commands)) {
         const reason = 'deletes the whole filesystem, a top-level folder or a home folder';
         return { risk: 'critical', reason, blocked: `Blocked: this command ${reason}.` };
       }
-      all.push(...parseShell(script).commands);
+      all.push(...inner.commands);
     }
   }
   for (const line of found.lines) {
@@ -1007,7 +1259,8 @@ export function assessShell(command: string, runtime: Runtime, trust?: ProgramTr
   }
   // Credentials: as for read_file, whichever command reads, copies or changes them (A-P4).
   // On Windows the line is PowerShell, where `\` separates folders: read its words that way too (cat src\.env).
-  const powershellNames = () => !!place.backslashPaths && roughWords(command, 'powershell').some((w) => !!w && CREDENTIAL_FILE.test(w));
+  const powershellNames = () =>
+    !!place.backslashPaths && roughWords(command, 'powershell').some((w) => !!w && credentialPath(w.replace(/^['"]|['"]$/g, '')));
   if (riskRank(risk) < riskRank('critical') && (credentialFiles(all, place) || powershellNames())) {
     risk = 'critical';
     reason = 'reads or changes a credentials file';
@@ -1135,12 +1388,36 @@ const GITHUB_WORKFLOWS = /^\/repos\/[^/]+\/[^/]+\/contents\/\.github\/(workflows
  * case and no trailing slash, so no spelling reads as a different endpoint. Null if it can't be read.
  */
 function githubPath(path: string): string | null {
+  if (!path.startsWith('/')) return null;
   try {
-    const p = decodeURIComponent(new URL(`https://api.github.com${path}`).pathname).toLowerCase().replace(/\/{2,}/g, '/');
+    const u = new URL(`https://api.github.com${path}`);
+    if (u.origin !== 'https://api.github.com') return null;
+    const decoded = decodeURIComponent(u.pathname);
+    // Reject post-decode dot segments or encoded characters (e.g. `.%2f.github/workflows/...`).
+    if (/[%\\]|(^|\/)\.\.?(\/|$)/.test(decoded)) return null;
+    const p = decoded.toLowerCase().replace(/\/{2,}/g, '/');
     return p.length > 1 ? p.replace(/\/$/, '') : p;
   } catch {
     return null;
   }
+}
+
+/** Whether a Git Data API `POST /repos/o/r/git/trees` body may touch `.github/workflows` or `.github/actions`. */
+function gitTreeTouchesWorkflows(body: unknown): boolean {
+  if (!body || typeof body !== 'object') return true;
+  const tree = (body as { tree?: unknown }).tree;
+  if (!Array.isArray(tree)) return true;
+  return tree.some((entry) => {
+    if (!entry || typeof entry !== 'object' || typeof (entry as { path?: unknown }).path !== 'string') return true;
+    const raw = (entry as { path: string }).path.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
+    const parts: string[] = [];
+    for (const seg of raw.split('/')) {
+      if (!seg || seg === '.') continue;
+      if (seg === '..') return true;
+      parts.push(seg);
+    }
+    return parts[0] === '.github' && (parts[1] === 'workflows' || parts[1] === 'actions');
+  });
 }
 
 /**
@@ -1165,6 +1442,9 @@ export function assessGithub(method: string, path: string, body?: unknown): Asse
   if (m === 'DELETE') return { risk: 'critical', reason: 'deletes data on GitHub' };
   if (/^\/repos\/[^/]+\/[^/]+$/.test(p)) return { risk: 'critical', reason: 'changes repository settings (visibility, security or access)' };
   if (GITHUB_WORKFLOWS.test(p)) return { risk: 'critical', reason: 'changes a GitHub Actions workflow, which runs with the repository’s secrets' };
+  if (m === 'POST' && /^\/repos\/[^/]+\/[^/]+\/git\/trees$/.test(p) && gitTreeTouchesWorkflows(body)) {
+    return { risk: 'critical', reason: 'changes a GitHub Actions workflow, which runs with the repository’s secrets' };
+  }
   if (/^\/repos\//.test(p) && !ordinaryRepoWrite(m, p)) return { risk: 'critical', reason: 'changes how the repository is run or protected (access, security, Actions, publishing or settings)' };
   if (GITHUB_ACCOUNT_GUARDED.test(p)) return { risk: 'critical', reason: 'changes account or organisation security, access or settings' };
   if (/\/pulls\/\d+\/merge$|\/merges?$/.test(p)) return { risk: 'high', reason: 'merges a pull request' };
@@ -1243,14 +1523,35 @@ export function assessCall(
       if (a.blocked) return a;
       // Without knowing what the element is, never treat the action as routine.
       if (!target) return { risk: maxRisk(a.risk, 'high'), reason: 'acts on a page element Wren could not inspect' };
-      if (action === 'type' && args.submit === true) return { risk: maxRisk(a.risk, runtime === 'desktop' ? 'high' : 'medium'), reason: 'types and submits a form' };
+      if (action === 'type' && args.submit === true) {
+        const sub = assessBrowser('press', target, runtime);
+        const floor: Risk = runtime === 'desktop' ? 'high' : 'medium';
+        const r = maxRisk(a.risk, sub.risk, floor);
+        const reason = riskRank(sub.risk) >= riskRank(floor) && sub.reason ? sub.reason : 'types and submits a form';
+        return { risk: r, reason };
+      }
       return a;
     }
     case 'browser.navigate': {
-      const url = s('url');
-      if (!/^https?:\/\//i.test(url)) return { risk: 'high', reason: 'opens a non-web URL', blocked: 'Blocked: only http(s) URLs can be opened.' };
-      if (runtime === 'desktop' && /^https?:\/\/(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(url)) {
-        return { risk: 'medium', reason: 'opens a page on your local network' };
+      const url = s('url').trim();
+      let u: URL;
+      try {
+        u = new URL(url);
+      } catch {
+        return { risk: 'high', reason: 'opens a non-web URL', blocked: 'Blocked: only http(s) URLs can be opened.' };
+      }
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return { risk: 'high', reason: 'opens a non-web URL', blocked: 'Blocked: only http(s) URLs can be opened.' };
+      if (runtime === 'desktop') {
+        const host = u.hostname.replace(/^\[|\]$/g, '').replace(/\.+$/, '').toLowerCase();
+        if (
+          host === 'localhost' ||
+          host.endsWith('.localhost') ||
+          host.endsWith('.local') ||
+          host.endsWith('.internal') ||
+          (ipFamily(host) !== 0 && isPrivateAddress(host))
+        ) {
+          return { risk: 'medium', reason: 'opens a page on your local network' };
+        }
       }
       return { risk: 'low' };
     }
@@ -1266,8 +1567,10 @@ export function assessCall(
       return { risk: 'high', reason: 'starts a task on its own later, while you may be away' };
     case 'memory.remember':
     case 'memory.forget':
+    case 'memory.add_lesson':
     case 'task.request_secret':
     case 'task.update_plan':
+    case 'task.update_goal':
     case 'task.ask_user':
     case 'task.ask_agent':
     case 'task.notify':

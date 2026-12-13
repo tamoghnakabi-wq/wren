@@ -5,6 +5,8 @@ import { body, json, route } from '@/lib/http';
 import { deleteArtifactBlob } from '@/lib/blob';
 import { SandboxHost } from '@/lib/runner/sandbox-host';
 
+export const maxDuration = 300;
+
 const Schema = z.object({
   displayName: z.string().trim().min(1).max(60).optional(),
   timezone: z.string().max(64).optional(),
@@ -50,6 +52,11 @@ export const DELETE = route(async (req) => {
   const { confirm } = await body(req, z.object({ confirm: z.literal('DELETE') }));
   if (confirm !== 'DELETE') return json({ error: 'Type DELETE to confirm.' }, 400);
   const sql = db();
+  // Archive every agent and mark active runs to stop first so no in-flight tick creates a fresh VM
+  // while we are deleting the existing ones (W-158).
+  await sql`update public.agents set archived_at = coalesce(archived_at, now()) where user_id = ${user.id}`;
+  await sql`update public.runs set cancel_requested = true where user_id = ${user.id} and status in ('queued', 'running', 'waiting', 'paused')`;
+  await sql`update public.schedules set enabled = false where user_id = ${user.id}`;
   // Remove stored files and the agents' cloud computers before the rows go.
   const blobs = await sql`select blob_path from public.artifacts where user_id = ${user.id}`;
   for (const b of blobs) await deleteArtifactBlob(b.blob_path);

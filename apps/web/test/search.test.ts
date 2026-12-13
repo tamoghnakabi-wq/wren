@@ -10,6 +10,9 @@ describe('search words', () => {
     expect(searchWords("a & b | !c <-> d:* 'x'")).toEqual(['a', 'b', 'c', 'd', 'x']);
     expect(searchWords('fix bug #42')).toEqual(['fix', 'bug', '42']);
     expect(searchWords('Café über naïve')).toEqual(['café', 'über', 'naïve']);
+    // Superscripts and fractions (Unicode No) are ignored so Postgres to_tsquery never sees a syntax error (0.1.58).
+    expect(searchWords('E=mc² ½ cup')).toEqual(['mc', 'cup']);
+    expect(tsQuery(searchWords('E=mc² ½ cup'))).toBe('mc & cup:*');
   });
 
   it('drops one-letter words unless that is all there is; CJK characters count alone', () => {
@@ -44,7 +47,8 @@ describe('the database query', () => {
       { words: ['c', 'd'], open: false },
       { words: ['e', 'f'], open: false },
     ]);
-    expect(phrasePattern({ words: ['deploy', 'the', 'api'], open: false })).toBe('deploy[^[:alnum:]]+the[^[:alnum:]]+api');
+    expect(phrasePattern({ words: ['deploy', 'the', 'api'], open: false })).toBe('\\mdeploy[^[:alnum:]]+the[^[:alnum:]]+api\\M');
+    expect(phrasePattern({ words: ['deploy', 'the'], open: true })).toBe('\\mdeploy[^[:alnum:]]+the');
     expect(searchPhrases('no quotes here')).toEqual([]);
   });
 

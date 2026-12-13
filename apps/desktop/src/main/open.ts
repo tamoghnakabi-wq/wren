@@ -62,7 +62,8 @@ export function planOpen(target: string, reveal: boolean, roots: string[], dataD
   }
   if (!existsSync(path)) return { error: `File not found: ${path}` };
   if (reveal || statSync(path).isDirectory()) return { kind: 'reveal', path };
-  const kind = DOCUMENTS[extname(path).slice(1).toLowerCase()];
+  const ext = extname(path).slice(1).toLowerCase();
+  const kind = Object.hasOwn(DOCUMENTS, ext) ? DOCUMENTS[ext] : undefined;
   if (!kind) return { kind: 'reveal', path };
   if (platform === 'darwin') return existsSync(MAC_VIEWERS[kind]) ? { kind: 'view', path, viewer: MAC_VIEWERS[kind] } : { kind: 'reveal', path };
   return { kind: 'view', path };

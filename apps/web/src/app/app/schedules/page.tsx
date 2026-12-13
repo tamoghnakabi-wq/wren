@@ -36,6 +36,7 @@ function Schedules() {
   }, [switchedOff, reload]);
   const [open, setOpen] = useState(!!params.get('agent'));
   const [editing, setEditing] = useState<Schedule | null>(null);
+  const [running, setRunning] = useState<string | null>(null);
 
   return (
     <div>
@@ -79,7 +80,10 @@ function Schedules() {
                   variant="ghost"
                   title="Run now"
                   aria-label="Run now"
+                  loading={running === x.id}
+                  disabled={running !== null}
                   onClick={async () => {
+                    setRunning(x.id);
                     try {
                       await api(`/api/schedules/${x.id}/run`, { body: {} });
                       toast('Started — check Home for progress.');
@@ -87,10 +91,12 @@ function Schedules() {
                       if (!x.cron) s.reload();
                     } catch (e) {
                       toast((e as Error).message, 'error');
+                    } finally {
+                      setRunning(null);
                     }
                   }}
                 >
-                  <Play className="h-4 w-4" />
+                  {running !== x.id && <Play className="h-4 w-4" />}
                 </Button>
                 <Switch
                   label="Enabled"
@@ -148,7 +154,9 @@ function ScheduleDialog({ schedule, defaultAgent, timezone, onClose, onSaved }: 
     setBusy(true);
     try {
       if (once && !Number.isFinite(atDate.getTime())) throw new Error('Pick a date and time.');
-      const when = once ? { runAt: atDate.toISOString(), ...(schedule ? { enabled: true } : {}) } : { cron };
+      const when = once
+        ? { runAt: atDate.toISOString(), ...(schedule ? { enabled: true } : {}) }
+        : { cron, ...(schedule && !schedule.cron && !schedule.enabled ? { enabled: true } : {}) };
       const body = { agentId, name: name || prompt.slice(0, 60), prompt, ...when, timezone: schedule?.timezone ?? timezone };
       if (schedule) await api(`/api/schedules/${schedule.id}`, { method: 'PATCH', body });
       else await api('/api/schedules', { body: { ...body, enabled: true } });
@@ -165,6 +173,7 @@ function ScheduleDialog({ schedule, defaultAgent, timezone, onClose, onSaved }: 
     <Dialog
       open
       onClose={onClose}
+      busy={busy}
       title={schedule ? 'Edit schedule' : 'New schedule'}
       footer={
         <>
@@ -172,20 +181,24 @@ function ScheduleDialog({ schedule, defaultAgent, timezone, onClose, onSaved }: 
             <Button
               variant="ghost"
               className="mr-auto text-danger"
+              disabled={busy}
               onClick={async () => {
+                setBusy(true);
                 try {
                   await api(`/api/schedules/${schedule.id}`, { method: 'DELETE' });
                   onSaved();
                   onClose();
                 } catch (e) {
                   toast((e as Error).message, 'error');
+                } finally {
+                  setBusy(false);
                 }
               }}
             >
               <Trash2 className="h-4 w-4" /> Delete
             </Button>
           )}
-          <Button variant="ghost" onClick={onClose}>
+          <Button variant="ghost" onClick={onClose} disabled={busy}>
             Cancel
           </Button>
           <Button onClick={save} loading={busy} disabled={!agentId || !prompt.trim()}>

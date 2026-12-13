@@ -159,21 +159,24 @@ const SNAPSHOT_FN = `(() => {
 })()`;
 
 // What an element is and where using it leads (a method of ENGINE, so it runs in the isolated world).
-const DESCRIBE_FN = `(el) => {
+const DESCRIBE_FN = `function(el) {
   if (el === document.documentElement) return { label: '', role: 'page', url: location.href };
   const t = (el.getAttribute('type') || '').toLowerCase();
   const s = [el.getAttribute('autocomplete'), el.getAttribute('name'), el.id].join(' ');
   const hidden = t === 'password' || new RegExp(${JSON.stringify(SECRET_NAME.source)}, 'i').test(${SPLIT_WORDS});
-  const label = (el.getAttribute('aria-label') || el.innerText || (hidden ? '' : el.value) || el.getAttribute('placeholder') || el.getAttribute('title') || '').trim().replace(/\\s+/g, ' ').slice(0, 120);
+  const imgAlt = el.tagName === 'IMG' ? el.getAttribute('alt') : Array.from(el.querySelectorAll ? el.querySelectorAll('img[alt]') : []).map(i => i.getAttribute('alt')).filter(Boolean).join(' ');
+  const named = (this && typeof this.names === 'function' ? this.names(el) : '') || '';
+  const label = (el.getAttribute('aria-label') || el.innerText || (hidden ? '' : el.value) || el.getAttribute('alt') || imgAlt || named || el.getAttribute('placeholder') || el.getAttribute('title') || '').trim().replace(/\\s+/g, ' ').slice(0, 120);
   const form = el.closest('form');
-  const submitText = form ? Array.from(form.querySelectorAll('button,[type=submit]')).map(b => (b.innerText || b.value || '').trim()).join(' / ').slice(0, 120) : '';
+  const submitText = form ? Array.from(form.querySelectorAll('button,[type=submit]')).map(b => (b.innerText || b.value || b.getAttribute('aria-label') || b.getAttribute('alt') || '').trim()).filter(Boolean).join(' / ').slice(0, 120) : '';
   // Where submitting goes: a submit button's own formaction/formmethod win over the form's.
   const owner = el.form || form;
   const attr = (n) => (owner && owner.getAttribute(n)) || '';
-  const action = owner ? new URL((el.getAttribute('formaction') || attr('action') || location.href), location.href).href : '';
+  const safeUrl = (u) => { try { return new URL(u, location.href).href; } catch { return String(u || ''); } };
+  const action = owner ? safeUrl(el.getAttribute('formaction') || attr('action') || location.href) : '';
   const method = owner ? (el.getAttribute('formmethod') || attr('method') || 'get').toUpperCase() : '';
   const link = el.closest('a[href],area[href]');
-  const href = link ? new URL(link.getAttribute('href'), location.href).href : el.getAttribute('href') || undefined;
+  const href = link ? safeUrl(link.getAttribute('href')) : el.getAttribute('href') || undefined;
   return { label: label + (submitText && el.tagName !== 'BUTTON' ? ' (form: ' + submitText + ')' : ''), role: el.getAttribute('role') || el.tagName.toLowerCase(), inputType: el.getAttribute('type') || undefined, autocomplete: el.getAttribute('autocomplete') || undefined, href, form: owner ? method + ' ' + action : undefined, url: location.href };
 }`;
 

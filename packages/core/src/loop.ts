@@ -248,7 +248,14 @@ export async function runLoop(o: LoopOptions): Promise<LoopOutcome> {
         }
 
         if (ev.status === 'awaiting_input') {
-          const answer = events.find((e) => e.type === 'message' && (e.seq ?? 0) > (ev.seq ?? 0) && (e.data as MessageData).role === 'user');
+          const minSeq = d.askedAtSeq ?? ev.seq ?? 0;
+          const answer = events.find(
+            (e) =>
+              e.type === 'message' &&
+              (e.seq ?? 0) > minSeq &&
+              (e.data as MessageData).role === 'user' &&
+              !(e.data as MessageData & { answersCallId?: string }).answersCallId,
+          );
           if (!answer) return { kind: 'waiting_input', question: String(d.args.question ?? ''), steps };
           const text = (answer.data as MessageData).text;
           await o.store.update(answer.id, { data: { ...(answer.data as MessageData), answersCallId: d.callId } });
@@ -261,7 +268,14 @@ export async function runLoop(o: LoopOptions): Promise<LoopOutcome> {
           // means the user went on without it.
           const name = String(d.args.name ?? '');
           const answer = (d as ToolCallData & { secretAnswer?: string }).secretAnswer;
-          const replied = events.some((e) => e.type === 'message' && (e.seq ?? 0) > (ev.seq ?? 0) && (e.data as MessageData).role === 'user');
+          const minSeq = d.askedAtSeq ?? ev.seq ?? 0;
+          const replied = events.some(
+            (e) =>
+              e.type === 'message' &&
+              (e.seq ?? 0) > minSeq &&
+              (e.data as MessageData).role === 'user' &&
+              !(e.data as MessageData & { answersCallId?: string }).answersCallId,
+          );
           if (answer === 'saved') await finish(o, ev, d, { output: secretSavedText(name) });
           else if (answer === 'declined') await finish(o, ev, d, { output: `The user declined to give ${name}. Carry on without it, or ask them what they'd like instead.`, isError: true });
           else if (replied) await finish(o, ev, d, { output: `The user wrote a message instead of giving ${name}; read it.`, isError: true });
@@ -309,16 +323,27 @@ export async function runLoop(o: LoopOptions): Promise<LoopOutcome> {
           if ((needsApproval(a.risk, o.autonomy) && !isBuiltin(d.name)) || ALWAYS_ASK.has(d.name)) {
             const approvalId = await o.store.createApproval({ eventId: ev.id, tool: d.name, title: d.title, risk: a.risk, reason: a.reason, args: d.args });
             // Approved already: the user chose "Always allow" for this very action (the server applies its rules
-            // as it records the approval). The step carries on through the approved path above on the next look.
+            // as it records the approval). Carry on immediately (in order) instead of skipping to later calls.
             const now = await o.store.approvalState(approvalId);
-            await o.store.update(ev.id, { status: 'awaiting_approval', data: { ...d, risk: a.risk, approvalId, ...(now === 'approved' ? { allowedByRule: true } : {}) } });
-            if (now === 'approved') continue;
-            return { kind: 'waiting_approval', approvalId, steps };
+            const nextData: ToolCallData = { ...d, risk: a.risk, approvalId, ...(now === 'approved' ? { allowedByRule: true } : {}) };
+            await o.store.update(ev.id, { status: 'awaiting_approval', data: nextData });
+            if (now === 'approved') {
+              Object.assign(d, nextData);
+              if (BROWSER_TARGETED.has(d.name)) {
+                const curTarget = (await o.host.riskContext?.(d.name, d.args).catch(() => undefined))?.browserTarget;
+                if (!d.target?.elementId || !sameTarget(d.target, curTarget)) {
+                  await finish(o, ev, d, { output: 'The page changed after this was approved, so the action was not taken. Take a new snapshot and try again.', isError: true });
+                  continue;
+                }
+              }
+            } else {
+              return { kind: 'waiting_approval', approvalId, steps };
+            }
           }
           if (a.risk !== d.risk) d.risk = a.risk;
         }
 
-        const r = await execute(o, ev, d, log);
+        const r = await execute(o, ev, d, log, seenSeq);
         if (r === 'cancelled') {
           await closeOpenCalls(o, 'cancelled');
           return { kind: 'cancelled', steps };
@@ -357,6 +382,7 @@ export async function runLoop(o: LoopOptions): Promise<LoopOutcome> {
     }
     const turn = await modelTurn(o, given, sleep, log);
     if ('error' in turn) {
+      if (o.signal?.aborted || turn.code === 'aborted') return { kind: 'cancelled', steps };
       if (turn.retryLater) {
         // Retry later with growing gaps, but not forever: the count survives across ticks and
         // only resets once a step completes.
@@ -466,7 +492,7 @@ async function closeOpenCalls(o: LoopOptions, status: 'cancelled') {
   }
 }
 
-async function execute(o: LoopOptions, ev: SessionEvent, d: ToolCallData, log: (m: string, e?: unknown) => void): Promise<'done' | 'yield' | 'input' | 'secret' | 'agent' | 'cancelled'> {
+async function execute(o: LoopOptions, ev: SessionEvent, d: ToolCallData, log: (m: string, e?: unknown) => void, seenSeq: number): Promise<'done' | 'yield' | 'input' | 'secret' | 'agent' | 'cancelled'> {
   const name = d.name;
   const startedAt = d.startedAt ?? Date.now();
   if (ev.status !== 'running') await o.store.update(ev.id, { status: 'running', data: { ...d, startedAt } });
@@ -490,7 +516,7 @@ async function execute(o: LoopOptions, ev: SessionEvent, d: ToolCallData, log: (
       }
       case 'task.ask_user': {
         const q = String(d.args.question ?? '').slice(0, 2000);
-        await o.store.update(ev.id, { status: 'awaiting_input', data: d });
+        await o.store.update(ev.id, { status: 'awaiting_input', data: { ...d, askedAtSeq: seenSeq } });
         await o.store.notify('Your agent has a question', q, 'question');
         return 'input';
       }
@@ -527,7 +553,7 @@ async function execute(o: LoopOptions, ev: SessionEvent, d: ToolCallData, log: (
           await finish(o, ev, d, { output: secretSavedText(name) });
           return 'done';
         }
-        await o.store.update(ev.id, { status: 'awaiting_secret', data: { ...d, args: { name, why } } });
+        await o.store.update(ev.id, { status: 'awaiting_secret', data: { ...d, args: { name, why }, askedAtSeq: seenSeq } });
         await o.store.notify('Your agent needs a secret', `${name}: ${why}`, 'question');
         return 'secret';
       }
@@ -598,6 +624,10 @@ async function execute(o: LoopOptions, ev: SessionEvent, d: ToolCallData, log: (
         return 'done';
       }
       case 'task.update_goal': {
+        if (!Array.isArray(d.args.steps)) {
+          await finish(o, ev, d, { output: 'Give the full list of steps (an array) when updating the goal, so existing steps aren’t lost.', isError: true });
+          return 'done';
+        }
         const u = goalUpdate(d.args);
         if (!o.store.updateGoal) {
           await finish(o, ev, d, { output: 'This task isn’t for one of the user’s goals.', isError: true });
@@ -668,6 +698,7 @@ async function modelTurn(
   for (let attempt = 0; ; attempt++) {
     try {
       text = '';
+      thinking = '';
       const turn = await o.model.stream(
         {
           model: o.modelName,
@@ -705,13 +736,15 @@ async function modelTurn(
       return { text: turn.text, calls: turn.toolCalls.length, stop: turn.stopReason };
     } catch (e) {
       const err = e as ModelError;
-      log('model error', { message: err.message, status: err.status, code: err.code });
-      if (err.retryable && attempt < delays.length && Date.now() + delays[attempt] < o.deadline) {
+      const aborted = !!o.signal?.aborted || err.code === 'aborted' || (e as { name?: string })?.name === 'AbortError';
+      log('model error', { message: err.message, status: err.status, code: aborted ? 'aborted' : err.code });
+      if (!aborted && err.retryable && attempt < delays.length && Date.now() + delays[attempt] < o.deadline) {
         await sleep(delays[attempt]);
         continue;
       }
       if (flushing) await flushing;
       await o.store.update(msg.id, { status: 'failed', data: { role: 'assistant', text, model: o.modelName, source: o.source } });
+      if (aborted) return { error: 'Request aborted.', code: 'aborted' };
       if (err.retryable) return { error: err.message, code: err.code, retryLater: 60_000 };
       return { error: friendlyModelError(err), code: err.code, ...(err.resetAt ? { resetAt: err.resetAt } : {}) };
     }

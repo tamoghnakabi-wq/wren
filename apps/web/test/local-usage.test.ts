@@ -34,6 +34,9 @@ describe('the price table', () => {
     expect(lookupPrice(table, 'openai/gpt-6.1-sol')).toBe(table['gpt-6.1-sol']);
     expect(lookupPrice(table, 'codex-auto-review')).toBeNull();
     expect(lookupPrice(table, 'opus')).toBeNull();
+    for (const proto of ['constructor', 'toString', '__proto__', 'valueOf', 'hasOwnProperty']) {
+      expect(lookupPrice(table, proto), proto).toBeNull();
+    }
   });
 });
 

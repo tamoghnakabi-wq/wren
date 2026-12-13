@@ -42,6 +42,11 @@ describe('computer.open', () => {
     for (const f of ['Built.app', 'Report.pdf.app', 'page.html', 'icon.svg', 'run.command', 'run.sh', 'deck.docx', 'Makefile', '.']) {
       expect(plan(f), f).toMatchObject({ kind: 'reveal' });
     }
+    // Object.prototype property names as extensions must never look like allowed viewers (0.1.58).
+    for (const f of ['file.constructor', 'file.toString']) {
+      writeFileSync(join(project, f), 'x');
+      expect(plan(f), f).toMatchObject({ kind: 'reveal' });
+    }
     expect(plan('report.pdf', true)).toMatchObject({ kind: 'reveal' });
   });
 

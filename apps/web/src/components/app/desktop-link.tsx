@@ -1,6 +1,6 @@
 'use client';
 
-import { Laptop, Loader2 } from 'lucide-react';
+import { Laptop } from 'lucide-react';
 import { useState } from 'react';
 import { api } from '@/lib/client/api';
 import { desktop } from '@/lib/client/desktop';
@@ -37,7 +37,7 @@ export function DesktopLinkBanner() {
           }
         }}
       >
-        {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : null} Link this computer
+        Link this computer
       </Button>
     </div>
   );

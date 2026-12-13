@@ -347,7 +347,7 @@ export class SandboxHost implements ToolHost {
       }
       case 'computer.list_files': {
         const sb = await this.computer();
-        const depth = Math.max(1, Math.min(3, Number(args.depth) || 1));
+        const depth = Math.max(1, Math.min(3, Math.floor(Number(args.depth) || 1)));
         const find = `find ${shq(this.abs(s('path') || WORKSPACE))} -maxdepth ${depth} -not -path '*/node_modules/*' -not -path '*/.git/*' -printf '%y %s %p\\n' 2>&1 | head -500`;
         const listed = await inComputer(sb, 'bash', [...WREN_SH, find], { limitMs: COMMAND_MS, signal: ctx.signal, read: 256 * 1024 });
         return { output: (listed.stdout || '(empty)') + (listed.truncated ? '\n[the listing was cut short; list a smaller folder]' : '') };
@@ -594,7 +594,7 @@ export class SandboxHost implements ToolHost {
         body: method === 'GET' || body === undefined ? undefined : JSON.stringify(body),
         signal: ctx.signal,
       });
-      text = await res.text();
+      text = await readResponseCapped(res, 512 * 1024);
     } catch (e) {
       if (ctx.signal?.aborted) return { output: 'The task was stopped while the GitHub request was under way; GitHub may or may not have carried it out.', isError: true };
       throw e;
@@ -611,6 +611,37 @@ export class SandboxHost implements ToolHost {
 
 function shq(s: string) {
   return `'${s.replace(/'/g, `'\\''`)}'`;
+}
+
+/** Reads at most `limit` bytes of a fetch response so a huge payload (e.g. a GitHub tarball) can't OOM the function. */
+async function readResponseCapped(res: Response, limit: number): Promise<string> {
+  if (!res.body) return '';
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      total += value.byteLength;
+      if (total >= limit) {
+        await reader.cancel().catch(() => {});
+        break;
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(Math.min(total, limit));
+  let off = 0;
+  for (const c of chunks) {
+    const take = Math.min(c.byteLength, out.byteLength - off);
+    out.set(c.subarray(0, take), off);
+    off += take;
+    if (off >= out.byteLength) break;
+  }
+  return new TextDecoder().decode(out);
 }
 
 /**

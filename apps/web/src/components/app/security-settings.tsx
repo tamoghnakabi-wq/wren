@@ -240,18 +240,28 @@ function RecoveryCodes({ codes }: { codes: string[] }) {
         ))}
       </ul>
       <div className="flex flex-wrap gap-2">
-        <Button size="sm" variant="secondary" onClick={() => navigator.clipboard.writeText(text).then(() => toast('Copied.', 'success'))}>
+        <Button
+          size="sm"
+          variant="secondary"
+          onClick={() =>
+            navigator.clipboard.writeText(text).then(
+              () => toast('Copied.', 'success'),
+              () => toast('Could not copy to clipboard.', 'error'),
+            )
+          }
+        >
           <Copy className="h-4 w-4" /> Copy
         </Button>
         <Button
           size="sm"
           variant="secondary"
           onClick={() => {
+            const url = URL.createObjectURL(new Blob([`Wren recovery codes\n\n${text}\n`], { type: 'text/plain' }));
             const a = document.createElement('a');
-            a.href = URL.createObjectURL(new Blob([`Wren recovery codes\n\n${text}\n`], { type: 'text/plain' }));
+            a.href = url;
             a.download = 'wren-recovery-codes.txt';
             a.click();
-            URL.revokeObjectURL(a.href);
+            setTimeout(() => URL.revokeObjectURL(url), 10_000);
           }}
         >
           <Download className="h-4 w-4" /> Download
@@ -420,7 +430,7 @@ function EmailOnDialog({ hint, onClose }: { hint: string; onClose: () => void })
   }, [hint]);
 
   return (
-    <Dialog open onClose={onClose} title="Turn on email codes">
+    <Dialog open onClose={onClose} busy={busy} title="Turn on email codes">
       <form
         className="space-y-4"
         onSubmit={async (e) => {
@@ -454,7 +464,7 @@ function EmailOnDialog({ hint, onClose }: { hint: string; onClose: () => void })
           </p>
         )}
         <div className="flex justify-end gap-2">
-          <Button variant="ghost" onClick={onClose}>
+          <Button variant="ghost" onClick={onClose} disabled={busy}>
             Cancel
           </Button>
           <Button type="submit" loading={busy}>

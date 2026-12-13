@@ -25,7 +25,7 @@ export default function GoalsPage() {
 }
 
 function Goals() {
-  const { userId, agents } = useApp();
+  const { userId, agents, agentsLoading } = useApp();
   const router = useRouter();
   const params = useSearchParams();
   // "Set a goal" from ⌘K or Home opens the form through ?new=1, which closing it drops.
@@ -54,6 +54,10 @@ function Goals() {
       />
       {goals.loading && !goals.rows.length ? (
         <SkeletonList rows={3} avatar={false} />
+      ) : goals.error && !goals.rows.length ? (
+        <EmptyState icon={<Target className="h-6 w-6" />} title="Couldn’t load goals" action={<Button onClick={goals.reload}>Try again</Button>}>
+          {goals.error}
+        </EmptyState>
       ) : !goals.rows.length ? (
         <EmptyState
           icon={<Target className="h-6 w-6" />}
@@ -89,7 +93,15 @@ function Goals() {
           )}
         </div>
       )}
-      {creating && <NewGoal onClose={close} />}
+      {creating && !agentsLoading && (
+        <NewGoal
+          onClose={close}
+          onCreated={(sessionId) => {
+            setCreating(false);
+            router.push(`/app/s/${sessionId}`);
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -105,13 +117,16 @@ function GoalCard({ goal: g, reload }: { goal: Goal; reload: () => void }) {
   const toast = useToast();
   const confirm = useConfirm();
   const [busy, setBusy] = useState<string | null>(null);
-  // Ticks show at once and go back if saving fails.
-  const [steps, setSteps] = useState<Goal['steps'] | null>(null);
-  const shown = steps ?? g.steps;
+  // Ticks show at once and stay until the live row catches up (or go back if saving fails).
+  const stepsSig = JSON.stringify(g.steps);
+  const [optimistic, setOptimistic] = useState<{ base: string; steps: Goal['steps'] } | null>(null);
+  if (optimistic && optimistic.base !== stepsSig) setOptimistic(null);
+  const shown = optimistic ? optimistic.steps : g.steps;
   const agent = agentById(g.agent_id);
   const doneCount = shown.filter((s) => s.done).length;
 
   const patch = async (body: Record<string, unknown>, what: string) => {
+    if (busy) return false;
     setBusy(what);
     try {
       await api(`/api/goals/${g.id}`, { method: 'PATCH', body });
@@ -125,10 +140,12 @@ function GoalCard({ goal: g, reload }: { goal: Goal; reload: () => void }) {
   };
   const tick = async (i: number) => {
     const next = shown.map((s, j) => (j === i ? { ...s, done: !s.done } : s));
-    setSteps(next);
+    setOptimistic({ base: stepsSig, steps: next });
     const ok = await patch({ steps: next }, 'steps');
-    setSteps(null);
-    if (!ok) reload();
+    if (!ok) {
+      setOptimistic(null);
+      reload();
+    }
   };
   const checkIn = async () => {
     setBusy('check-in');
@@ -155,7 +172,7 @@ function GoalCard({ goal: g, reload }: { goal: Goal; reload: () => void }) {
         </div>
         <Menu
           trigger={(p) => (
-            <button type="button" {...p} className="rounded-lg p-1.5 text-muted transition-colors hover:bg-bg-subtle hover:text-text" aria-label={`More for ${g.title}`}>
+            <button type="button" {...p} disabled={!!busy} className="rounded-lg p-1.5 text-muted transition-colors hover:bg-bg-subtle hover:text-text disabled:opacity-50" aria-label={`More for ${g.title}`}>
               <MoreHorizontal className="h-5 w-5" aria-hidden />
             </button>
           )}
@@ -173,13 +190,17 @@ function GoalCard({ goal: g, reload }: { goal: Goal; reload: () => void }) {
               icon: Trash2,
               danger: true,
               onSelect: async () => {
+                if (busy) return;
                 const ok = await confirm({ title: `Delete “${g.title}”?`, body: 'The goal goes; its conversation stays with your tasks.', confirmLabel: 'Delete', danger: true });
                 if (!ok) return;
+                setBusy('delete');
                 try {
                   await api(`/api/goals/${g.id}`, { method: 'DELETE' });
                   reload();
                 } catch (e) {
                   toast((e as Error).message, 'error');
+                } finally {
+                  setBusy(null);
                 }
               },
             },
@@ -242,9 +263,8 @@ function GoalCard({ goal: g, reload }: { goal: Goal; reload: () => void }) {
   );
 }
 
-function NewGoal({ onClose }: { onClose: () => void }) {
+function NewGoal({ onClose, onCreated }: { onClose: () => void; onCreated: (sessionId: string) => void }) {
   const { agents } = useApp();
-  const router = useRouter();
   const toast = useToast();
   const live = agents.filter((a) => !a.archived_at);
   const [title, setTitle] = useState('');
@@ -260,13 +280,31 @@ function NewGoal({ onClose }: { onClose: () => void }) {
     try {
       const r = await api<{ goalId: string; sessionId: string }>('/api/goals', { body: { agentId, title, details, checkIn } });
       toast('Goal set. Its first steps are on the way.', 'success');
-      onClose();
-      router.push(`/app/s/${r.sessionId}`);
+      onCreated(r.sessionId);
     } catch (e) {
       toast((e as Error).message, 'error');
       setSaving(false);
     }
   };
+
+  if (!live.length)
+    return (
+      <Dialog
+        open
+        onClose={onClose}
+        title="New goal"
+        footer={
+          <>
+            <Button variant="ghost" onClick={onClose}>
+              Cancel
+            </Button>
+            <ButtonLink href="/app/agents/new">Create an agent</ButtonLink>
+          </>
+        }
+      >
+        <p className="text-sm text-muted">Create an agent first, then set a goal for it to work on with you.</p>
+      </Dialog>
+    );
 
   return (
     <Dialog

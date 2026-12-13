@@ -63,6 +63,7 @@ export const AUTORUN = [
   '.gitconfig', '.config/git',
   'Library/LaunchAgents',
   '.claude/settings.json', '.claude/settings.local.json', '.claude/CLAUDE.md', '.claude/hooks', '.claude/commands', '.claude/agents', '.claude/plugins', '.claude/skills', '.claude/output-styles', '.claude.json',
+  '.config/claude/settings.json', '.config/claude/settings.local.json', '.config/claude/CLAUDE.md', '.config/claude/hooks', '.config/claude/commands', '.config/claude/agents', '.config/claude/plugins', '.config/claude/skills', '.config/claude/output-styles',
   // The engine programs Wren itself starts (Claude Code outside any sandbox): not even by their own file tools (W-182).
   // ~/.local/bin is where Claude Code's installer puts its command (on Windows, the program itself, W-187).
   '.local/share/claude', '.claude/local', '.grok/bin', '.grok/downloads', '.local/bin',
@@ -84,7 +85,7 @@ const SECRETS = [
   '.ssh', '.aws', '.gnupg', '.kube', '.docker', '.azure', '.terraform.d', '.vercel', '.huggingface', '.netrc', '.git-credentials',
   '.npmrc', '.yarnrc', '.yarnrc.yml', '.pypirc', '.gem/credentials', '.cargo/credentials', '.cargo/credentials.toml', '.nuget/NuGet',
   '.m2/settings.xml', '.m2/settings-security.xml', '.gradle/gradle.properties', '.config/gh', '.config/gcloud', '.config/op', '.config/hub',
-  '.config/configstore', '.cache/huggingface/token', '.cache/huggingface/stored_tokens', '.codex', '.grok',
+  '.config/configstore', '.cache/huggingface/token', '.cache/huggingface/stored_tokens', '.codex', '.grok', '.gemini', '.local/share/opencode', '.config/claude',
   'Library/Keychains', 'Library/Cookies', 'Library/Messages', 'Library/Mail', 'Library/Safari', 'Library/Application Support/Google/Chrome',
   'Library/Application Support/Firefox', 'Library/Application Support/com.vercel.cli',
 ];
@@ -103,7 +104,7 @@ const secretsHere = () => (process.platform === 'win32' ? [...SECRETS, ...WINDOW
  * (engines/common.ts), so its Keychain sign-in and settings stay out of agent commands' reach.
  */
 const ENGINE_STATE: Record<Engine, { dirs: string[]; prefixes: string[]; protect: string[] }> = {
-  'claude-code': { dirs: ['.claude', '.local/share/claude', '.local/state/claude', '.cache/claude', 'Library/Caches/claude-cli-nodejs'], prefixes: ['.claude.json'], protect: [] },
+  'claude-code': { dirs: ['.claude', '.config/claude', '.local/share/claude', '.local/state/claude', '.cache/claude', 'Library/Caches/claude-cli-nodejs'], prefixes: ['.claude.json'], protect: [] },
   'grok-build': {
     dirs: ['.grok'],
     prefixes: [],
@@ -136,6 +137,8 @@ interface Spec {
   readOnly?: string[];
   /** Private folders in Wren's data folder this profile alone may read (an approval server's, Grok's plugin). */
   privateRead?: string[];
+  /** When set, restricts agentTempRoot() reads/writes/sockets to this single run's temp directory. */
+  runId?: string;
 }
 
 /** `p`'s parent folders from `root` down (root included), for path lookups. */
@@ -383,6 +386,18 @@ export function removeRunTemp(runId: string): void {
   }
 }
 
+/** Remove only a run's ephemeral secret-* folders inside its temp folder (e.g. when a run pauses). */
+export function removeRunTempSecrets(runId: string): void {
+  const dir = runTempDir(runId);
+  try {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      if (e.name.startsWith('secret-')) rmSync(join(dir, e.name), { recursive: true, force: true, maxRetries: 2 });
+    }
+  } catch {
+    // nothing there
+  }
+}
+
 /** At start: whatever runs that ended without cleaning up left in the area. */
 export function clearAgentTemp(): void {
   try {
@@ -414,22 +429,27 @@ export function socketHolders(now = Date.now()): string[] {
   const area = agentTempRoot();
   const out = new Set<string>();
   let budget = 20_000;
-  const walk = (dir: string, depth: number, chain: string[]) => {
+  const PER_DIR = 512;
+  // Breadth-first with a per-directory cap so a single junk folder with tens of thousands of files
+  // cannot starve sibling directories that hold live sockets (tmux, editors, Docker, etc.).
+  const queue: { dir: string; depth: number; chain: string[] }[] = [...new Set([realpathOr(tmpdir()), '/private/tmp'])].map((dir) => ({ dir, depth: 0, chain: [] }));
+  for (let head = 0; head < queue.length && budget > 0; head++) {
+    const { dir, depth, chain } = queue[head];
     let entries: Dirent[];
     try {
       entries = readdirSync(dir, { withFileTypes: true });
     } catch {
-      return;
+      continue;
     }
+    let seenHere = 0;
     for (const e of entries) {
-      if (--budget < 0) return;
+      if (++seenHere > PER_DIR || --budget < 0) break;
       const p = join(dir, e.name);
       if (p === area) continue;
       if (e.isSocket()) for (const c of chain) out.add(c);
-      else if (e.isDirectory() && depth < 3) walk(p, depth + 1, [...chain, p]);
+      else if (e.isDirectory() && depth < 3) queue.push({ dir: p, depth: depth + 1, chain: [...chain, p] });
     }
-  };
-  for (const root of new Set([realpathOr(tmpdir()), '/private/tmp'])) walk(root, 0, []);
+  }
   holders = { at: now, dirs: [...out] };
   return holders.dirs;
 }
@@ -462,16 +482,17 @@ function build(s: Spec): string {
   const socket = (filters: string[]) => `(require-any ${filters.map((f) => `(remote unix-socket ${f})`).join(' ')})`;
   const any = (filters: string[]) => (filters.length ? `(require-any ${filters.join(' ')})` : '(require-any (literal "/dev/null/none"))');
   const area = agentTempRoot();
+  const runArea = s.runId ? runTempDir(s.runId) : area;
   // The Library folder and the home folder's dot-folders are where apps keep theirs (Docker, Colima, OrbStack,
   // Lima, 1Password, VS Code); an allowed folder inside one (an iCloud Drive project) is still the user's.
   const homeZones = [`(subpath ${q(h('Library'))})`, `(regex #"^${reEscape(home)}/\\.")`];
   const inHomeZones = (p: string) => p.startsWith(h('Library') + sep) || p.startsWith(home + sep + '.');
   const rootsInZones = s.roots.filter(inHomeZones);
   const rootsOutside = s.roots.filter((p) => !inHomeZones(p));
-  const reachable = [...rootsOutside, ...rootsInZones, area, ...engineDirs].map((p) => `(subpath ${q(p)})`);
+  const reachable = [...rootsOutside, ...rootsInZones, runArea, ...engineDirs].map((p) => `(subpath ${q(p)})`);
   const sockets = [
     `(deny network-outbound ${socket(SOCKET_ZONES.map((z) => `(subpath ${q(z)})`))})`,
-    `(allow network-outbound ${socket([...rootsOutside, area].map((p) => `(subpath ${q(p)})`).concat(s.tools ? DB_SOCKETS : []))})`,
+    `(allow network-outbound ${socket([...rootsOutside, runArea].map((p) => `(subpath ${q(p)})`).concat(s.tools ? DB_SOCKETS : []))})`,
     `(deny network-outbound ${socket(homeZones)})`,
     ...(rootsInZones.length || engineDirs.length ? [`(allow network-outbound ${socket([...rootsInZones, ...engineDirs].map((p) => `(subpath ${q(p)})`))})`] : []),
   ];
@@ -509,6 +530,8 @@ function build(s: Spec): string {
     // allowed folders and the system runtime.
     s.tools ? `(deny file-read-data (subpath "/Users") (subpath "/Volumes") (subpath ${q(home)}))` : '(deny file-read-data (subpath "/"))',
     `(allow file-read-data ${sub(readable)} ${enginePrefixes} ${s.tools ? lit(HOME_FILES.map(h)) : `${sub(SYSTEM_RUNTIME)} ${lit(HELPER_PROGRAMS)} (literal "/")`})`,
+    // Isolate per-run temp directories so concurrent runs cannot read each other's secret files or Docker sockets.
+    ...(s.tools && s.runId ? [`(deny file-read* file-write* (subpath ${q(area)}))`, `(allow file-read* file-write* (subpath ${q(runArea)}))`, `(allow file-read-metadata (literal ${q(area)}))`] : []),
     ...(protect.length ? [`(deny file-write* ${sub(protect)} ${lit(protect)})`] : []),
     `(deny file-write* ${sub(noWrite)} ${lit(noWrite)})`,
     ...moves,
@@ -520,8 +543,8 @@ function build(s: Spec): string {
 }
 
 /** Agent shell commands (`readOnly`: extra paths they may read, e.g. this app for its helpers). */
-export function seatbeltProfile(roots: string[], dataDir: string, home = homedir(), readOnly: string[] = []): string {
-  return build({ roots, dataDir, home, tools: true, readOnly });
+export function seatbeltProfile(roots: string[], dataDir: string, home = homedir(), readOnly: string[] = [], runId?: string, privateRead: string[] = []): string {
+  return build({ roots, dataDir, home, tools: true, readOnly, runId, privateRead });
 }
 
 /**
@@ -529,8 +552,8 @@ export function seatbeltProfile(roots: string[], dataDir: string, home = homedir
  * own private folder in Wren's data folder (bridge address and token), which commands can't read. The rule
  * comes last, so it wins over the data folder's deny (W-121).
  */
-export function approvalServerProfile(roots: string[], dataDir: string, readOnly: string[], privateDir: string, home = homedir()): string {
-  return build({ roots, dataDir, home, tools: true, readOnly, privateRead: [privateDir] });
+export function approvalServerProfile(roots: string[], dataDir: string, readOnly: string[], privateDir: string, home = homedir(), runId?: string): string {
+  return build({ roots, dataDir, home, tools: true, readOnly, privateRead: [privateDir], runId });
 }
 
 /** Wren's own file reads/writes for the agent: the allowed folders and nothing else. */
@@ -539,8 +562,8 @@ export function fileOpsProfile(roots: string[], dataDir: string, home = homedir(
 }
 
 /** A CLI engine and everything it runs: like shell commands, plus that CLI's own state. */
-export function engineProfile(engine: Engine, roots: string[], dataDir: string, readOnly: string[], home = homedir(), privateRead: string[] = []): string {
-  return build({ roots, dataDir, home, tools: true, engine, readOnly, privateRead });
+export function engineProfile(engine: Engine, roots: string[], dataDir: string, readOnly: string[], home = homedir(), privateRead: string[] = [], runId?: string): string {
+  return build({ roots, dataDir, home, tools: true, engine, readOnly, privateRead, runId });
 }
 
 export const hasSeatbelt = () => process.platform === 'darwin' && sandboxExecExists();

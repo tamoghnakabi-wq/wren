@@ -174,32 +174,44 @@ function KeyRow({ c, reload }: { c: Connection; reload: () => void }) {
       {c.status === 'error' && <span className="truncate text-danger">{c.last_error}</span>}
       <span className="flex-1" />
       <button
-        className="rounded p-1 text-faint transition-colors hover:text-text"
+        type="button"
+        disabled={busy}
+        className="rounded p-1 text-faint transition-colors hover:text-text disabled:opacity-50"
         title="Test"
         aria-label={`Test ${c.label}`}
         onClick={async () => {
+          if (busy) return;
           setBusy(true);
-          const r = await api<{ ok: boolean; error?: string }>(`/api/connections/${c.id}`, { body: {} }).catch((e) => ({ ok: false, error: (e as Error).message }));
-          setBusy(false);
-          toast(r.ok ? 'Connection works.' : `Failed: ${r.error}`, r.ok ? 'success' : 'error');
-          reload();
+          try {
+            const r = await api<{ ok: boolean; error?: string }>(`/api/connections/${c.id}`, { body: {} }).catch((e) => ({ ok: false, error: (e as Error).message }));
+            toast(r.ok ? 'Connection works.' : `Failed: ${r.error}`, r.ok ? 'success' : 'error');
+            reload();
+          } finally {
+            setBusy(false);
+          }
         }}
       >
         <RefreshCw className={cx('h-3.5 w-3.5', busy && 'animate-spin')} />
       </button>
       <button
-        className="rounded p-1 text-faint transition-colors hover:text-danger"
+        type="button"
+        disabled={busy}
+        className="rounded p-1 text-faint transition-colors hover:text-danger disabled:opacity-50"
         aria-label={`Remove ${c.label}`}
         onClick={async () => {
+          if (busy) return;
           const ok = await confirm({ title: `Remove ${c.label}?`, body: 'Agents using it stop working until you add another way to reach that model.', confirmLabel: 'Remove', danger: true });
           if (!ok) return;
+          setBusy(true);
           try {
             await api(`/api/connections/${c.id}`, { method: 'DELETE' });
             toast(`${c.label} removed`, 'success');
           } catch (e) {
             toast((e as Error).message, 'error');
+          } finally {
+            setBusy(false);
+            reload();
           }
-          reload();
         }}
       >
         <Trash2 className="h-3.5 w-3.5" />
@@ -250,10 +262,15 @@ function ChatGPTAction() {
       loading={busy}
       onClick={async () => {
         setBusy(true);
-        const r = await d.chatgptSignIn();
-        setBusy(false);
-        if (r.ok) toast(r.planUsage ? 'You’re using your ChatGPT plan in Wren.' : 'Signed in, but ChatGPT plan usage wasn’t granted.', r.planUsage ? 'success' : 'error');
-        else toast(r.error ?? 'Sign-in failed', 'error');
+        try {
+          const r = await d.chatgptSignIn();
+          if (r.ok) toast(r.planUsage ? 'You’re using your ChatGPT plan in Wren.' : 'Signed in, but ChatGPT plan usage wasn’t granted.', r.planUsage ? 'success' : 'error');
+          else toast(r.error ?? 'Sign-in failed', 'error');
+        } catch (e) {
+          toast((e as Error).message || 'Sign-in failed', 'error');
+        } finally {
+          setBusy(false);
+        }
       }}
     >
       Continue with ChatGPT
@@ -379,10 +396,11 @@ function AddConnectionDialog({ provider, onClose, onDone }: { provider: Provider
     <Dialog
       open
       onClose={onClose}
+      busy={busy}
       title={`Connect ${help.title}`}
       footer={
         <>
-          <Button variant="ghost" onClick={onClose}>
+          <Button variant="ghost" onClick={onClose} disabled={busy}>
             Cancel
           </Button>
           <Button onClick={save} loading={busy} disabled={provider === 'mcp' ? !url : !secret}>

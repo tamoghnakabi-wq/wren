@@ -27,9 +27,13 @@ export function useShortcuts(tasks: string[], onShortcuts: () => void) {
   }, [tasks]);
   useEffect(() => {
     const inApp = !!desktop();
+    const mac = /Mac|iPhone|iPad/.test(navigator.platform);
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing) return;
-      const mod = e.metaKey || e.ctrlKey;
+      // Don't navigate behind an open modal dialog (Confirm, CommandPalette, Settings dialogs).
+      if (document.querySelector('dialog[open]')) return;
+      // On macOS only ⌘ counts as the app modifier, so Ctrl+N keeps its native next-line editing shortcut.
+      const mod = mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
       // ⌥⌘N / Ctrl+Alt+N: a new task (⌘N too in the desktop app, where no browser window would open).
       if (mod && e.code === 'KeyN' && !e.shiftKey && (e.altKey || inApp)) {
         e.preventDefault();
@@ -52,7 +56,7 @@ export function useShortcuts(tasks: string[], onShortcuts: () => void) {
           return;
         }
       }
-      if (e.key === '?' && !mod && !e.altKey && !typing(e)) {
+      if (e.key === '?' && !e.metaKey && !e.ctrlKey && !e.altKey && !typing(e)) {
         e.preventDefault();
         onShortcuts();
       }

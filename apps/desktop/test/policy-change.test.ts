@@ -58,4 +58,12 @@ describe("changing this computer's permissions from the page", () => {
     });
     expect(next).toMatchObject({ screen: true, browser: false });
   });
+
+  it('drops unknown keys from renderer patches instead of saving them into policy.json (0.1.58)', async () => {
+    const patch = JSON.parse('{"browser":false,"injected":true,"__proto__":{"polluted":true}}');
+    const { next } = await changedPolicy(patch, async () => true);
+    expect(next.browser).toBe(false);
+    expect('injected' in next).toBe(false);
+    expect(({} as { polluted?: boolean }).polluted).toBeUndefined();
+  });
 });

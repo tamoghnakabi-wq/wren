@@ -21,17 +21,26 @@ export interface GuardOptions {
   offline: (description: string, url: string) => void;
 }
 
+function isExternalHttp(url: string): boolean {
+  try {
+    const u = new URL(url);
+    return u.protocol === 'http:' || u.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 export function guardWindow(wc: WebContents, o: GuardOptions) {
   const elsewhere = (e: { preventDefault(): void }, url: string) => {
     if (onOrigin(url, o.origin)) return;
     e.preventDefault();
-    if (/^https?:/i.test(url)) o.openExternal(url);
+    if (isExternalHttp(url)) o.openExternal(url);
   };
   wc.on('will-navigate', (e, url) => elsewhere(e, url));
   // A navigation that starts on Wren's origin and is redirected (a 30x) never fires will-navigate again.
   wc.on('will-redirect', (e, url) => elsewhere(e, url));
   wc.setWindowOpenHandler(({ url }) => {
-    if (/^https?:/i.test(url)) o.openExternal(url);
+    if (isExternalHttp(url)) o.openExternal(url);
     return { action: 'deny' };
   });
   wc.on('did-fail-load', (_e, code, description, url, isMainFrame) => {

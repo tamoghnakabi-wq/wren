@@ -25,7 +25,9 @@ export const POST = route(async (req) => {
       }),
     );
   } catch (e) {
-    if ((e as { code?: string }).code === '57014') throw new HttpError(503, 'That search took too long. Add another word and try again.', 'search_slow');
+    const code = (e as { code?: string }).code;
+    if (code === '57014') throw new HttpError(503, 'That search took too long. Add another word and try again.', 'search_slow');
+    if (code === '42601') return json({ words, tasks: [], messages: [] } satisfies SearchResult);
     throw e;
   }
 });

@@ -15,6 +15,10 @@ export const PATCH = route<Ctx>(async (req, ctx) => {
   const sql = db();
   const [cur] = await sql`select * from public.agents where id = ${id} and user_id = ${user.id}`;
   if (!cur) notFound('Agent not found.');
+  if (b.deviceId) {
+    const [dev] = await sql`select id from public.devices where id = ${b.deviceId} and user_id = ${user.id} and revoked_at is null`;
+    if (!dev) notFound('Computer not found.');
+  }
   // Switching an agent to Wren credits needs them on; an agent already on them can still be edited (its runs are refused).
   if (b.model?.source === 'platform' && (cur.model as { source?: string } | null)?.source !== 'platform') assertPlatformAllowed(user);
   const tools = b.tools ? { ...(cur.tools as object), ...b.tools } : cur.tools;

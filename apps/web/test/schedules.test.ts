@@ -12,7 +12,8 @@ vi.mock('../src/lib/auth', () => ({
   },
 }));
 vi.mock('../src/lib/db', () => ({ db: () => { throw new Error('no database in this test'); } }));
-const { nextRunAfter, parseWhen, ScheduleSchema, validateCron, validateRunAt } = await import('../src/lib/schedules');
+const { describeCron, nextRunAfter, parseWhen, ScheduleSchema, validateCron, validateRunAt } = await import('../src/lib/schedules');
+import { describeCronClient } from '../src/lib/client/cron';
 
 // W-85: the 15-minute minimum holds for every gap, and again when a schedule runs.
 describe('schedules', () => {
@@ -78,5 +79,17 @@ describe('one-off schedules', () => {
     expect(ScheduleSchema.safeParse({ ...base, runAt: '2026-11-27T06:00:00.000Z' }).success).toBe(true);
     expect(ScheduleSchema.safeParse({ ...base, cron: '0 8 * * *', runAt: '2026-11-27T06:00:00.000Z' }).success).toBe(false);
     expect(ScheduleSchema.safeParse(base).success).toBe(false);
+  });
+
+  it('rejects Jenkins H crons, rejects impossible calendar rollover dates, and treats dow 7 as Sunday (0.1.58)', () => {
+    for (const bad of ['H * * * *', 'H/15 * * * *', '0 H * * *']) {
+      expect(() => validateCron(bad, 'UTC'), bad).toThrow();
+    }
+    expect(parseWhen('2026-02-31T10:00:00Z')).toBeNull();
+    expect(parseWhen('2026-04-31T10:00:00Z')).toBeNull();
+    expect(parseWhen('2026-02-28T10:00:00Z')?.toISOString()).toBe('2026-02-28T10:00:00.000Z');
+    expect(describeCron('0 9 * * 7')).toBe('Every Sun at 09:00');
+    expect(describeCronClient('0 9 * * 7')).toContain('Sunday');
+    expect(describeCronClient('0 9 * * 6,7')).toContain('Weekends');
   });
 });

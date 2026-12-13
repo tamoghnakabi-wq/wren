@@ -28,7 +28,18 @@ export function validateRunAt(at: Date, now = new Date()): void {
  * zone; null when it isn't one.
  */
 export function parseWhen(when: string): Date | null {
-  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:?\d{2})$/i.test(when.trim())) return null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(Z|([+-])(\d{2}):?(\d{2}))$/i.exec(when.trim());
+  if (!m) return null;
+  const [yr, mo, dy, hr, mi, sc] = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6] ?? 0)];
+  if (mo < 1 || mo > 12 || dy < 1 || dy > 31 || hr > 23 || mi > 59 || sc > 59) return null;
+  // Verify calendar date didn't roll over (e.g. 2026-02-31 -> March 3).
+  const check = new Date(Date.UTC(yr, mo - 1, dy));
+  if (check.getUTCFullYear() !== yr || check.getUTCMonth() !== mo - 1 || check.getUTCDate() !== dy) return null;
+  if (m[8]) {
+    const offH = Number(m[9]);
+    const offM = Number(m[10]);
+    if (offH > 23 || offM > 59) return null;
+  }
   const at = new Date(when.trim());
   return Number.isFinite(at.getTime()) ? at : null;
 }
@@ -44,6 +55,8 @@ export interface NewSchedule {
   enabled: boolean;
   /** The task an agent set it in (task.schedule). */
   sourceSessionId?: string;
+  /** When created by an agent run, fenced by the run's lease in the same transaction. */
+  lease?: { runId: string; leaseId: string };
 }
 
 /** Adds a schedule, counted under the account's lock so creating several at once can't pass the limit. */
@@ -51,6 +64,10 @@ export async function insertSchedule(n: NewSchedule) {
   const next = !n.enabled ? null : n.runAt ?? nextRun(n.cron!, n.timezone);
   const row = await db().begin(async (tx) => {
     await tx`select pg_advisory_xact_lock(hashtext(${'wren-schedules:' + n.userId}))`;
+    if (n.lease) {
+      const [held] = await tx`select 1 from public.runs where id = ${n.lease.runId}::uuid and lease_id = ${n.lease.leaseId}::uuid for share`;
+      if (!held) throw new HttpError(409, 'This worker no longer holds this run.', 'lease_lost');
+    }
     if (n.sourceSessionId && n.runAt) {
       // The same request again from the same task (a call run again after a crash) finds the one it set.
       const [same] = await tx`select * from public.schedules where user_id = ${n.userId} and source_session_id = ${n.sourceSessionId} and run_at = ${n.runAt} and prompt = ${n.prompt}`;
@@ -69,7 +86,7 @@ export async function insertSchedule(n: NewSchedule) {
 }
 
 /** An agent's task.schedule, approved by the user: a one-off schedule for this agent, from this task. */
-export async function createReminder(r: { userId: string; agentId: string; sessionId: string } & ScheduleRequest): Promise<ScheduleResult> {
+export async function createReminder(r: { userId: string; agentId: string; sessionId: string; lease?: { runId: string; leaseId: string } } & ScheduleRequest): Promise<ScheduleResult> {
   const sql = db();
   const [p] = await sql`select timezone from public.profiles where id = ${r.userId}`;
   const timezone = knownTimeZone(String(p?.timezone ?? '')) ? String(p!.timezone) : 'UTC';
@@ -80,10 +97,13 @@ export async function createReminder(r: { userId: string; agentId: string; sessi
   if (!prompt) return { error: 'Say what the task is.' };
   try {
     validateRunAt(at);
-    const row = await insertSchedule({ userId: r.userId, agentId: r.agentId, name, prompt, cron: null, runAt: at, timezone, enabled: true, sourceSessionId: r.sessionId });
+    const row = await insertSchedule({ userId: r.userId, agentId: r.agentId, name, prompt, cron: null, runAt: at, timezone, enabled: true, sourceSessionId: r.sessionId, lease: r.lease });
     return { id: String(row.id), at: formatAt(at, timezone), name: String(row.name) };
   } catch (e) {
-    if (e instanceof HttpError) return { error: e.message };
+    if (e instanceof HttpError) {
+      if (e.code === 'lease_lost') throw e;
+      return { error: e.message };
+    }
     throw e;
   }
 }
@@ -139,7 +159,10 @@ export function knownTimeZone(timezone: string): boolean {
  */
 export function validateCron(cron: string, timezone: string, from = new Date()) {
   if (!knownTimeZone(timezone)) throw new HttpError(400, 'Unknown time zone.', 'invalid');
-  if (cron.trim().split(/\s+/).length !== 5) throw new HttpError(400, 'Use a 5-field cron expression (minute hour day month weekday).', 'invalid');
+  const fields = cron.trim().split(/\s+/);
+  if (fields.length !== 5) throw new HttpError(400, 'Use a 5-field cron expression (minute hour day month weekday).', 'invalid');
+  // cron-parser v5 accepts Jenkins `H` random-hash syntax, which rolls a different time on every parse.
+  if (/(?:^|[^a-zA-Z])H(?:[^a-zA-Z]|$)/i.test(cron)) throw new HttpError(400, 'Use fixed numbers or steps (not H) in cron schedules.', 'invalid');
   const first = nextRun(cron, timezone, from).getTime(); // reports an invalid expression
   const end = first + CHECK_DAYS * DAY_MS;
   const tooOften = () => new HttpError(400, 'Schedules can run at most every 15 minutes.', 'invalid');
@@ -234,7 +257,7 @@ export function describeCron(cron: string): string {
     if (dow === '1-5') return `Weekdays at ${time}`;
     if (dow === '0,6' || dow === '6,0') return `Weekends at ${time}`;
     const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-    if (/^\d$/.test(dow)) return `Every ${days[Number(dow)]} at ${time}`;
+    if (/^[0-7]$/.test(dow)) return `Every ${days[Number(dow) % 7]} at ${time}`;
   }
   if (time && /^\d+$/.test(dom) && mon === '*' && dow === '*') return `Monthly on day ${dom} at ${time}`;
   if (m === '0' && h.startsWith('*/')) return `Every ${h.slice(2)} hours`;

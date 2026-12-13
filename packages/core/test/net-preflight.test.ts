@@ -15,6 +15,7 @@ vi.mock('node:dns/promises', () => ({
 const sent: string[] = [];
 vi.mock('undici', () => ({
   Agent: class {},
+  buildConnector: () => () => {},
   fetch: async (url: string) => {
     sent.push(url);
     return new Response(null, { status: 302, headers: { location: 'https://two.example.test/next' } });

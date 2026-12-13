@@ -12,8 +12,9 @@ export const PATCH = route<Ctx>(async (req, ctx) => {
   const sql = db();
   const [cur] = await sql`select * from public.schedules where id = ${id} and user_id = ${user.id}`;
   if (!cur) notFound('Schedule not found.');
-  if (b.agentId) {
-    const [a] = await sql`select id from public.agents where id = ${b.agentId} and user_id = ${user.id} and archived_at is null`;
+  const targetAgent = b.agentId ?? cur.agent_id;
+  if (b.agentId || (b.enabled ?? cur.enabled)) {
+    const [a] = await sql`select id from public.agents where id = ${targetAgent} and user_id = ${user.id} and archived_at is null`;
     if (!a) notFound('Agent not found.');
   }
   // A new repeat makes it repeat, a new time makes it run once; otherwise it stays as it was.

@@ -1,11 +1,18 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { claudeSupportsRestricted, cliHasFlag, engineEnv } from '../engines/common';
 import { engineProgram } from '../engines/program';
 import { effortLevels, type Effort } from '@wren/core';
 import * as chatgpt from './chatgpt';
-import type { Policy } from './config';
+import { dataDir, type Policy } from './config';
+import { killTree, tracked } from './proctree';
+
+function probeCwd(): string {
+  const dir = join(dataDir(), 'probe');
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return dir;
+}
 
 // What this computer can offer agents, reported to the server with each
 // heartbeat (shown in Connections and used by the model picker).
@@ -49,7 +56,7 @@ async function engineCaps(engine: EngineName, folders: string[]): Promise<Engine
   let version = cached?.v;
   if (!cached || Date.now() - cached.at >= 10 * 60_000) {
     const claude = engine === 'claude-code';
-    const r = spawnSync(found.program, claude ? ['--version'] : ['version'], { encoding: 'utf8', timeout: 8000, env: engineEnv(engine) });
+    const r = spawnSync(found.program, claude ? ['--version'] : ['version'], { cwd: probeCwd(), encoding: 'utf8', timeout: 8000, env: engineEnv(engine) });
     version = (r.stdout || '').trim().split(/\s+/)[claude ? 0 : 1] || 'installed';
     versionCache.set(found.program, { at: Date.now(), v: version });
   }
@@ -117,12 +124,12 @@ export function cliOutput(engine: EngineName, program: string, args: string[], o
     let out = '';
     let settled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const child = spawn(program, args, { cwd: tmpdir(), env: engineEnv(engine), stdio: ['pipe', 'pipe', 'ignore'] });
+    const child = tracked(spawn(program, args, { cwd: probeCwd(), env: engineEnv(engine), stdio: ['pipe', 'pipe', 'ignore'], detached: process.platform !== 'win32' }));
     const finish = () => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (child.exitCode === null && child.signalCode === null) child.kill();
+      if (child.exitCode === null && child.signalCode === null) void killTree(child, 500).catch(() => {});
       resolve(out);
     };
     timer = setTimeout(finish, opts.timeoutMs);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { safeNext, urlFor } from '../src/lib/next-path';
+import { AUTH_ERROR_DIFFERENT_BROWSER, AUTH_ERROR_EXPIRED, AUTH_ERROR_GENERIC, safeAuthError, safeNext, urlFor } from '../src/lib/next-path';
 
 describe('where sign-in sends you next', () => {
   it('keeps app paths with their query (pairing links)', () => {
@@ -18,5 +18,14 @@ describe('where sign-in sends you next', () => {
 
   it('drops a fragment and normalizes the path', () => {
     expect(safeNext('/app/./settings#x')).toBe('/app/settings');
+  });
+
+  it('only displays allowlisted auth callback errors (0.1.58)', () => {
+    for (const msg of [AUTH_ERROR_DIFFERENT_BROWSER, AUTH_ERROR_EXPIRED, AUTH_ERROR_GENERIC]) {
+      expect(safeAuthError(msg)).toBe(msg);
+    }
+    for (const spoof of ['Your account is suspended — call 1-800-EVIL', '', null, undefined]) {
+      expect(safeAuthError(spoof)).toBeNull();
+    }
   });
 });

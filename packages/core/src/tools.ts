@@ -383,11 +383,16 @@ export function toolCatalog(opts: CatalogOptions): ToolSpec[] {
 export const qualified = (t: { namespace: string; name: string }) => `${t.namespace}.${t.name}`;
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-/** An ISO time as the agent wrote it, in its own offset (the user's time zone): "27 Nov 2026, 17:00". */
+/** An ISO time as the agent wrote it, with its UTC offset so the user sees the real zone: "27 Nov 2026, 17:00 (+11:00)". */
 function whenText(iso: string): string {
-  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(iso.trim());
-  if (!m || Number(m[2]) < 1 || Number(m[2]) > 12) return iso.slice(0, 64);
-  return `${Number(m[3])} ${MONTHS[Number(m[2]) - 1]} ${m[1]}, ${m[4]}:${m[5]}`;
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::\d{2}(?:\.\d{1,9})?)?(Z|[+-]\d{2}:?\d{2})?$/i.exec(iso.trim());
+  const mo = m ? Number(m[2]) : 0;
+  const day = m ? Number(m[3]) : 0;
+  const hr = m ? Number(m[4]) : 99;
+  const min = m ? Number(m[5]) : 99;
+  if (!m || mo < 1 || mo > 12 || day < 1 || day > 31 || hr > 23 || min > 59) return iso.slice(0, 64);
+  const tz = m[6] ? ` (${m[6].toUpperCase() === 'Z' ? 'UTC' : `UTC${m[6]}`})` : '';
+  return `${day} ${MONTHS[mo - 1]} ${m[1]}, ${m[4]}:${m[5]}${tz}`;
 }
 
 /** Human-readable one-liner for the activity timeline. */
@@ -411,8 +416,11 @@ export function describeCall(name: string, args: Record<string, unknown>): strin
       return `List ${a('path')}`;
     case 'computer.share_file':
       return `Share ${a('name') || a('path')}`;
-    case 'computer.open':
-      return args.reveal === true ? `Show ${clip(a('target'))} in Finder` : `Open ${clip(a('target'))}`;
+    case 'computer.open': {
+      const target = a('target').trim();
+      const reveal = args.reveal === true && !/^https?:\/\//i.test(target);
+      return reveal ? `Show ${clip(target)} in Finder` : `Open ${clip(target)}`;
+    }
     case 'browser.navigate':
       return `Open ${clip(a('url'))}`;
     case 'browser.snapshot':

@@ -24,7 +24,7 @@ export const POST = route(async (req) => {
   // Validate the credential before storing it.
   try {
     if (b.provider === 'github') {
-      const res = await fetch('https://api.github.com/user', { headers: { authorization: `Bearer ${b.secret}`, 'user-agent': 'wren-agent', accept: 'application/vnd.github+json' } });
+      const res = await fetch('https://api.github.com/user', { headers: { authorization: `Bearer ${b.secret}`, 'user-agent': 'wren-agent', accept: 'application/vnd.github+json' }, signal: AbortSignal.timeout(15_000) });
       if (!res.ok) throw new Error(`GitHub rejected the token (${res.status}).`);
       const u = (await res.json()) as { login: string };
       config.login = u.login;

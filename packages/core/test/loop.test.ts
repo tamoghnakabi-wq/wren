@@ -878,4 +878,58 @@ describe('always allow, lessons and goals', () => {
     expect(step.status).toBe('awaiting_input');
     expect((step.data as ToolCallData).args.options).toEqual(['A', 'B']);
   });
+
+  it('keeps answers isolated when a turn asks two questions in a row (0.1.58)', async () => {
+    const store = new MemStore();
+    await store.userSays('start');
+    const model = new ScriptModel([
+      { calls: [{ name: 'task.ask_user', args: { question: 'First?' } }, { name: 'task.ask_user', args: { question: 'Second?' } }] },
+      { text: 'All answered.' },
+    ]);
+    const host = new FakeHost();
+    expect(await base(store, model, host)).toMatchObject({ kind: 'waiting_input', question: 'First?' });
+    await store.userSays('Answer one');
+    expect(await base(store, model, host)).toMatchObject({ kind: 'waiting_input', question: 'Second?' });
+    await store.userSays('Answer two');
+    expect(await base(store, model, host)).toMatchObject({ kind: 'completed', result: 'All answered.' });
+    const steps = store.events_.filter((e) => e.type === 'tool').map((e) => (e.data as ToolCallData).result?.output);
+    expect(steps).toEqual(['The user answered: Answer one', 'The user answered: Answer two']);
+  });
+
+  it('preserves call order when Always Allow approves a call, validates goal steps, and cancels on model abort (0.1.58)', async () => {
+    const store = new MemStore();
+    store.createApproval = async () => {
+      store.approvals.set('ap1', 'approved');
+      return 'ap1';
+    };
+    await store.userSays('order');
+    const model = new ScriptModel([
+      { calls: [{ name: 'computer.shell', args: { command: 'rm -rf build' } }, { name: 'computer.list_files', args: { path: '.' } }] },
+      { text: 'Done.' },
+    ]);
+    const host = new FakeHost();
+    expect(await base(store, model, host, { autonomy: 'careful' })).toMatchObject({ kind: 'completed' });
+    expect(host.ran).toEqual(['computer.shell:{"command":"rm -rf build"}', 'computer.list_files:{"path":"."}']);
+
+    // task.update_goal missing steps returns a clean error instead of crashing
+    const gStore = new MemStore();
+    Object.assign(gStore, { updateGoal: async () => ({ ok: true }) });
+    await gStore.userSays('bad goal');
+    const gTools = toolCatalog({ runtime: 'cloud', tools: DEFAULT_TOOLS, githubConnected: false, goal: true });
+    await base(gStore, new ScriptModel([{ calls: [{ name: 'task.update_goal', args: {} }] }, { text: 'ok' }]), new FakeHost(), { tools: gTools });
+    expect((gStore.events_.find((e) => e.type === 'tool')!.data as ToolCallData).result?.isError).toBe(true);
+
+    // Abort during model stream returns cancelled, not failed
+    const aStore = new MemStore();
+    await aStore.userSays('stop me');
+    const ac = new AbortController();
+    const abortModel: ModelClient = {
+      label: 'aborting',
+      async stream() {
+        ac.abort();
+        throw new Error('request aborted');
+      },
+    };
+    expect((await base(aStore, abortModel, new FakeHost(), { signal: ac.signal })).kind).toBe('cancelled');
+  });
 });

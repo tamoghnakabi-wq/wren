@@ -4,7 +4,7 @@ import { cleanLesson, createModelClient, DEFAULT_TOOLS, goalUpdate, LESSON_MAX_C
 import { HttpError, requireDevice, type AuthDevice } from '@/lib/auth';
 import { attachmentLoader } from '@/lib/attachments';
 import { readArtifactBytes } from '@/lib/blob';
-import { db, type Json } from '@/lib/db';
+import { db } from '@/lib/db';
 import { body, json, route, uuid } from '@/lib/http';
 import { callMcp, mcpNamespace, mcpToolSpecs, type McpToolInfo } from '@/lib/mcp';
 import { connectionSecret } from '@/lib/models';
@@ -23,9 +23,51 @@ const LEASE_SECONDS = 150;
 type Ctx = { params: Promise<{ id: string; action: string }> };
 
 async function loadRun(device: AuthDevice, runId: string) {
-  const [run] = await db()`select r.*, a.name as agent_name from public.runs r join public.agents a on a.id = r.agent_id where r.id = ${runId} and r.device_id = ${device.id} and r.user_id = ${device.userId}`;
+  const [run] = await db()`select r.*, a.name as agent_name, a.tools as agent_tools from public.runs r join public.agents a on a.id = r.agent_id where r.id = ${runId} and r.device_id = ${device.id} and r.user_id = ${device.userId}`;
   if (!run) throw new HttpError(404, 'Run not found for this device.', 'not_found');
   return run;
+}
+
+const OutcomeSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('completed'), result: z.string().max(100_000), steps: z.number().int().min(0).max(10_000), seenSeq: z.number().int().min(0).optional() }),
+  z.object({ kind: z.literal('waiting_approval'), approvalId: z.string().uuid(), steps: z.number().int().min(0).max(10_000) }),
+  z.object({ kind: z.literal('waiting_input'), question: z.string().max(4000), steps: z.number().int().min(0).max(10_000) }),
+  z.object({ kind: z.literal('waiting_agent'), steps: z.number().int().min(0).max(10_000) }),
+  z.object({ kind: z.literal('yield'), steps: z.number().int().min(0).max(10_000), wakeInMs: z.number().int().min(0).max(86_400_000).optional(), retries: z.number().int().min(0).max(100).optional() }),
+  z.object({ kind: z.literal('cancelled'), steps: z.number().int().min(0).max(10_000) }),
+  z.object({ kind: z.literal('paused'), steps: z.number().int().min(0).max(10_000), limit: z.unknown().optional() }),
+  z.object({ kind: z.literal('failed'), error: z.string().max(10_000), code: z.string().max(100).optional(), steps: z.number().int().min(0).max(10_000) }),
+]);
+
+/** Reads at most `limit` bytes of a fetch response so a huge payload can't OOM the function. */
+async function readResponseCapped(res: Response, limit: number): Promise<string> {
+  if (!res.body) return '';
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      total += value.byteLength;
+      if (total >= limit) {
+        await reader.cancel().catch(() => {});
+        break;
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(Math.min(total, limit));
+  let off = 0;
+  for (const c of chunks) {
+    const take = Math.min(c.byteLength, out.byteLength - off);
+    out.set(c.subarray(0, take), off);
+    off += take;
+    if (off >= out.byteLength) break;
+  }
+  return new TextDecoder().decode(out);
 }
 
 /**
@@ -61,6 +103,7 @@ export const POST = route<Ctx>(async (req, ctx) => {
   switch (p.action) {
     case 'claim': {
       const leaseId = randomUUID();
+      const prevLease = lease && uuid.safeParse(lease).success ? lease : leaseId;
       // One transaction, the session locked first as finishRun does: an unlinked device can't claim (its
       // row is share-locked, so an unlink waits or wins, W-147), and an unlink that ends the run can't be
       // followed by this claim marking the session running again (W-152).
@@ -73,7 +116,7 @@ export const POST = route<Ctx>(async (req, ctx) => {
         const rows = await tx`
           update public.runs set lease_id = ${leaseId}, lease_until = now() + make_interval(secs => ${LEASE_SECONDS}),
             status = case when status = 'queued' then 'running' else status end, started_at = coalesce(started_at, now())
-          where id = ${runId} and status in ('queued', 'running') and (lease_until is null or lease_until < now() or lease_id = ${lease ?? leaseId})
+          where id = ${runId} and status in ('queued', 'running') and (lease_until is null or lease_until < now() or lease_id = ${prevLease})
           returning *`;
         if (rows.length) await tx`update public.sessions set status = 'running' where id = ${run.session_id}`;
         return rows;
@@ -83,7 +126,7 @@ export const POST = route<Ctx>(async (req, ctx) => {
       const tools = { ...DEFAULT_TOOLS, ...(agent.tools as Partial<AgentTools>) };
       const mcpTools = [];
       if (tools.mcp?.length) {
-        const conns = await sql`select id, label, config from public.connections where user_id = ${run.user_id} and provider = 'mcp' and id = any(${tools.mcp}::uuid[])`;
+        const conns = await sql`select id, label, config from public.connections where user_id = ${run.user_id} and provider = 'mcp' and status <> 'disabled' and id = any(${tools.mcp}::uuid[])`;
         for (const c of conns) mcpTools.push(...mcpToolSpecs(c.id, c.label, (c.config.tools ?? []) as McpToolInfo[]));
       }
       const github = tools.github ? !!(await connectionSecret(run.user_id, 'github')) : false;
@@ -121,8 +164,8 @@ export const POST = route<Ctx>(async (req, ctx) => {
     }
     case 'approval': {
       const b = z.object({ eventId: z.string().uuid(), tool: z.string(), title: z.string(), risk: z.enum(['low', 'medium', 'high', 'critical']), reason: z.string().optional(), args: z.record(z.string(), z.unknown()), localOnly: z.boolean().optional() }).parse(raw);
-      const id = await storeFor(run, lease).createApproval(b, { localOnly: b.localOnly });
-      return json({ id });
+      const created = await storeFor(run, lease).createApprovalRecord(b, { localOnly: b.localOnly });
+      return json(created);
     }
     case 'decide': {
       const b = z.object({ id: z.string().uuid(), approve: z.boolean() }).parse(raw);
@@ -145,7 +188,8 @@ export const POST = route<Ctx>(async (req, ctx) => {
       return json({ state, note: state === 'denied' ? await s.approvalNote(b.id) : undefined });
     }
     case 'usage': {
-      const b = z.object({ model: z.string(), inputTokens: z.number(), outputTokens: z.number(), cachedTokens: z.number(), source: z.string().max(30).optional() }).parse(raw);
+      const tok = z.number().int().min(0).max(1_000_000_000_000);
+      const b = z.object({ model: z.string().max(200), inputTokens: tok, outputTokens: tok, cachedTokens: tok, source: z.string().max(30).optional() }).parse(raw);
       const s = storeFor(run, lease, b.source);
       await s.recordUsage(b, b.model);
       return json({ ok: true });
@@ -177,7 +221,7 @@ export const POST = route<Ctx>(async (req, ctx) => {
       // task.schedule, which the user approved: for this run's own agent and task, never one the request names.
       const b = z.object({ when: z.string().trim().min(1).max(64), task: z.string().trim().min(1).max(8000), title: z.string().trim().max(80).optional() }).parse(raw);
       await renew(runId, lease);
-      return json(await createReminder({ userId: run.user_id as string, agentId: run.agent_id as string, sessionId: run.session_id as string, ...b }));
+      return json(await createReminder({ userId: run.user_id as string, agentId: run.agent_id as string, sessionId: run.session_id as string, lease: { runId, leaseId: lease! }, ...b }));
     }
     case 'lesson': {
       // memory.add_lesson: a line in this run's own agent's playbook.
@@ -222,8 +266,10 @@ export const POST = route<Ctx>(async (req, ctx) => {
     }
     case 'mcp': {
       const b = z.object({ name: z.string(), args: z.record(z.string(), z.unknown()) }).parse(raw);
+      const allowedMcp = ((run.agent_tools as Partial<AgentTools> | undefined)?.mcp ?? []).filter((id): id is string => typeof id === 'string');
+      if (!allowedMcp.length) return json({ output: 'That connected tool is not enabled for this agent.', isError: true });
       const ns = b.name.slice(0, b.name.indexOf('.'));
-      const conns = await sql`select id, config from public.connections where user_id = ${run.user_id} and provider = 'mcp'`;
+      const conns = await sql`select id, config from public.connections where user_id = ${run.user_id} and provider = 'mcp' and status <> 'disabled' and id = any(${allowedMcp}::uuid[])`;
       const c = conns.find((x) => mcpNamespace(x.id) === ns);
       const tool = (c?.config.tools as McpToolInfo[] | undefined)?.find((t) => t.name.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48) === b.name.slice(ns.length + 1));
       if (!c || !tool) return json({ output: 'That connected tool is no longer available.', isError: true });
@@ -241,9 +287,11 @@ export const POST = route<Ctx>(async (req, ctx) => {
     }
     case 'github': {
       const b = z.object({ method: z.enum(['GET', 'POST', 'PATCH', 'PUT', 'DELETE']), path: z.string().max(500), body: z.unknown().optional() }).parse(raw);
+      const tools = { ...DEFAULT_TOOLS, ...(run.agent_tools as Partial<AgentTools> | undefined) };
+      if (!tools.github) return json({ output: 'GitHub is not enabled for this agent.', isError: true });
       const gh = await connectionSecret(run.user_id, 'github');
       if (!gh) return json({ output: 'GitHub is not connected. Ask the user to connect it in Connections.', isError: true });
-      if (!b.path.startsWith('/')) return json({ output: 'Path must start with /', isError: true });
+      if (!b.path.startsWith('/') || b.path.includes('://')) return json({ output: 'Path must start with /', isError: true });
       // Read the run again right before sending, as for MCP (W-194): it must still be this lease's (a lost
       // lease answers 409), active and not stopped. The device's Stop aborts the request, and the call with it.
       const now = await loadRun(device, runId);
@@ -253,16 +301,15 @@ export const POST = route<Ctx>(async (req, ctx) => {
       }
       const res = await fetch(`https://api.github.com${b.path}`, {
         method: b.method,
-        headers: { authorization: `Bearer ${gh.secret}`, accept: 'application/vnd.github+json', 'user-agent': 'wren-agent' },
+        headers: { authorization: `Bearer ${gh.secret}`, accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', 'user-agent': 'wren-agent' },
         body: b.method === 'GET' || b.body === undefined ? undefined : JSON.stringify(b.body),
         signal: req.signal,
       });
-      const text = await res.text();
+      const text = await readResponseCapped(res, 512 * 1024);
       return json({ output: `HTTP ${res.status}\n${text.slice(0, 40000)}`, isError: res.status >= 400 });
     }
     case 'finish': {
-      const outcome = raw as LoopOutcome;
-      if (!outcome || typeof outcome.kind !== 'string') throw new HttpError(400, 'Invalid outcome', 'invalid');
+      const outcome = OutcomeSchema.parse(raw) as LoopOutcome;
       if (outcome.kind === 'yield') {
         await sql`update public.runs set lease_id = null, lease_until = null, step = greatest(step, ${outcome.steps}) where id = ${runId} and lease_id = ${lease}`;
       } else {
@@ -279,8 +326,9 @@ export const POST = route<Ctx>(async (req, ctx) => {
 // Streams NDJSON: {"type":"text","delta":...}... then {"type":"final","turn":...}
 // or {"type":"error",...}. The transcript is read from the database.
 async function modelProxy(req: Request, run: Record<string, unknown>): Promise<Response> {
-  const b = z
-    .object({
+  const b = await body(
+    req,
+    z.object({
       source: z.enum(['openai', 'anthropic', 'xai', 'gateway', 'platform']),
       model: z.string().max(200),
       connectionId: z.string().uuid().optional(),
@@ -288,8 +336,8 @@ async function modelProxy(req: Request, run: Record<string, unknown>): Promise<R
       instructions: z.string().max(100_000),
       tools: z.array(z.object({ namespace: z.string(), name: z.string(), description: z.string(), parameters: z.record(z.string(), z.unknown()) })).max(200),
       hosted: z.array(z.object({ type: z.literal('web_search') })).max(2),
-    })
-    .parse(await req.json());
+    }),
+  );
   const userId = run.user_id as string;
   let credential: string | (() => Promise<string>);
   if (b.source === 'platform') {

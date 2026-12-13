@@ -364,7 +364,10 @@ export class Updater {
     if (!/^https:\/\/(github\.com|objects\.githubusercontent\.com|release-assets\.githubusercontent\.com)\//.test(info.url)) throw new Error('Unexpected update host.');
     const dir = join(dataDir(), 'updates', info.version);
     mkdirSync(dir, { recursive: true });
-    const file = join(dir, info.url.split('/').pop()!.replace(/[^\w.\-]/g, '_'));
+    const rawName = new URL(info.url).pathname.split('/').pop() ?? '';
+    const safeName = rawName.replace(/[^\w.\-]/g, '_');
+    if (!safeName || safeName === '.' || safeName === '..') throw new Error('Unexpected update file name.');
+    const file = join(dir, safeName);
     // Downloaded in an earlier session but not installed yet (Wren was quit): reuse it if it still checks out.
     if (existsSync(file)) {
       const hash = createHash('sha256');

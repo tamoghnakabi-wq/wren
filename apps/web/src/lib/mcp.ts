@@ -24,16 +24,12 @@ async function open(url: string, token?: string) {
   return { client, transport };
 }
 
-async function connect(url: string, token?: string) {
-  const { client, transport } = await open(url, token);
-  await client.connect(transport);
-  return client;
-}
-
 export async function probeMcp(url: string, token?: string): Promise<McpToolInfo[]> {
-  const client = await connect(url, token);
+  const signal = AbortSignal.timeout(15_000);
+  const { client, transport } = await open(url, token);
   try {
-    const { tools } = await client.listTools();
+    await client.connect(transport, { signal });
+    const { tools } = await client.listTools(undefined, { signal });
     return tools.map((t) => ({ name: t.name, description: t.description, readOnly: t.annotations?.readOnlyHint === true, inputSchema: t.inputSchema as Record<string, unknown> }));
   } finally {
     await client.close().catch(() => {});

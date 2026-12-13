@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { Download, LayoutTemplate, Maximize2 } from 'lucide-react';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { cx } from '@/components/ui';
+import { isUuid } from '@/lib/markdown-rules';
 
 // Pages agents make (task.show_page), shown in a sandboxed frame: scripts run, but in an opaque origin with
 // nothing of Wren's (lib/pages.ts has the policy). The frame says how tall its page is; only messages from
@@ -25,18 +26,36 @@ export function PageFrame({ id, title, fill, max = 720, className }: { id: strin
   const ref = useRef<HTMLIFrameElement>(null);
   const dark = useDark();
   const [height, setHeight] = useState(240);
+  const valid = isUuid(id);
   useEffect(() => {
-    if (fill) return;
+    if (fill || !valid) return;
+    let raf = 0;
+    let pending: number | null = null;
     const on = (e: MessageEvent) => {
-      if (!ref.current || e.source !== ref.current.contentWindow) return;
+      if (!ref.current?.contentWindow || e.source !== ref.current.contentWindow) return;
       const d = e.data as { wrenPage?: unknown; height?: unknown } | null;
       if (!d || d.wrenPage !== 'height') return;
       const h = Number(d.height);
-      if (Number.isFinite(h)) setHeight(Math.max(80, Math.min(Math.round(h), max)));
+      if (!Number.isFinite(h)) return;
+      pending = Math.max(80, Math.min(Math.round(h), max));
+      if (!raf) {
+        raf = requestAnimationFrame(() => {
+          raf = 0;
+          if (pending !== null) {
+            const next = pending;
+            pending = null;
+            setHeight((cur) => (cur === next ? cur : next));
+          }
+        });
+      }
     };
     window.addEventListener('message', on);
-    return () => window.removeEventListener('message', on);
-  }, [fill, max]);
+    return () => {
+      window.removeEventListener('message', on);
+      if (raf) cancelAnimationFrame(raf);
+    };
+  }, [fill, max, valid]);
+  if (!valid) return null;
   return (
     <iframe
       ref={ref}
@@ -54,6 +73,7 @@ export function PageFrame({ id, title, fill, max = 720, className }: { id: strin
 
 /** A page in the timeline: its title, the page itself, and ways to open it larger or keep it. */
 export function PageCard({ id, title }: { id: string; title: string }) {
+  if (!isUuid(id)) return null;
   return (
     <figure className="overflow-hidden rounded-xl border border-border bg-surface shadow-card">
       <figcaption className="flex items-center gap-2 border-b border-border py-1.5 pr-1.5 pl-3.5">

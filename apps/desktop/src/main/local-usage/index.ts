@@ -27,24 +27,32 @@ export function localUsage(distDir: string, dataDir: string, opts: { refresh?: b
     now: Date.now(),
   };
   running = new Promise<LocalUsageReport>((resolve, reject) => {
-    const w = new Worker(workerPath(distDir), { workerData: input });
-    const timer = setTimeout(() => {
-      void w.terminate();
-      reject(new Error('Reading usage took too long.'));
-    }, TIMEOUT_MS);
-    w.once('message', (m: { report?: LocalUsageReport; error?: string }) => {
+    const w = new Worker(workerPath(distDir), {
+      workerData: input,
+      resourceLimits: { maxOldGenerationSizeMb: 1024, maxYoungGenerationSizeMb: 128 },
+    });
+    let settled = false;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
-      void w.terminate();
-      if (m.report) resolve((last = m.report));
-      else reject(new Error(m.error || 'Reading usage failed.'));
+      void w.terminate().catch(() => {}).finally(fn);
+    };
+    const timer = setTimeout(() => {
+      finish(() => reject(new Error('Reading usage took too long.')));
+    }, TIMEOUT_MS);
+    timer.unref();
+    w.once('message', (m: { report?: LocalUsageReport; error?: string }) => {
+      finish(() => {
+        if (m.report) resolve((last = m.report));
+        else reject(new Error(m.error || 'Reading usage failed.'));
+      });
     });
     w.once('error', (e) => {
-      clearTimeout(timer);
-      reject(e);
+      finish(() => reject(e));
     });
     w.once('exit', (code) => {
-      clearTimeout(timer);
-      reject(new Error(`Reading usage stopped (${code}).`));
+      finish(() => reject(new Error(`Reading usage stopped (${code}).`)));
     });
   }).finally(() => {
     running = null;

@@ -414,6 +414,25 @@ describe.skipIf(!existsSync('/usr/bin/sandbox-exec'))('starting things outside t
       removeRunTemp(runId);
     }
   });
+
+  it('isolates per-run temp directories and denies .gemini, .local/share/opencode, and .config/claude (0.1.58)', () => {
+    const runA = `iso-a-${process.pid}`;
+    const runB = `iso-b-${process.pid}`;
+    const dirA = makeRunTemp(runA);
+    const dirB = makeRunTemp(runB);
+    try {
+      writeFileSync(join(dirA, 'secret.txt'), 'token-from-run-a');
+      const profileB = seatbeltProfile([project], data, undefined, [], runB);
+      expect(sb(profileB, `/bin/cat '${join(dirA, 'secret.txt')}'`).status).not.toBe(0);
+      expect(sb(profileB, `echo ok > '${join(dirB, 'own.txt')}' && /bin/cat '${join(dirB, 'own.txt')}'`).stdout.trim()).toBe('ok');
+      for (const secretRel of ['.gemini', '.local/share/opencode', '.config/claude']) {
+        expect(profileB, secretRel).toContain(secretRel);
+      }
+    } finally {
+      removeRunTemp(runA);
+      removeRunTemp(runB);
+    }
+  });
 });
 
 // W-133: a development Wren (`electron .` in the repo) runs code from outside its build too: its start file,

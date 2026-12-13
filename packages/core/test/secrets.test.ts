@@ -47,4 +47,23 @@ describe('blanking secrets out', () => {
     expect(scrubSecrets(same, secrets)).toBe(same);
     expect(scrubSecrets(undefined, secrets)).toBeUndefined();
   });
+
+  it('scrubs values recursively without crashing on numeric secrets or corrupting object keys (0.1.58)', () => {
+    const secrets = [{ name: 'PIN', value: '123456' }];
+    const data = { count: 123456, flag: true, empty: null, '123456': 'pin=123456', nested: ['x123456y'] };
+    expect(scrubSecrets(data, secrets)).toEqual({
+      count: 123456,
+      flag: true,
+      empty: null,
+      '123456': 'pin=[secret PIN]',
+      nested: ['x[secret PIN]y'],
+    });
+  });
+
+  it('blocks extended loader/shell/TLS reserved names and NUL values (0.1.58)', () => {
+    for (const n of ['COMSPEC', 'NODE_TLS_REJECT_UNAUTHORIZED', 'OPENSSL_CONF', 'RIPGREP_CONFIG_PATH', 'CURL_HOME', 'PERL5OPT']) {
+      expect(secretNameProblem(n), n).toMatch(/something else/);
+    }
+    expect(taskSecretEnv({ GOOD_KEY: 'abc\0def', OK_KEY: 'clean' })).toEqual({ OK_KEY: 'clean' });
+  });
 });

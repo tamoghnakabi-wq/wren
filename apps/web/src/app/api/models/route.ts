@@ -1,7 +1,7 @@
 import { listModels, type ModelSource } from '@wren/core';
 import { HttpError, requireUser } from '@/lib/auth';
 import { env } from '@/lib/env';
-import { json, route } from '@/lib/http';
+import { json, route, uuid } from '@/lib/http';
 import { connectionSecret } from '@/lib/models';
 import { assertPlatformAllowed, operatorGatewayToken } from '@/lib/platform-credits';
 
@@ -20,7 +20,9 @@ export const GET = route(async (req) => {
     return json({ models: models.filter((m) => /^(openai|anthropic|xai|spacexai|google)\//.test(m.id)) });
   }
   if (!['openai', 'anthropic', 'xai', 'gateway'].includes(source)) throw new HttpError(400, 'Unknown source', 'invalid');
-  const key = await connectionSecret(user.id, source, url.searchParams.get('connectionId') ?? undefined);
+  const rawConnId = url.searchParams.get('connectionId');
+  const connId = rawConnId ? uuid.parse(rawConnId) : undefined;
+  const key = await connectionSecret(user.id, source, connId);
   if (!key) return json({ models: [], needsConnection: true });
   try {
     const models = await listModels(source as ModelSource, key.secret);

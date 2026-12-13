@@ -79,6 +79,7 @@ export class ChatClient implements ModelClient {
         signal: req.signal,
       });
     } catch (e) {
+      if (req.signal?.aborted || (e as { name?: string })?.name === 'AbortError') throw new ModelError('Request aborted.', undefined, 'aborted', false);
       throw new ModelError(`Could not reach the local model server at ${this.cfg.baseUrl}: ${(e as Error).message}`, undefined, 'connection_error', true);
     }
     if (!res.ok || !res.body) {

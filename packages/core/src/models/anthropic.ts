@@ -90,11 +90,17 @@ export class AnthropicClient implements ModelClient {
         push('user', results);
       }
     }
-    // Cache the conversation prefix up to the last block.
+    // Cache the conversation prefix up to the last cacheable block (clone so raw.items is never mutated,
+    // and skip thinking blocks which Anthropic rejects cache_control on).
     const last = msgs[msgs.length - 1];
     if (last) {
-      const block = last.content[last.content.length - 1];
-      if (block) block.cache_control = { type: 'ephemeral' };
+      for (let i = last.content.length - 1; i >= 0; i--) {
+        const block = last.content[i];
+        if (block && block.type !== 'thinking' && block.type !== 'redacted_thinking') {
+          last.content[i] = { ...block, cache_control: { type: 'ephemeral' } };
+          break;
+        }
+      }
     }
     return msgs;
   }

@@ -24,7 +24,15 @@ self.addEventListener('push', (event) => {
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const url = new URL((event.notification.data && event.notification.data.url) || '/app', self.location.origin).href;
+  const raw = (event.notification.data && typeof event.notification.data.url === 'string' && event.notification.data.url) || '/app';
+  let dest = new URL('/app', self.location.origin);
+  if (raw.startsWith('/') && !raw.startsWith('//') && !raw.includes('\\')) {
+    try {
+      const u = new URL(raw, self.location.origin);
+      if (u.origin === self.location.origin && (u.pathname === '/app' || u.pathname.startsWith('/app/'))) dest = u;
+    } catch {}
+  }
+  const url = dest.href;
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
       for (const c of list) {

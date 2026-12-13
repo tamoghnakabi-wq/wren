@@ -2,7 +2,7 @@
 
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { Brain, CalendarClock, Trash2 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import { AgentAvatar } from '@/components/agent-avatar';
 import { CHARACTERS, characterFor, type Mood } from '@/lib/characters';
 import { AgentForm, draftFromAgent, toPayload, type AgentDraft } from '@/components/app/agent-form';
@@ -19,6 +19,14 @@ import type { Schedule, Session } from '@/lib/client/types';
 import { describeCronClient } from '@/lib/client/cron';
 
 export default function AgentPage() {
+  return (
+    <Suspense fallback={<SkeletonList rows={4} avatar={false} />}>
+      <AgentView />
+    </Suspense>
+  );
+}
+
+function AgentView() {
   const { id } = useParams<{ id: string }>();
   const { agentById, agentsLoading, userId } = useApp();
   const router = useRouter();
@@ -155,6 +163,7 @@ function AgentSettings() {
 function MemoryTab({ agentId, agentName, userId }: { agentId: string; agentName: string; userId: string }) {
   const toast = useToast();
   const [importing, setImporting] = useState(false);
+  const [forgetting, setForgetting] = useState<string | null>(null);
   const mem = useLive<{ id: string; content: string; created_at: string }>({ table: 'agent_memories', eq: { agent_id: agentId, user_id: userId }, order: { column: 'created_at' } });
   const dialog = importing && <MemoryImport agentId={agentId} agentName={agentName} onClose={() => setImporting(false)} onSaved={() => mem.reload()} />;
   if (mem.loading) return <SkeletonList rows={3} avatar={false} />;
@@ -192,16 +201,22 @@ function MemoryTab({ agentId, agentName, userId }: { agentId: string; agentName:
               <p className="mt-0.5 text-[12px] text-faint">{timeAgo(m.created_at)}</p>
             </div>
             <button
-              className="rounded-md p-1 text-faint hover:bg-bg-subtle hover:text-danger"
+              type="button"
+              disabled={forgetting === m.id}
+              className="rounded-md p-1 text-faint hover:bg-bg-subtle hover:text-danger disabled:opacity-50"
               aria-label={`Forget: ${m.content.slice(0, 60)}`}
               onClick={async () => {
+                if (forgetting) return;
+                setForgetting(m.id);
                 try {
                   await api(`/api/agents/${agentId}/memories/${m.id}`, { method: 'DELETE' });
                   toast('Forgotten', 'success');
                 } catch (e) {
                   toast((e as Error).message, 'error');
+                } finally {
+                  setForgetting(null);
+                  mem.reload();
                 }
-                mem.reload();
               }}
             >
               <Trash2 className="h-4 w-4" />
