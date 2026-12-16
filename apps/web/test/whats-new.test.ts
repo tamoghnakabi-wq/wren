@@ -1,0 +1,65 @@
+import { resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { bundledReleaseNotes } from '../src/lib/releases';
+import { highestVersion, partitionReleases, type ReleaseEntry } from '../src/lib/whats-new';
+
+const sample: ReleaseEntry[] = [
+  { version: '0.1.60', name: 'Wren 0.1.60', notes: '- Added What’s new dialog.' },
+  { version: '0.1.59', name: 'Wren 0.1.59', notes: '- Automatic AI account pickup.' },
+  { version: '0.1.58', name: 'Wren 0.1.58', notes: '- Audit #5 security fixes.' },
+];
+
+describe("What's new partitioning", () => {
+  it('picks the highest valid semver version across candidates', () => {
+    expect(highestVersion(null, undefined, 'bad', '0.1.58', '0.1.60', '0.1.59')).toBe('0.1.60');
+    expect(highestVersion('', 'not-a-version')).toBeNull();
+  });
+
+  it('auto-opens after a desktop update and highlights every skipped release up to installedVersion', () => {
+    const r = partitionReleases({ releases: sample, installedVersion: '0.1.60', seenVersion: '0.1.58', onboarded: true });
+    expect(r.shouldAutoOpen).toBe(true);
+    expect(r.hasUnread).toBe(true);
+    expect(r.currentVersion).toBe('0.1.60');
+    expect(r.fresh.map((x) => x.version)).toEqual(['0.1.60', '0.1.59']);
+    expect(r.earlier.map((x) => x.version)).toEqual(['0.1.58']);
+    expect(r.pendingUpdate).toBeNull();
+  });
+
+  it('does not auto-open before the desktop app actually installs a newer available version', () => {
+    const r = partitionReleases({ releases: sample, installedVersion: '0.1.59', seenVersion: '0.1.59', onboarded: true });
+    expect(r.shouldAutoOpen).toBe(false);
+    expect(r.hasUnread).toBe(false);
+    expect(r.currentVersion).toBe('0.1.59');
+    expect(r.fresh.map((x) => x.version)).toEqual(['0.1.59']);
+    expect(r.earlier.map((x) => x.version)).toEqual(['0.1.58']);
+    expect(r.pendingUpdate?.version).toBe('0.1.60');
+  });
+
+  it('stays quiet for brand-new signups during onboarding, but auto-opens once for existing users upgrading into the feature', () => {
+    const brandNew = partitionReleases({ releases: sample, installedVersion: '0.1.60', seenVersion: null, onboarded: false });
+    expect(brandNew.shouldAutoOpen).toBe(false);
+    expect(brandNew.hasUnread).toBe(false);
+
+    const existing = partitionReleases({ releases: sample, installedVersion: '0.1.60', seenVersion: null, onboarded: true });
+    expect(existing.shouldAutoOpen).toBe(true);
+    expect(existing.fresh.map((x) => x.version)).toEqual(['0.1.60']);
+    expect(existing.earlier.map((x) => x.version)).toEqual(['0.1.59', '0.1.58']);
+  });
+
+  it('works on the web without an installed desktop version', () => {
+    const r = partitionReleases({ releases: sample, seenVersion: '0.1.59', onboarded: true });
+    expect(r.shouldAutoOpen).toBe(true);
+    expect(r.currentVersion).toBe('0.1.60');
+    expect(r.fresh.map((x) => x.version)).toEqual(['0.1.60']);
+    expect(r.pendingUpdate).toBeNull();
+  });
+});
+
+describe('bundled release notes', () => {
+  it('loads plain-semver release markdown files newest first', () => {
+    const notes = bundledReleaseNotes(resolve(process.cwd(), '../../releases'));
+    expect(notes.length).toBeGreaterThan(10);
+    expect(notes[0]!.version).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(notes.some((n) => n.version === '0.1.59')).toBe(true);
+  });
+});

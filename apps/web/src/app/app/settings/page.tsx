@@ -5,6 +5,7 @@ import { BellRing, Check, ExternalLink, FolderPlus, Laptop, Moon, RefreshCw, Sun
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { enablePush, forgetPushHere, pushState, type PushState } from '@/components/app/push';
 import { useApp } from '@/components/app/provider';
+import { openWhatsNew } from '@/components/app/whats-new';
 import { PermissionsSettings } from '@/components/app/permissions-settings';
 import { SecuritySettings } from '@/components/app/security-settings';
 import { Badge, Button, buttonClass, Card, cx, Input, Label, PageHeader, Select, Switch, useConfirm, useToast } from '@/components/ui';
@@ -403,9 +404,19 @@ function UpdateRow({ d, status }: { d: WrenDesktop; status: DesktopStatus | null
       download it yourself
     </button>
   );
+  const seeWhatsNew = (
+    <button type="button" className="underline underline-offset-2 hover:text-text" onClick={openWhatsNew}>
+      What’s new
+    </button>
+  );
   const pct = u?.downloading && u.total ? Math.min(100, Math.floor(((u.received ?? 0) / u.total) * 100)) : null;
   let body: React.ReactNode;
-  if (u?.ready) body = `Version ${u.version} is ready to install.${u.error ? ` ${sentence(u.error)}` : ''}`;
+  if (u?.ready)
+    body = (
+      <>
+        Version {u.version} is ready to install.{u.error ? ` ${sentence(u.error)}` : ''} {seeWhatsNew}.
+      </>
+    );
   else if (u?.downloading)
     body =
       pct === null ? (
@@ -427,7 +438,12 @@ function UpdateRow({ d, status }: { d: WrenDesktop; status: DesktopStatus | null
       </>
     );
   else if (u?.error) body = sentence(u.error);
-  else body = `You’re on ${status?.version}.`;
+  else
+    body = (
+      <>
+        You’re on {status?.version}. {seeWhatsNew}.
+      </>
+    );
   return (
     <Row title="Updates" body={body}>
       {u?.ready ? (
@@ -522,6 +538,11 @@ function Account() {
   const [deleting, setDeleting] = useState(false);
   return (
     <Section title="Account">
+      <Row title="What’s new" body="See recent features, improvements and bug fixes in Wren.">
+        <Button size="sm" variant="secondary" onClick={openWhatsNew}>
+          View notes
+        </Button>
+      </Row>
       <Row title="Sign out" body="Signs out of this browser.">
         <Button
           size="sm"

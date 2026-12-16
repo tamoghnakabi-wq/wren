@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { Bell, CalendarClock, FolderOpen, Gauge, Home, Inbox, LayoutGrid, LogOut, Menu, Monitor, PanelLeftClose, PanelLeftOpen, Plug, Plus, Search, Settings, Target, X } from 'lucide-react';
+import { Bell, CalendarClock, FolderOpen, Gauge, Home, Inbox, LayoutGrid, LogOut, Menu, Monitor, PanelLeftClose, PanelLeftOpen, Plug, Plus, Search, Settings, Sparkles, Target, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Logo, WrenMark } from '../brand';
 import { AgentAvatar } from '../agent-avatar';
@@ -14,6 +14,7 @@ import { paneShortcut, togglePane, usePaneCollapsed } from '@/lib/client/layout'
 import { forgetPushHere, PushPrompt } from './push';
 import { DesktopLinkBanner } from './desktop-link';
 import { ChatGPTWelcome } from './chatgpt-ui';
+import { openWhatsNew, useHasWhatsNew, WhatsNew } from './whats-new';
 import { CommandPalette, openPalette, usePaletteRequests } from './command-palette';
 import { SHORTCUTS_EVENT, shortcutList, useShortcuts } from './shortcuts';
 import { preloadTask } from '@/lib/client/task-queries';
@@ -121,6 +122,7 @@ export function Shell({ children }: { children: ReactNode }) {
       </div>
       <PushPrompt />
       <ChatGPTWelcome />
+      <WhatsNew />
       <CommandPalette open={palette} onClose={closePalette} />
       {shortcuts && <ShortcutsDialog onClose={() => setShortcuts(false)} />}
     </div>
@@ -325,6 +327,7 @@ function SidebarContent({ collapsible = false }: { collapsible?: boolean }) {
   const router = useRouter();
   const { agents, agentsLoading, active, approvals, devices, email, profile } = useApp();
   const inbox = useInboxCount();
+  const hasWhatsNew = useHasWhatsNew();
   const asked = new Set(approvals.map((a) => a.session_id));
   const liveAgents = new Map<string, 'waiting' | 'running'>();
   for (const s of active) {
@@ -401,6 +404,18 @@ function SidebarContent({ collapsible = false }: { collapsible?: boolean }) {
         {!agents.length && !agentsLoading && <p className="px-3 py-1 text-[13px] text-faint rail:sr-only">No agents yet.</p>}
       </div>
       <div className="border-t border-border p-3 rail:px-2.5">
+        <button
+          type="button"
+          onClick={openWhatsNew}
+          className="group relative mb-1.5 flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[13px] text-muted transition-colors hover:bg-surface/70 hover:text-text rail:justify-center rail:px-0"
+        >
+          <Sparkles className="h-4 w-4 shrink-0" aria-hidden />
+          <span className="flex-1 truncate text-left rail:sr-only">What’s new</span>
+          {hasWhatsNew && (
+            <span className="h-2 w-2 shrink-0 rounded-full bg-brand-solid rail:absolute rail:top-1 rail:right-3" aria-label="New update notes" />
+          )}
+          <RailTip>What’s new</RailTip>
+        </button>
         {devices.length > 0 && (
           <Link href="/app/connections#devices" title={collapsible ? deviceLabel : undefined} className="mb-2 flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[13px] text-muted transition-colors hover:bg-surface/70 rail:relative rail:justify-center rail:px-0">
             <Monitor className="h-4 w-4 shrink-0" aria-hidden />

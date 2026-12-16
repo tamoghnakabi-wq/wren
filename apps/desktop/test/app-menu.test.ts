@@ -38,6 +38,17 @@ describe('the menu bar', () => {
     expect(items(menu[4])).toEqual(['about']);
   });
 
+  it('includes What’s New… under Check for Updates… on macOS and in Help on Windows when wired', () => {
+    const onWhatsNew = vi.fn();
+    const mac = menuTemplate({ platform: 'darwin', appName: 'Wren', update: { available: false }, onUpdate: noop, onSettings: noop, onWhatsNew });
+    expect(items(mac[0])).toEqual(['about', 'Check for Updates…', 'What’s New…', 'separator', 'Settings…', 'separator', 'services', 'separator', 'hide', 'hideOthers', 'unhide', 'separator', 'quit']);
+    ((mac[0].submenu as MenuItemConstructorOptions[]).find((i) => i.id === 'whats-new')!.click as () => void)();
+    expect(onWhatsNew).toHaveBeenCalledOnce();
+
+    const win = menuTemplate({ platform: 'win32', appName: 'Wren', update: { available: false }, onUpdate: noop, onSettings: noop, onWhatsNew });
+    expect(items(win[4])).toEqual(['Check for Updates…', 'What’s New…', 'separator', 'about']);
+  });
+
   it('the update item follows the update: check, downloading (can\'t be chosen), restart to update', () => {
     expect(updateMenuItem({ available: false })).toEqual({ label: 'Check for Updates…', enabled: true });
     expect(updateMenuItem({ available: false, error: 'Update check failed (503)' })).toEqual({ label: 'Check for Updates…', enabled: true });

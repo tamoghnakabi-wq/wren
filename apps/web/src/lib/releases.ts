@@ -1,3 +1,5 @@
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { compareVersions } from '@wren/core';
 import { env } from './env';
 
@@ -18,6 +20,14 @@ export interface UpdateEntry {
   signature: string;
 }
 
+export interface ReleaseNote {
+  version: string;
+  name: string;
+  notes: string;
+  publishedAt?: string;
+  htmlUrl?: string;
+}
+
 export interface Release {
   version: string;
   name: string;
@@ -30,6 +40,68 @@ export interface Release {
 }
 
 const UA = { 'user-agent': 'wren-site', accept: 'application/vnd.github+json' };
+
+/** Release notes shipped in the repo (`releases/vX.Y.Z.md`): instant fallback if GitHub is slow or rate-limited. */
+export function bundledReleaseNotes(dir?: string): ReleaseNote[] {
+  const dirs = dir ? [dir] : [resolve(process.cwd(), '../../releases'), resolve(process.cwd(), 'releases')];
+  const found = dirs.find((d) => existsSync(d));
+  if (!found) return [];
+  const out: ReleaseNote[] = [];
+  try {
+    for (const file of readdirSync(found)) {
+      const m = /^v(\d+\.\d+\.\d+)\.md$/.exec(file);
+      if (!m) continue;
+      const version = m[1]!;
+      const notes = readFileSync(join(found, file), 'utf8').trim();
+      if (!notes) continue;
+      out.push({
+        version,
+        name: `Wren ${version}`,
+        notes,
+        htmlUrl: `https://github.com/${env.releasesRepo}/releases/tag/v${version}`,
+      });
+    }
+  } catch {
+    return [];
+  }
+  return out.sort((a, b) => compareVersions(b.version, a.version));
+}
+
+/** Recent release notes, newest first, merging GitHub Releases with bundled `releases/v*.md` notes. */
+export async function recentReleases(limit = 15, opts: { bundledDir?: string } = {}): Promise<ReleaseNote[]> {
+  const byVersion = new Map<string, ReleaseNote>();
+  for (const r of bundledReleaseNotes(opts.bundledDir)) byVersion.set(r.version, r);
+  try {
+    const res = await fetch(`https://api.github.com/repos/${env.releasesRepo}/releases?per_page=20`, { headers: UA, next: { revalidate: 300 } });
+    if (res.ok) {
+      const list = (await res.json()) as {
+        tag_name: string;
+        name?: string;
+        body?: string;
+        published_at?: string;
+        draft?: boolean;
+        html_url?: string;
+      }[];
+      for (const x of list) {
+        if (x.draft || !/^v?\d+\.\d+\.\d+$/.test(x.tag_name)) continue;
+        const version = x.tag_name.replace(/^v/, '');
+        const existing = byVersion.get(version);
+        const notes = (x.body ?? '').trim() || existing?.notes || '';
+        if (!notes) continue;
+        byVersion.set(version, {
+          version,
+          name: (x.name || '').trim() || existing?.name || `Wren ${version}`,
+          notes,
+          ...(x.published_at ? { publishedAt: x.published_at } : {}),
+          htmlUrl: x.html_url || existing?.htmlUrl,
+        });
+      }
+    }
+  } catch {
+    /* keep bundled notes */
+  }
+  return [...byVersion.values()].sort((a, b) => compareVersions(b.version, a.version)).slice(0, limit);
+}
 
 export async function latestRelease(): Promise<Release | null> {
   try {

@@ -444,6 +444,18 @@ function openSettings() {
   showWindow(there ? undefined : '/app/settings');
 }
 
+/** What’s New… in the menu bar: opens the release notes dialog in Wren's window. */
+function openWhatsNew() {
+  const now = win && !win.isDestroyed() ? win.webContents.getURL() : '';
+  const inApp = URL.canParse(now) && new URL(now).origin === APP_ORIGIN && new URL(now).pathname.startsWith('/app');
+  if (inApp && win && !win.isDestroyed()) {
+    showWindow();
+    void win.webContents.executeJavaScript("window.dispatchEvent(new Event('wren:whats-new'))").catch(() => {});
+  } else {
+    showWindow('/app?whats-new=1');
+  }
+}
+
 // ------------------------------------------------------------------ menu bar
 
 let appMenuKey = '';
@@ -455,7 +467,7 @@ function updateAppMenu() {
   if (key === appMenuKey) return;
   appMenuKey = key;
   Menu.setApplicationMenu(
-    Menu.buildFromTemplate(menuTemplate({ platform: process.platform, appName: app.name, update: updater.state, onUpdate: () => void updates.choose(), onSettings: () => openSettings() })),
+    Menu.buildFromTemplate(menuTemplate({ platform: process.platform, appName: app.name, update: updater.state, onUpdate: () => void updates.choose(), onSettings: () => openSettings(), onWhatsNew: () => openWhatsNew() })),
   );
 }
 

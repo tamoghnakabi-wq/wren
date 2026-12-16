@@ -20,6 +20,7 @@ const Schema = z.object({
       notifyOnComplete: z.boolean(),
       notifyOnApproval: z.boolean(),
       resumeAfterLimits: z.boolean(),
+      seenVersion: z.string().regex(/^\d+\.\d+\.\d+$/).max(32),
     })
     .partial()
     .optional(),

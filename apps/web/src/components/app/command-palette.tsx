@@ -1,12 +1,13 @@
 'use client';
 
 import { usePathname, useRouter } from 'next/navigation';
-import { Archive, CalendarClock, CornerDownLeft, FolderOpen, Forward, Gauge, Home, Inbox, Keyboard, LayoutGrid, ListChecks, MessageSquare, Pause, Plug, Plus, Search, Settings, Square, Target, type LucideIcon } from 'lucide-react';
+import { Archive, CalendarClock, CornerDownLeft, FolderOpen, Forward, Gauge, Home, Inbox, Keyboard, LayoutGrid, ListChecks, MessageSquare, Pause, Plug, Plus, Search, Settings, Sparkles, Square, Target, type LucideIcon } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AgentAvatar } from '../agent-avatar';
 import { cx, Spinner, timeAgo } from '../ui';
 import { useApp } from './provider';
 import { openShortcuts } from './shortcuts';
+import { openWhatsNew } from './whats-new';
 import { StatusPill } from './status';
 import { api } from '@/lib/client/api';
 import { supabase } from '@/lib/client/supabase';
@@ -215,6 +216,8 @@ function Palette({ onClose }: { onClose: () => void }) {
         lead: <Icon icon={MessageSquare} />,
         trail: <span className="text-[12px] whitespace-nowrap text-faint">{timeAgo(m.at)}</span>,
       });
+    if (!query || matches('What’s new', 'whats new changelog updates release notes fixes version'))
+      out.push({ key: 'whats-new', group: 'Help', title: <Marked text="What’s new" words={words} />, lead: <Icon icon={Sparkles} />, run: openWhatsNew });
     if (!query || matches('Keyboard shortcuts', 'keys hotkeys help'))
       out.push({ key: 'shortcuts', group: 'Help', title: <Marked text="Keyboard shortcuts" words={words} />, lead: <Icon icon={Keyboard} />, trail: <kbd className="font-sans text-[11px] text-faint">?</kbd>, run: openShortcuts });
     return out;

@@ -12,16 +12,17 @@ export function updateMenuItem(u: UpdateState): { label: string; enabled: boolea
   return { label: 'Check for Updates…', enabled: true };
 }
 
-export function menuTemplate(o: { platform: NodeJS.Platform; appName: string; update: UpdateState; onUpdate: () => void; onSettings: () => void }): MenuItemConstructorOptions[] {
+export function menuTemplate(o: { platform: NodeJS.Platform; appName: string; update: UpdateState; onUpdate: () => void; onSettings: () => void; onWhatsNew?: () => void }): MenuItemConstructorOptions[] {
   // Wren updates itself on macOS and Windows only.
   const updates = o.platform === 'darwin' || o.platform === 'win32';
   const u = updateMenuItem(o.update);
   const update: MenuItemConstructorOptions[] = updates ? [{ id: 'update', label: u.label, enabled: u.enabled, click: () => o.onUpdate() }] : [];
+  const whatsNew: MenuItemConstructorOptions[] = o.onWhatsNew ? [{ id: 'whats-new', label: 'What’s New…', click: () => o.onWhatsNew!() }] : [];
   const settings: MenuItemConstructorOptions = { id: 'settings', label: 'Settings…', accelerator: 'CmdOrCtrl+,', click: () => o.onSettings() };
   const sep: MenuItemConstructorOptions = { type: 'separator' };
   if (o.platform === 'darwin') {
     return [
-      { label: o.appName, submenu: [{ role: 'about' }, ...update, sep, settings, sep, { role: 'services' }, sep, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, sep, { role: 'quit' }] },
+      { label: o.appName, submenu: [{ role: 'about' }, ...update, ...whatsNew, sep, settings, sep, { role: 'services' }, sep, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, sep, { role: 'quit' }] },
       { role: 'fileMenu' },
       { role: 'editMenu' },
       { role: 'viewMenu' },
@@ -33,7 +34,7 @@ export function menuTemplate(o: { platform: NodeJS.Platform; appName: string; up
     { role: 'editMenu' },
     { role: 'viewMenu' },
     { role: 'windowMenu' },
-    { label: 'Help', submenu: [...update, ...(updates ? [sep] : []), { role: 'about' }] },
+    { label: 'Help', submenu: [...update, ...whatsNew, ...(updates || whatsNew.length ? [sep] : []), { role: 'about' }] },
   ];
 }
 
