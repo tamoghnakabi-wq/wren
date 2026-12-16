@@ -14,6 +14,7 @@ import { PageCard } from './page-frame';
 import { CodeText } from '@/components/app/code-text';
 import { ANSWER_EVENT, type AnswerDetail } from './composer-events';
 import { isSafeSegment, isUuid } from '@/lib/markdown-rules';
+import { formatFullTime, formatMessageTime } from '@/lib/client/message-time';
 import { askOptions } from '@wren/core/goals';
 
 const TOOL_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
@@ -136,7 +137,7 @@ function group(events: EventRow[]): Item[] {
   return items;
 }
 
-export function Timeline({ events, agent, engineLabel, approvals, working, waitingFor, stoppedRuns, endedRuns, cleaningRuns }: { events: EventRow[]; agent?: { name: string; icon: string; color: string }; engineLabel?: string; approvals: Approval[]; working: boolean; /** The (offline) computer a queued task waits for. */ waitingFor?: string; stoppedRuns?: string[]; endedRuns?: string[]; /** Ended runs whose commands aren't confirmed stopped yet. */ cleaningRuns?: string[] }) {
+export function Timeline({ events, agent, engineLabel, approvals, working, waitingFor, stoppedRuns, endedRuns, cleaningRuns, onEditMessage }: { events: EventRow[]; agent?: { name: string; icon: string; color: string }; engineLabel?: string; approvals: Approval[]; working: boolean; /** The (offline) computer a queued task waits for. */ waitingFor?: string; stoppedRuns?: string[]; endedRuns?: string[]; /** Ended runs whose commands aren't confirmed stopped yet. */ cleaningRuns?: string[]; onEditMessage?: (seq: number, text: string) => Promise<void> }) {
   const stoppedKey = (stoppedRuns ?? []).join(',');
   const endedKey = (endedRuns ?? []).join(',');
   const cleaningKey = (cleaningRuns ?? []).join(',');
@@ -159,7 +160,15 @@ export function Timeline({ events, agent, engineLabel, approvals, working, waiti
       {items.map((it, i) => {
         switch (it.kind) {
           case 'user':
-            return <UserBubble key={it.ev.id} ev={it.ev} />;
+            return (
+              <UserBubble
+                key={it.ev.id}
+                ev={it.ev}
+                working={working}
+                hasFollowing={i < items.length - 1}
+                onEdit={onEditMessage}
+              />
+            );
           case 'assistant':
             return <AssistantTurn key={it.ev.id} ev={it.ev} tools={it.tools} agent={agent} approvals={approvals} thinkingEv={it.streaming} />;
           case 'tools':
@@ -234,29 +243,177 @@ function QuietFor({ at, thinking, asking }: { at?: string; thinking: boolean; /*
   );
 }
 
-function UserBubble({ ev }: { ev: EventRow }) {
+function UserBubble({
+  ev,
+  working,
+  hasFollowing,
+  onEdit,
+}: {
+  ev: EventRow;
+  working: boolean;
+  hasFollowing: boolean;
+  onEdit?: (seq: number, text: string) => Promise<void>;
+}) {
+  const toast = useToast();
   const text = String(ev.data.text ?? '').replace(/\n\n\[Attached files: [^\]]*\]$/, '');
   const atts = ((ev.data.attachments as { artifactId: string; name: string; mime: string; size: number }[] | undefined) ?? []).filter((a) => isUuid(a.artifactId));
   const answered = !!ev.data.answersCallId;
+  const edited = ev.data.edited === true;
+  const canEdit = !!onEdit && !answered;
+
+  const [copied, setCopied] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(text);
+  const [saving, setSaving] = useState(false);
+  const editorRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    if (!editing) return;
+    const el = editorRef.current;
+    if (!el) return;
+    el.focus();
+    el.setSelectionRange(el.value.length, el.value.length);
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 240)}px`;
+  }, [editing]);
+
+  const startEdit = () => {
+    if (working || !canEdit) return;
+    setDraft(text);
+    setEditing(true);
+  };
+
+  const submitEdit = async () => {
+    if (!onEdit || saving) return;
+    const trimmed = draft.trim();
+    if (!trimmed && !atts.length) return;
+    if (trimmed === text.trim()) {
+      setEditing(false);
+      return;
+    }
+    setSaving(true);
+    try {
+      await onEdit(ev.seq, trimmed);
+      setEditing(false);
+    } catch (e) {
+      toast((e as Error).message || 'Could not edit message.', 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const timeLabel = formatMessageTime(ev.created_at);
+  const fullTime = formatFullTime(ev.created_at);
+
   return (
-    <div className="flex scroll-mt-24 justify-end" data-seq={ev.seq}>
-      <div className="max-w-[85%] sm:max-w-[75%]">
+    <div className="group/user flex scroll-mt-24 justify-end" data-seq={ev.seq}>
+      <div className={cx('flex flex-col items-end', editing ? 'w-full max-w-[92%] sm:max-w-[82%]' : 'max-w-[85%] sm:max-w-[75%]')}>
         {answered && <p className="mb-1 text-right text-[11.5px] text-faint">Your answer</p>}
-        <div className="rounded-[20px] rounded-br-md bg-primary px-4 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap text-primary-fg">{text}</div>
-        {atts.length > 0 && (
-          <div className="mt-1.5 flex flex-wrap justify-end gap-1.5">
-            {atts.map((a) =>
-              a.mime.startsWith('image/') ? (
-                <a key={a.artifactId} href={`/api/files/${a.artifactId}`} target="_blank" rel="noreferrer">
-                  <img src={`/api/files/${a.artifactId}`} alt={a.name} className="h-20 w-20 rounded-xl border border-border object-cover" />
-                </a>
-              ) : (
-                <a key={a.artifactId} href={`/api/files/${a.artifactId}?download`} className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1 text-[12.5px]">
-                  <FileText className="h-3.5 w-3.5" /> {a.name} <span className="text-faint">{formatBytes(a.size)}</span>
-                </a>
-              ),
-            )}
+        {editing ? (
+          <div className="w-full rounded-2xl border border-border-strong bg-surface p-3 shadow-card">
+            <textarea
+              ref={editorRef}
+              value={draft}
+              disabled={saving}
+              rows={2}
+              aria-label="Edit message"
+              onChange={(e) => {
+                setDraft(e.target.value);
+                e.currentTarget.style.height = 'auto';
+                e.currentTarget.style.height = `${Math.min(e.currentTarget.scrollHeight, 240)}px`;
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape' && !saving) {
+                  e.preventDefault();
+                  setEditing(false);
+                } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                  e.preventDefault();
+                  void submitEdit();
+                }
+              }}
+              className="w-full resize-none bg-transparent text-[15px] leading-relaxed text-text placeholder:text-faint focus:outline-none"
+            />
+            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2.5">
+              <span className="text-[12px] text-faint">
+                {hasFollowing ? 'Re-runs the conversation from this message.' : 'Updates and re-runs this message.'}
+              </span>
+              <div className="ml-auto flex items-center gap-1.5">
+                <Button size="sm" variant="ghost" disabled={saving} onClick={() => setEditing(false)}>
+                  Cancel
+                </Button>
+                <Button
+                  size="sm"
+                  loading={saving}
+                  disabled={(!draft.trim() && !atts.length) || draft.trim() === text.trim()}
+                  onClick={() => void submitEdit()}
+                >
+                  Save &amp; send
+                </Button>
+              </div>
+            </div>
           </div>
+        ) : (
+          <>
+            {text && <div className="rounded-[20px] rounded-br-md bg-primary px-4 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap text-primary-fg">{text}</div>}
+            {atts.length > 0 && (
+              <div className="mt-1.5 flex flex-wrap justify-end gap-1.5">
+                {atts.map((a) =>
+                  a.mime.startsWith('image/') ? (
+                    <a key={a.artifactId} href={`/api/files/${a.artifactId}`} target="_blank" rel="noreferrer">
+                      <img src={`/api/files/${a.artifactId}`} alt={a.name} className="h-20 w-20 rounded-xl border border-border object-cover" />
+                    </a>
+                  ) : (
+                    <a key={a.artifactId} href={`/api/files/${a.artifactId}?download`} className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1 text-[12.5px]">
+                      <FileText className="h-3.5 w-3.5" /> {a.name} <span className="text-faint">{formatBytes(a.size)}</span>
+                    </a>
+                  ),
+                )}
+              </div>
+            )}
+            <div className="mt-1 flex items-center justify-end gap-0.5 text-[11.5px] text-faint">
+              <div className="flex items-center gap-0.5 transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/user:opacity-100 [@media(hover:hover)]:group-focus-within/user:opacity-100">
+                {text && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(text);
+                        setCopied(true);
+                        setTimeout(() => setCopied(false), 1600);
+                      } catch {
+                        /* clipboard unavailable */
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-faint transition-colors hover:bg-bg-subtle hover:text-text"
+                    title={copied ? 'Copied' : 'Copy message'}
+                    aria-label={copied ? 'Copied' : 'Copy message'}
+                  >
+                    {copied ? <Check className="h-3.5 w-3.5 text-success" aria-hidden /> : <Copy className="h-3.5 w-3.5" aria-hidden />}
+                    <span className="sr-only sm:not-sr-only">{copied ? 'Copied' : 'Copy'}</span>
+                  </button>
+                )}
+                {canEdit && (
+                  <button
+                    type="button"
+                    disabled={working}
+                    onClick={startEdit}
+                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-faint transition-colors hover:bg-bg-subtle hover:text-text disabled:cursor-not-allowed disabled:opacity-40"
+                    title={working ? 'Stop the task before editing' : 'Edit message'}
+                    aria-label="Edit message"
+                  >
+                    <Pencil className="h-3.5 w-3.5" aria-hidden />
+                    <span className="sr-only sm:not-sr-only">Edit</span>
+                  </button>
+                )}
+              </div>
+              {edited && <span className="pl-1 text-[11.5px] text-faint">Edited{timeLabel ? ' ·' : ''}</span>}
+              {timeLabel && (
+                <time dateTime={ev.created_at} title={fullTime} className="px-1 text-[11.5px] text-faint tabular-nums">
+                  {timeLabel}
+                </time>
+              )}
+            </div>
+          </>
         )}
       </div>
     </div>
@@ -285,7 +442,16 @@ function AssistantTurn({ ev, tools, agent, approvals, thinkingEv }: { ev: EventR
         {text && (
           <div className={cx('group/answer relative', failed && 'opacity-60')} data-answer={streaming || failed ? undefined : ''}>
             <Markdown>{text + (streaming ? ' ▍' : '')}</Markdown>
-            {!streaming && !failed && <CopyButton text={text} />}
+            {!streaming && !failed && (
+              <div className="mt-1.5 flex items-center gap-2">
+                <CopyButton text={text} />
+                {ev.created_at && (
+                  <time dateTime={ev.created_at} title={formatFullTime(ev.created_at)} className="text-[11.5px] text-faint tabular-nums transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/answer:opacity-100 [@media(hover:hover)]:group-focus-within/answer:opacity-100">
+                    {formatMessageTime(ev.created_at)}
+                  </time>
+                )}
+              </div>
+            )}
           </div>
         )}
         {failed && !text && <p className="text-sm text-faint">The model call failed.</p>}
@@ -313,7 +479,7 @@ function CopyButton({ text }: { text: string }) {
           /* clipboard unavailable */
         }
       }}
-      className="mt-1.5 inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[12px] text-faint transition-[opacity,color,background-color] hover:bg-bg-subtle hover:text-text focus-visible:opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/answer:opacity-100"
+      className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[12px] text-faint transition-[opacity,color,background-color] hover:bg-bg-subtle hover:text-text focus-visible:opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/answer:opacity-100 [@media(hover:hover)]:group-focus-within/answer:opacity-100"
       aria-label={copied ? 'Copied' : 'Copy answer'}
     >
       {copied ? <Check className="h-3.5 w-3.5 text-success" aria-hidden /> : <Copy className="h-3.5 w-3.5" aria-hidden />}

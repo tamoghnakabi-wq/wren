@@ -14,6 +14,7 @@ vi.mock('@/components/app/code-text', () => import('../src/components/app/code-t
 vi.mock('@/lib/cx', () => import('../src/lib/cx'));
 vi.mock('@/lib/characters', () => import('../src/lib/characters'));
 vi.mock('@/lib/markdown-rules', () => import('../src/lib/markdown-rules'));
+vi.mock('@/lib/client/message-time', () => import('../src/lib/client/message-time'));
 vi.mock('@/lib/client/api', () => ({ api: async () => ({}) }));
 vi.mock('@/lib/client/desktop', () => import('../src/lib/client/desktop'));
 vi.mock('@/components/ui', () => import('../src/components/ui'));

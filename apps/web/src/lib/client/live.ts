@@ -108,7 +108,7 @@ function watchAuth() {
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export function useLive<T extends object = any>(o: LiveOptions): { rows: T[]; loading: boolean; error: string | null; reload: () => void } {
+export function useLive<T extends object = any>(o: LiveOptions): { rows: T[]; loading: boolean; error: string | null; reload: () => void; reset: () => void } {
   const key = JSON.stringify(o);
   // Bind rows/loading/error to the query key so a key change never reads or caches rows under the wrong key.
   const [state, setState] = useState<{ key: string; rows: T[]; loading: boolean; error: string | null }>(() => ({
@@ -119,6 +119,12 @@ export function useLive<T extends object = any>(o: LiveOptions): { rows: T[]; lo
   }));
   const [nonce, setNonce] = useState(0);
   const reload = useCallback(() => setNonce((n) => n + 1), []);
+  /** Clears cached rows for this query and refetches from scratch (used when rows are rewound/deleted in bulk). */
+  const reset = useCallback(() => {
+    lastRows.delete(key);
+    preloaded.delete(key);
+    setNonce((n) => n + 1);
+  }, [key]);
 
   const cached = lastRows.get(key) as T[] | undefined;
   const rows = state.key === key ? state.rows : (cached ?? []);
@@ -303,5 +309,5 @@ export function useLive<T extends object = any>(o: LiveOptions): { rows: T[]; lo
     };
   }, [key, nonce]);
 
-  return { rows, loading, error, reload };
+  return { rows, loading, error, reload, reset };
 }

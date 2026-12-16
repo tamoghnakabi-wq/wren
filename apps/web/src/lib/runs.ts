@@ -2,6 +2,7 @@ import {
   approvalRule,
   cleanSteps,
   DESKTOP_ONLY_SOURCES,
+  ENGINE_SOURCES,
   runContext,
   type AgentAnswer,
   type AgentTools,
@@ -195,6 +196,123 @@ export async function startTask(i: StartTaskInput): Promise<{ sessionId: string;
   }
   await kickRun(created.runId);
   return { sessionId: created.sessionId, runId: created.runId, continued: false };
+}
+
+/**
+ * Edit an earlier user message in place: rewinds the session's events from `seq` onward, preserves any
+ * original attachments on that message, and starts a new run with the edited text. For CLI engines
+ * (Claude Code, Codex, Grok Build, OpenCode), editing after earlier turns clears prior `resumeId`
+ * reasoning events and seeds the fresh engine thread with a transcript of the kept earlier turns.
+ */
+export async function editSessionMessage(i: {
+  userId: string;
+  sessionId: string;
+  seq: number;
+  text: string;
+}): Promise<{ sessionId: string; runId: string }> {
+  const sql = db();
+  const [session] = await sql`select id, agent_id, title, runtime, device_id from public.sessions where id = ${i.sessionId} and user_id = ${i.userId}`;
+  if (!session) throw new HttpError(404, 'Task not found.', 'not_found');
+  const [agent] = await sql`select * from public.agents where id = ${session.agent_id} and user_id = ${i.userId} and archived_at is null`;
+  if (!agent) throw new HttpError(404, 'Agent not found.', 'not_found');
+  const text = i.text.trim().slice(0, 20000);
+
+  const modelRef = agent.model as ModelRef;
+  if (!modelRef?.source || !modelRef?.model) throw new HttpError(400, 'Choose a model for this agent first.', 'no_model');
+  if (modelRef.source === 'platform') {
+    const [owner] = await sql`select email from public.profiles where id = ${i.userId}`;
+    assertPlatformAllowed({ email: owner?.email ?? '' });
+  }
+  let runtime: Runtime = (session.runtime as Runtime) ?? agent.runtime;
+  if (DESKTOP_ONLY_SOURCES.includes(modelRef.source) && modelRef.source !== 'chatgpt') runtime = 'desktop';
+  let deviceId: string | null = null;
+  let device: { id: string; name: string; platform: string; policy: Record<string, unknown>; last_seen_at: Date | null } | undefined;
+  if (runtime === 'desktop') {
+    const wanted = (session.device_id as string | null) ?? agent.device_id;
+    const rows = wanted
+      ? await sql`select id, name, platform, policy, last_seen_at from public.devices where id = ${wanted} and user_id = ${i.userId} and revoked_at is null`
+      : await sql`select id, name, platform, policy, last_seen_at from public.devices where user_id = ${i.userId} and revoked_at is null order by last_seen_at desc nulls last limit 1`;
+    if (!rows.length && wanted) throw new HttpError(400, 'The computer this agent uses isn’t linked any more. Choose another computer in the agent’s settings, or link it again from the desktop app.', 'no_device');
+    if (!rows.length) throw new HttpError(400, 'This agent runs on your computer, but no desktop app is linked. Install Wren for Mac or Windows and link it.', 'no_device');
+    device = rows[0] as typeof device;
+    deviceId = device!.id;
+  }
+
+  const [profile] = await sql`select timezone from public.profiles where id = ${i.userId}`;
+  const memories = agent.memory_enabled ? await sql`select id, content from public.agent_memories where agent_id = ${agent.id} order by created_at` : [];
+  const [goal] = await sql`select title, details, steps, status, note from public.goals where session_id = ${i.sessionId} and user_id = ${i.userId}`;
+
+  const created = await taskTx(async (tx) => {
+    const [live] = await tx`select id from public.agents where id = ${agent.id} and archived_at is null for share`;
+    if (!live) throw new HttpError(404, 'Agent not found.', 'not_found');
+    if (deviceId) {
+      const [linked] = await tx`select id from public.devices where id = ${deviceId} and revoked_at is null for share`;
+      if (!linked) throw new HttpError(400, 'That computer was unlinked. Link it again in the desktop app, or choose another.', 'no_device');
+    }
+    const [lockedSession] = await tx`select id, title from public.sessions where id = ${i.sessionId} and user_id = ${i.userId} for no key update`;
+    if (!lockedSession) throw new HttpError(404, 'Task not found.', 'not_found');
+    const [active] = await tx`select id from public.runs where session_id = ${i.sessionId} and status in ('queued', 'running', 'waiting', 'paused') limit 1`;
+    if (active) throw new HttpError(409, 'Stop the task before editing a message.', 'conflict');
+
+    const [target] = await tx`select id, seq, data from public.events where session_id = ${i.sessionId} and user_id = ${i.userId} and seq = ${i.seq} and type = 'message' limit 1`;
+    const targetData = (target?.data ?? {}) as Record<string, unknown>;
+    if (!target || targetData.role !== 'user') throw new HttpError(404, 'Message not found.', 'not_found');
+    if (targetData.answersCallId) throw new HttpError(400, 'Answers to an agent’s question can’t be edited.', 'invalid');
+
+    const atts = Array.isArray(targetData.attachments)
+      ? (targetData.attachments as { artifactId: string; name: string; mime: string; size: number }[])
+      : [];
+    if (!text && !atts.length) throw new HttpError(400, 'Say what the agent should do.', 'invalid');
+    const imageRefs = atts.filter((a) => a.mime?.startsWith('image/')).map((a) => ({ artifactId: a.artifactId, mime: a.mime }));
+    const attachNote = atts.length ? `\n\n[Attached files: ${atts.map((a) => a.name).join(', ')}]` : '';
+
+    const earlier = await tx`select type, status, data from public.events where session_id = ${i.sessionId} and user_id = ${i.userId} and seq < ${i.seq} order by seq asc`;
+    const isFirstUser = !earlier.some((e) => e.type === 'message' && (e.data as Record<string, unknown>)?.role === 'user');
+    const isEngine = ENGINE_SOURCES.includes(modelRef.source);
+    let handoff: { fromAgent: string; title: string; transcript: string } | undefined;
+    if (isEngine && earlier.length > 0) {
+      const transcript = handoffTranscript(
+        earlier.map((e) => ({ type: String(e.type), status: e.status as string | null, data: (e.data ?? {}) as Record<string, unknown> })),
+        String(agent.name),
+      );
+      if (transcript) handoff = { fromAgent: String(agent.name), title: String(lockedSession.title ?? ''), transcript };
+      // Drop earlier CLI resume cursors so the engine starts a clean thread without the deleted later turns.
+      await tx`delete from public.events where session_id = ${i.sessionId} and user_id = ${i.userId} and type = 'reasoning'`;
+    }
+
+    await tx`delete from public.events where session_id = ${i.sessionId} and user_id = ${i.userId} and seq >= ${i.seq}`;
+
+    const context = runContext({
+      now: new Date(),
+      timezone: profile?.timezone ?? 'UTC',
+      runtime,
+      deviceName: device?.name,
+      platform: device?.platform,
+      allowedFolders: (device?.policy?.folders as string[] | undefined) ?? undefined,
+      memories: memories.map((m) => ({ id: String(m.id), content: m.content })),
+      trigger: 'user',
+      handoff,
+      playbook: typeof agent.playbook === 'string' ? agent.playbook : undefined,
+      goal: goal ? { title: goal.title, details: goal.details, steps: cleanSteps(goal.steps), status: goal.status, note: goal.note || undefined } : undefined,
+    });
+    const msg = { role: 'user', text: text + attachNote, images: imageRefs, attachments: atts, edited: true, context };
+
+    const [run] = await tx`
+      insert into public.runs (user_id, agent_id, session_id, status, runtime, device_id, trigger, model)
+      values (${i.userId}, ${agent.id}, ${i.sessionId}, 'queued', ${runtime}, ${deviceId}, 'user', ${tx.json(modelRef as unknown as Json)})
+      returning id`;
+    await tx`insert into public.events (user_id, session_id, run_id, type, status, data) values (${i.userId}, ${i.sessionId}, ${run.id}, 'message', 'done', ${tx.json(msg as unknown as Json)})`;
+
+    const oldClean = String(targetData.text ?? '').replace(/\n\n\[Attached files: [^\n]*\]$/, '').trim();
+    const oldDefaultTitle = (oldClean.split('\n')[0] || 'New task').slice(0, 80);
+    const nextTitle = isFirstUser && lockedSession.title === oldDefaultTitle ? (text.split('\n')[0] || 'New task').slice(0, 80) : String(lockedSession.title);
+    await tx`update public.sessions set title = ${nextTitle}, status = 'queued', runtime = ${runtime}, device_id = ${deviceId}, last_event_at = now() where id = ${i.sessionId}`;
+    return { runId: run.id as string };
+  });
+
+  await sql`update public.agents set last_active_at = now() where id = ${agent.id}`.catch(() => {});
+  await kickRun(created.runId);
+  return { sessionId: i.sessionId, runId: created.runId };
 }
 
 /**

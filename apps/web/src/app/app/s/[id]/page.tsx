@@ -230,6 +230,16 @@ function SessionView() {
     };
   }, []);
 
+  const editMessage = async (seq: number, text: string) => {
+    await api(`/api/sessions/${id}/edit`, { body: { seq, text } });
+    setOlder((o) => (o.session === id ? { ...o, rows: o.rows.filter((e) => e.seq < seq) } : o));
+    stick.current = true;
+    setAwayFromBottom(false);
+    eventsLive.reset();
+    runs.reload();
+    session.reload();
+  };
+
   const archive = async () => {
     if (!s) return;
     const set = async (archived: boolean) => api(`/api/sessions/${id}`, { method: 'PATCH', body: { archived } });
@@ -696,7 +706,7 @@ function SessionView() {
               {events.loading ? (
                 <TimelineSkeleton />
               ) : (
-                <Timeline events={events.rows} agent={agent} engineLabel={sourceInfo(run?.model?.source ?? agent?.model?.source)?.label} approvals={sessionApprovals} working={working} waitingFor={waitingForComputer ? (device?.name ?? 'your computer') : undefined} stoppedRuns={runs.rows.filter((r) => r.status === 'cancelled').map((r) => r.id)} endedRuns={runs.rows.filter((r) => ['completed', 'failed', 'cancelled'].includes(r.status)).map((r) => r.id)} cleaningRuns={runs.rows.filter((r) => r.cleanup_pending).map((r) => r.id)} />
+                <Timeline events={events.rows} agent={agent} engineLabel={sourceInfo(run?.model?.source ?? agent?.model?.source)?.label} approvals={sessionApprovals} working={working} waitingFor={waitingForComputer ? (device?.name ?? 'your computer') : undefined} stoppedRuns={runs.rows.filter((r) => r.status === 'cancelled').map((r) => r.id)} endedRuns={runs.rows.filter((r) => ['completed', 'failed', 'cancelled'].includes(r.status)).map((r) => r.id)} cleaningRuns={runs.rows.filter((r) => r.cleanup_pending).map((r) => r.id)} onEditMessage={agent && !s.parent_session_id ? editMessage : undefined} />
               )}
               {run?.status === 'failed' && run.error && !events.rows.some((e) => e.type === 'status' && e.data.text === run.error) && <p className="mt-4 text-center text-sm text-danger">{run.error}</p>}
             </div>
