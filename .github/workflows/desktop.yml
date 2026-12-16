@@ -41,6 +41,23 @@ jobs:
       - run: npm ci
       - run: node scripts/package.mjs mac
         working-directory: apps/desktop
+        env:
+          MAC_SIGN_CERT_P12: ${{ secrets.MAC_SIGN_CERT_P12 }}
+          MAC_SIGN_CERT_PASSWORD: ${{ secrets.MAC_SIGN_CERT_PASSWORD }}
+      - name: Verify macOS code signature
+        env:
+          HAS_MAC_SIGN_CERT: ${{ secrets.MAC_SIGN_CERT_P12 != '' }}
+        run: |
+          if [ "$HAS_MAC_SIGN_CERT" = "true" ]; then
+            for app in ./apps/desktop/release/*/Wren.app; do
+              echo "Verifying $app"
+              INFO=$(codesign -dvv --requirements - "$app" 2>&1)
+              echo "$INFO"
+              echo "$INFO" | grep -q "Authority=" || { echo "Expected persistent certificate Authority on $app"; exit 1; }
+              echo "$INFO" | grep -qE 'certificate (root|leaf) = H"[0-9a-f]{40}"' || { echo "Expected stable certificate Designated Requirement on $app"; exit 1; }
+              codesign --verify --deep --strict --verbose=2 "$app"
+            done
+          fi
       - name: Self-test the packaged app
         run: |
           ./apps/desktop/release/mac-arm64/Wren.app/Contents/MacOS/Wren --selftest

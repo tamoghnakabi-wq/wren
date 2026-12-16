@@ -5,6 +5,7 @@
 import { execSync } from 'node:child_process';
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { stripSigningEnv } from './mac-sign.mjs';
 
 const target = process.argv[2] ?? (process.platform === 'win32' ? 'win' : 'mac');
 const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
@@ -13,7 +14,8 @@ const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
 // from the first desktop build until 0.1.40: every release shipped that, whatever package.json said.
 const electron = createRequire(import.meta.url)('electron/package.json').version;
 if (electron !== pkg.devDependencies.electron) throw new Error(`Electron ${electron} is installed but package.json asks for ${pkg.devDependencies.electron}: run npm install`);
-execSync('node scripts/build.mjs', { stdio: 'inherit' });
+const cleanEnv = stripSigningEnv(process.env);
+execSync('node scripts/build.mjs', { stdio: 'inherit', env: cleanEnv });
 rmSync('app', { recursive: true, force: true });
 mkdirSync('app/build', { recursive: true });
 cpSync('dist-electron', 'app/dist-electron', { recursive: true });
@@ -22,6 +24,6 @@ writeFileSync(
   'app/package.json',
   JSON.stringify({ name: 'wren', productName: 'Wren', version: pkg.version, description: pkg.description, author: pkg.author, license: pkg.license, main: 'dist-electron/main.js', dependencies: pkg.dependencies }, null, 2),
 );
-execSync('npm install --omit=dev --no-audit --no-fund --no-package-lock', { cwd: 'app', stdio: 'inherit' });
+execSync('npm install --omit=dev --no-audit --no-fund --no-package-lock --ignore-scripts', { cwd: 'app', stdio: 'inherit', env: cleanEnv });
 const extra = process.argv.slice(3).join(' ');
 execSync(`npx electron-builder --${target} --publish never --config electron-builder.json -c.electronVersion=${electron} ${extra}`, { stdio: 'inherit', env: { ...process.env, CSC_IDENTITY_AUTO_DISCOVERY: 'false' } });
