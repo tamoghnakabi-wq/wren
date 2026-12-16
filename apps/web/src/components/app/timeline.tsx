@@ -1,6 +1,6 @@
 'use client';
 
-import { AlertTriangle, ArrowDownUp, Bell, NotebookPen, Target, Brain, CalendarClock, Camera, Check, ChevronRight, CircleHelp, CircleX, Code2, Copy, ExternalLink, Eye, EyeOff, FileText, FolderTree, Globe, Hand, Info, KeyRound, Keyboard, LayoutTemplate, ListChecks, Loader2, MessagesSquare, Monitor, MousePointerClick, Pencil, Plug, Search, Share2, Terminal, Undo2, X } from 'lucide-react';
+import { AlertTriangle, ArrowDownUp, Bell, NotebookPen, Target, Brain, CalendarClock, Camera, Check, ChevronRight, CircleHelp, CircleX, Code2, Copy, Download, ExternalLink, Eye, EyeOff, FileText, FolderTree, Globe, Hand, Info, KeyRound, Keyboard, LayoutTemplate, ListChecks, Loader2, MessagesSquare, Monitor, MousePointerClick, Pencil, Plug, RotateCcw, Search, Share2, Terminal, Undo2, X } from 'lucide-react';
 import Link from 'next/link';
 import { GithubMark as Github } from '../brand';
 import { createContext, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
@@ -15,6 +15,7 @@ import { CodeText } from '@/components/app/code-text';
 import { ANSWER_EVENT, type AnswerDetail } from './composer-events';
 import { isSafeSegment, isUuid } from '@/lib/markdown-rules';
 import { formatFullTime, formatMessageTime } from '@/lib/client/message-time';
+import { lastVisibleEvent, SETTLE_GRACE_MS, streamingMarkdown, thinkingMode } from '@/lib/client/timeline-state';
 import { askOptions } from '@wren/core/goals';
 
 const TOOL_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
@@ -87,8 +88,10 @@ const itemRuns = (it: Item): (string | null | undefined)[] =>
  * never reported how it went (a crash, or history an engine replayed): it shows "Didn't finish" rather than
  * spinning forever, and "Stopping…" while the run's commands aren't confirmed stopped (W-119).
  */
+type LightboxImage = { url: string; name: string };
 const EndedRuns = createContext<Map<string, 'ended' | 'stopping'>>(new Map());
 const EngineLabel = createContext<string>('the CLI');
+const OpenLightbox = createContext<((img: LightboxImage) => void) | null>(null);
 
 function markStopped(items: Item[], stopped: Set<string>): Item[] {
   if (!stopped.size) return items;
@@ -137,7 +140,29 @@ function group(events: EventRow[]): Item[] {
   return items;
 }
 
-export function Timeline({ events, agent, engineLabel, approvals, working, waitingFor, stoppedRuns, endedRuns, cleaningRuns, onEditMessage }: { events: EventRow[]; agent?: { name: string; icon: string; color: string }; engineLabel?: string; approvals: Approval[]; working: boolean; /** The (offline) computer a queued task waits for. */ waitingFor?: string; stoppedRuns?: string[]; endedRuns?: string[]; /** Ended runs whose commands aren't confirmed stopped yet. */ cleaningRuns?: string[]; onEditMessage?: (seq: number, text: string) => Promise<void> }) {
+function findRegenerateTarget(items: Item[]): { assistantId: string; seq: number; text: string } | null {
+  let lastAssistantIndex = -1;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const it = items[i];
+    if (it.kind === 'user') return null; // a newer user message already follows
+    if (it.kind === 'assistant' && String(it.ev.data.text ?? '').trim() && it.ev.status !== 'streaming' && it.ev.status !== 'failed') {
+      lastAssistantIndex = i;
+      break;
+    }
+  }
+  const lastAssistant = items[lastAssistantIndex];
+  if (!lastAssistant || lastAssistant.kind !== 'assistant') return null;
+  for (let i = lastAssistantIndex - 1; i >= 0; i--) {
+    const it = items[i];
+    if (it.kind !== 'user') continue;
+    if (it.ev.data.answersCallId || it.ev.status === 'sending' || it.ev.data.pending) return null;
+    const cleanText = String(it.ev.data.text ?? '').replace(/\n\n\[Attached files: [^\]]*\]$/, '');
+    return { assistantId: lastAssistant.ev.id, seq: it.ev.seq, text: cleanText };
+  }
+  return null;
+}
+
+export function Timeline({ events, agent, engineLabel, approvals, working, waitingFor, stoppedRuns, endedRuns, cleaningRuns, onEditMessage, onRegenerate }: { events: EventRow[]; agent?: { name: string; icon: string; color: string }; engineLabel?: string; approvals: Approval[]; working: boolean; /** The (offline) computer a queued task waits for. */ waitingFor?: string; stoppedRuns?: string[]; endedRuns?: string[]; /** Ended runs whose commands aren't confirmed stopped yet. */ cleaningRuns?: string[]; onEditMessage?: (seq: number, text: string) => Promise<void>; onRegenerate?: (seq: number, text: string) => Promise<void> }) {
   const stoppedKey = (stoppedRuns ?? []).join(',');
   const endedKey = (endedRuns ?? []).join(',');
   const cleaningKey = (cleaningRuns ?? []).join(',');
@@ -146,14 +171,36 @@ export function Timeline({ events, agent, engineLabel, approvals, working, waiti
     return new Map((endedKey ? endedKey.split(',') : []).map((id) => [id, cleaning.has(id) ? ('stopping' as const) : ('ended' as const)]));
   }, [endedKey, cleaningKey]);
   const items = useMemo(() => markStopped(group(events), new Set(stoppedKey ? stoppedKey.split(',') : [])), [events, stoppedKey]);
-  const last = events[events.length - 1];
-  const showThinking = working && !(last?.type === 'message' && last.status === 'streaming' && String(last.data.text ?? ''));
+  const lastVisible = useMemo(() => lastVisibleEvent(events), [events]);
+  const mode = useMemo(() => thinkingMode(events, { working, ended }), [events, working, ended]);
+  const [settledId, setSettledId] = useState<string | null>(null);
+  const [previewImg, setPreviewImg] = useState<LightboxImage | null>(null);
+  useEffect(() => {
+    if (mode !== 'settling' || !lastVisible) return;
+    const targetId = lastVisible.id;
+    const t = setTimeout(() => setSettledId(targetId), SETTLE_GRACE_MS);
+    return () => clearTimeout(t);
+  }, [mode, lastVisible]);
+  useEffect(() => {
+    if (!previewImg) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPreviewImg(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [previewImg]);
+  const showThinking = mode === 'show' || (mode === 'settling' && !!lastVisible && settledId === lastVisible.id);
   // Waiting for another agent's answer (task.ask_agent): working, through that agent. Only a run still going
   // counts: a step an ended run left open isn't what this task is doing now.
   const askingStep = events.find((e) => e.type === 'tool' && e.status === 'awaiting_agent' && !(e.run_id && ended.has(e.run_id)));
   const asking = askingStep ? String((askingStep.data as unknown as ToolData).ask?.agent || askingStep.data.args && (askingStep.data.args as Record<string, unknown>).agent || 'another agent') : undefined;
   const toolRunning = !!asking || events.some((e) => e.type === 'tool' && e.status === 'running' && !(e.run_id && ended.has(e.run_id)));
+
+  // Find the latest reply and its preceding user message so Regenerate can re-run it cleanly.
+  const regenerateTarget = onRegenerate && !working ? findRegenerateTarget(items) : null;
+
   return (
+    <OpenLightbox.Provider value={setPreviewImg}>
     <EngineLabel.Provider value={engineLabel || 'the CLI'}>
     <EndedRuns.Provider value={ended}>
     <div className="space-y-5">
@@ -170,7 +217,21 @@ export function Timeline({ events, agent, engineLabel, approvals, working, waiti
               />
             );
           case 'assistant':
-            return <AssistantTurn key={it.ev.id} ev={it.ev} tools={it.tools} agent={agent} approvals={approvals} thinkingEv={it.streaming} />;
+            return (
+              <AssistantTurn
+                key={it.ev.id}
+                ev={it.ev}
+                tools={it.tools}
+                agent={agent}
+                approvals={approvals}
+                thinkingEv={it.streaming}
+                onRegenerate={
+                  onRegenerate && regenerateTarget && regenerateTarget.assistantId === it.ev.id
+                    ? () => onRegenerate(regenerateTarget.seq, regenerateTarget.text)
+                    : undefined
+                }
+              />
+            );
           case 'tools':
             return (
               <div key={it.tools[0]?.id ?? `t${i}`} className="pl-11">
@@ -202,12 +263,45 @@ export function Timeline({ events, agent, engineLabel, approvals, working, waiti
       {showThinking && !waitingFor && (
         <div className="fade-in flex items-center gap-3 pl-1" role="status">
           {agent && <AgentAvatar icon={agent.icon} color={agent.color} size={32} mood={toolRunning ? 'working' : 'thinking'} seed={agent.name} />}
-          <QuietFor key={last ? `${last.id}:${last.updated_at}` : 'start'} at={last?.updated_at ?? last?.created_at} thinking={!toolRunning} asking={asking} />
+          <QuietFor key={lastVisible?.id ?? 'start'} at={lastVisible?.updated_at ?? lastVisible?.created_at} thinking={!toolRunning} asking={asking} />
         </div>
       )}
     </div>
+    {previewImg && (
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={previewImg.name}
+        onClick={() => setPreviewImg(null)}
+        className="fade-in fixed inset-0 z-50 flex flex-col items-center justify-center bg-black/80 p-4 backdrop-blur-xs"
+      >
+        <div className="relative flex max-h-[90vh] max-w-[92vw] flex-col items-center gap-3" onClick={(e) => e.stopPropagation()}>
+          <div className="flex w-full items-center justify-between gap-4 text-white">
+            <span className="truncate text-sm font-medium">{previewImg.name}</span>
+            <div className="flex shrink-0 items-center gap-2">
+              <a
+                href={`${previewImg.url}?download`}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-white/15 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-white/25"
+              >
+                <Download className="h-3.5 w-3.5" aria-hidden /> Download
+              </a>
+              <button
+                type="button"
+                onClick={() => setPreviewImg(null)}
+                aria-label="Close preview"
+                className="rounded-lg bg-white/15 p-1.5 text-white transition-colors hover:bg-white/25"
+              >
+                <X className="h-4 w-4" aria-hidden />
+              </button>
+            </div>
+          </div>
+          <img src={previewImg.url} alt={previewImg.name} className="max-h-[82vh] max-w-[92vw] rounded-xl border border-white/15 object-contain shadow-2xl" />
+        </div>
+      </div>
+    )}
     </EndedRuns.Provider>
     </EngineLabel.Provider>
+    </OpenLightbox.Provider>
   );
 }
 
@@ -255,11 +349,13 @@ function UserBubble({
   onEdit?: (seq: number, text: string) => Promise<void>;
 }) {
   const toast = useToast();
+  const openLightbox = useContext(OpenLightbox);
   const text = String(ev.data.text ?? '').replace(/\n\n\[Attached files: [^\]]*\]$/, '');
   const atts = ((ev.data.attachments as { artifactId: string; name: string; mime: string; size: number }[] | undefined) ?? []).filter((a) => isUuid(a.artifactId));
   const answered = !!ev.data.answersCallId;
+  const pending = ev.status === 'sending' || ev.data.pending === true;
   const edited = ev.data.edited === true;
-  const canEdit = !!onEdit && !answered;
+  const canEdit = !!onEdit && !answered && !pending;
 
   const [copied, setCopied] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -354,14 +450,20 @@ function UserBubble({
           </div>
         ) : (
           <>
-            {text && <div className="rounded-[20px] rounded-br-md bg-primary px-4 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap text-primary-fg">{text}</div>}
+            {text && <div className={cx('rounded-[20px] rounded-br-md bg-primary px-4 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap text-primary-fg transition-opacity', pending && 'opacity-75')}>{text}</div>}
             {atts.length > 0 && (
               <div className="mt-1.5 flex flex-wrap justify-end gap-1.5">
                 {atts.map((a) =>
                   a.mime.startsWith('image/') ? (
-                    <a key={a.artifactId} href={`/api/files/${a.artifactId}`} target="_blank" rel="noreferrer">
-                      <img src={`/api/files/${a.artifactId}`} alt={a.name} className="h-20 w-20 rounded-xl border border-border object-cover" />
-                    </a>
+                    <button
+                      key={a.artifactId}
+                      type="button"
+                      onClick={() => openLightbox?.({ url: `/api/files/${a.artifactId}`, name: a.name })}
+                      className="group/img relative overflow-hidden rounded-xl border border-border transition-opacity hover:opacity-90"
+                      aria-label={`Preview ${a.name}`}
+                    >
+                      <img src={`/api/files/${a.artifactId}`} alt={a.name} className="h-20 w-20 object-cover" />
+                    </button>
                   ) : (
                     <a key={a.artifactId} href={`/api/files/${a.artifactId}?download`} className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1 text-[12.5px]">
                       <FileText className="h-3.5 w-3.5" /> {a.name} <span className="text-faint">{formatBytes(a.size)}</span>
@@ -371,46 +473,52 @@ function UserBubble({
               </div>
             )}
             <div className="mt-1 flex items-center justify-end gap-0.5 text-[11.5px] text-faint">
-              <div className="flex items-center gap-0.5 transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/user:opacity-100 [@media(hover:hover)]:group-focus-within/user:opacity-100">
-                {text && (
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      try {
-                        await navigator.clipboard.writeText(text);
-                        setCopied(true);
-                        setTimeout(() => setCopied(false), 1600);
-                      } catch {
-                        /* clipboard unavailable */
-                      }
-                    }}
-                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-faint transition-colors hover:bg-bg-subtle hover:text-text"
-                    title={copied ? 'Copied' : 'Copy message'}
-                    aria-label={copied ? 'Copied' : 'Copy message'}
-                  >
-                    {copied ? <Check className="h-3.5 w-3.5 text-success" aria-hidden /> : <Copy className="h-3.5 w-3.5" aria-hidden />}
-                    <span className="sr-only sm:not-sr-only">{copied ? 'Copied' : 'Copy'}</span>
-                  </button>
-                )}
-                {canEdit && (
-                  <button
-                    type="button"
-                    disabled={working}
-                    onClick={startEdit}
-                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-faint transition-colors hover:bg-bg-subtle hover:text-text disabled:cursor-not-allowed disabled:opacity-40"
-                    title={working ? 'Stop the task before editing' : 'Edit message'}
-                    aria-label="Edit message"
-                  >
-                    <Pencil className="h-3.5 w-3.5" aria-hidden />
-                    <span className="sr-only sm:not-sr-only">Edit</span>
-                  </button>
-                )}
-              </div>
-              {edited && <span className="pl-1 text-[11.5px] text-faint">Edited{timeLabel ? ' ·' : ''}</span>}
-              {timeLabel && (
-                <time dateTime={ev.created_at} title={fullTime} className="px-1 text-[11.5px] text-faint tabular-nums">
-                  {timeLabel}
-                </time>
+              {pending ? (
+                <span className="px-1 text-[11.5px] text-faint">Sending…</span>
+              ) : (
+                <>
+                  <div className="flex items-center gap-0.5 transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/user:opacity-100 [@media(hover:hover)]:group-focus-within/user:opacity-100">
+                    {text && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(text);
+                            setCopied(true);
+                            setTimeout(() => setCopied(false), 1600);
+                          } catch {
+                            /* clipboard unavailable */
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-faint transition-colors hover:bg-bg-subtle hover:text-text"
+                        title={copied ? 'Copied' : 'Copy message'}
+                        aria-label={copied ? 'Copied' : 'Copy message'}
+                      >
+                        {copied ? <Check className="h-3.5 w-3.5 text-success" aria-hidden /> : <Copy className="h-3.5 w-3.5" aria-hidden />}
+                        <span className="sr-only sm:not-sr-only">{copied ? 'Copied' : 'Copy'}</span>
+                      </button>
+                    )}
+                    {canEdit && (
+                      <button
+                        type="button"
+                        disabled={working}
+                        onClick={startEdit}
+                        className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-faint transition-colors hover:bg-bg-subtle hover:text-text disabled:cursor-not-allowed disabled:opacity-40"
+                        title={working ? 'Stop the task before editing' : 'Edit message'}
+                        aria-label="Edit message"
+                      >
+                        <Pencil className="h-3.5 w-3.5" aria-hidden />
+                        <span className="sr-only sm:not-sr-only">Edit</span>
+                      </button>
+                    )}
+                  </div>
+                  {edited && <span className="pl-1 text-[11.5px] text-faint">Edited{timeLabel ? ' ·' : ''}</span>}
+                  {timeLabel && (
+                    <time dateTime={ev.created_at} title={fullTime} className="px-1 text-[11.5px] text-faint tabular-nums">
+                      {timeLabel}
+                    </time>
+                  )}
+                </>
               )}
             </div>
           </>
@@ -420,12 +528,15 @@ function UserBubble({
   );
 }
 
-function AssistantTurn({ ev, tools, agent, approvals, thinkingEv }: { ev: EventRow; tools: EventRow[]; agent?: { name: string; icon: string; color: string }; approvals: Approval[]; thinkingEv?: EventRow }) {
+function AssistantTurn({ ev, tools, agent, approvals, thinkingEv, onRegenerate }: { ev: EventRow; tools: EventRow[]; agent?: { name: string; icon: string; color: string }; approvals: Approval[]; thinkingEv?: EventRow; onRegenerate?: () => Promise<void> }) {
+  const toast = useToast();
+  const [regenerating, setRegenerating] = useState(false);
   const text = String(ev.data.text ?? '');
   const streaming = ev.status === 'streaming';
   const failed = ev.status === 'failed';
   const src = thinkingEv?.status === 'streaming' ? thinkingEv : ev;
   const thinking = typeof src.data.thinking === 'string' ? (src.data.thinking as string) : '';
+  const showReasoning = (streaming || thinkingEv?.status === 'streaming') && !!thinking.trim();
   // A page the agent showed (task.show_page) is a card of its own, after the steps, instead of a step.
   const pages = tools.flatMap((t) => {
     const d = t.data as unknown as ToolData;
@@ -433,22 +544,56 @@ function AssistantTurn({ ev, tools, agent, approvals, thinkingEv }: { ev: EventR
     return isUuid(page) ? [{ ev: t, id: page, title: String(d.args.title ?? '') || 'Page' }] : [];
   });
   const visible = tools.filter((t) => (t.data as unknown as ToolData).name !== 'task.update_plan' && !pages.some((p) => p.ev.id === t.id));
-  if (!text && !visible.length && !pages.length && !streaming && !failed && !thinking) return null;
+  // Hide completely empty streaming placeholders so they don't render a blank second avatar above "Thinking…".
+  if (!text && !visible.length && !pages.length && !failed && !showReasoning) return null;
+  const md = streaming ? streamingMarkdown(text) : { content: text, inlineCaret: false };
   return (
     <div className="flex scroll-mt-24 gap-3" data-seq={ev.seq}>
-      <div className="w-8 shrink-0 pt-0.5">{agent && <AgentAvatar icon={agent.icon} color={agent.color} size={32} mood={streaming ? 'thinking' : 'idle'} still={!streaming} seed={agent.name} />}</div>
+      <div className="w-8 shrink-0 pt-0.5">{agent && <AgentAvatar icon={agent.icon} color={agent.color} size={32} mood={streaming || showReasoning ? 'thinking' : 'idle'} still={!streaming && !showReasoning} seed={agent.name} />}</div>
       <div className="min-w-0 flex-1 space-y-2.5">
-        {(streaming || thinkingEv?.status === 'streaming') && thinking && <p className="line-clamp-2 text-[13px] text-faint italic">{thinking.slice(-220)}</p>}
+        {showReasoning && (
+          <div className="space-y-1">
+            {!text && <span className="text-shimmer block text-sm font-medium">Thinking…</span>}
+            <p className="line-clamp-2 text-[13px] text-faint italic">{thinking.slice(-220)}</p>
+          </div>
+        )}
         {text && (
           <div className={cx('group/answer relative', failed && 'opacity-60')} data-answer={streaming || failed ? undefined : ''}>
-            <Markdown>{text + (streaming ? ' ▍' : '')}</Markdown>
-            {!streaming && !failed && (
-              <div className="mt-1.5 flex items-center gap-2">
-                <CopyButton text={text} />
-                {ev.created_at && (
-                  <time dateTime={ev.created_at} title={formatFullTime(ev.created_at)} className="text-[11.5px] text-faint tabular-nums transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/answer:opacity-100 [@media(hover:hover)]:group-focus-within/answer:opacity-100">
-                    {formatMessageTime(ev.created_at)}
-                  </time>
+            <Markdown>{md.content}</Markdown>
+            {streaming && !md.inlineCaret && <span className="animate-wren-pulse mt-1 inline-block text-sm text-faint" aria-hidden>▍</span>}
+            {!failed && (
+              <div className="mt-1.5 flex min-h-[26px] items-center gap-1.5">
+                {!streaming && (
+                  <>
+                    <CopyButton text={text} />
+                    {onRegenerate && (
+                      <button
+                        type="button"
+                        disabled={regenerating}
+                        onClick={async () => {
+                          setRegenerating(true);
+                          try {
+                            await onRegenerate();
+                          } catch (e) {
+                            toast((e as Error).message || 'Could not regenerate reply.', 'error');
+                          } finally {
+                            setRegenerating(false);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[12px] text-faint transition-[opacity,color,background-color] hover:bg-bg-subtle hover:text-text focus-visible:opacity-100 disabled:opacity-50 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/answer:opacity-100 [@media(hover:hover)]:group-focus-within/answer:opacity-100"
+                        title="Regenerate reply"
+                        aria-label="Regenerate reply"
+                      >
+                        <RotateCcw className={cx('h-3.5 w-3.5', regenerating && 'animate-spin')} aria-hidden />
+                        <span>{regenerating ? 'Regenerating…' : 'Regenerate'}</span>
+                      </button>
+                    )}
+                    {ev.created_at && (
+                      <time dateTime={ev.created_at} title={formatFullTime(ev.created_at)} className="px-1 text-[11.5px] text-faint tabular-nums transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/answer:opacity-100 [@media(hover:hover)]:group-focus-within/answer:opacity-100">
+                        {formatMessageTime(ev.created_at)}
+                      </time>
+                    )}
+                  </>
                 )}
               </div>
             )}
@@ -512,6 +657,7 @@ function Steps({ tools, approvals }: { tools: EventRow[]; approvals: Approval[] 
 
 function Step({ ev, approval }: { ev: EventRow; approval?: Approval }) {
   const d = ev.data as unknown as ToolData;
+  const openLightbox = useContext(OpenLightbox);
   const [open, setOpen] = useState(false);
   const detailsId = useId();
   const Icon = d.name?.startsWith('mcp_') ? Plug : TOOL_ICONS[d.name] ?? Code2;
@@ -567,10 +713,16 @@ function Step({ ev, approval }: { ev: EventRow; approval?: Approval }) {
       )}
       {(images.length > 0 || artifacts.length > 0) && (
         <div className="flex flex-wrap gap-2 px-3.5 pb-2.5">
-          {images.map((im) => (
-            <a key={im.artifactId} href={`/api/files/${im.artifactId}`} target="_blank" rel="noreferrer">
-              <img src={`/api/files/${im.artifactId}`} alt="Screenshot" className="h-28 rounded-lg border border-border object-cover" loading="lazy" />
-            </a>
+          {images.map((im, idx) => (
+            <button
+              key={im.artifactId}
+              type="button"
+              onClick={() => openLightbox?.({ url: `/api/files/${im.artifactId}`, name: images.length > 1 ? `Screenshot ${idx + 1}` : 'Screenshot' })}
+              className="overflow-hidden rounded-lg border border-border transition-opacity hover:opacity-90"
+              aria-label="Preview screenshot"
+            >
+              <img src={`/api/files/${im.artifactId}`} alt="Screenshot" className="h-28 object-cover" loading="lazy" />
+            </button>
           ))}
           {artifacts.map((a) => (
             <a key={a.id} href={`/api/files/${a.id}?download`} className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-bg-subtle px-2.5 py-1.5 text-[12.5px] font-medium hover:bg-surface-2">

@@ -1,6 +1,6 @@
 'use client';
 
-import { ArchiveRestore, ArrowUp, ChevronDown, Cloud, Laptop, Link2, Loader2, Paperclip, X } from 'lucide-react';
+import { ArchiveRestore, ArrowUp, ChevronDown, Cloud, Laptop, Link2, Loader2, Paperclip, Square, X } from 'lucide-react';
 import { useEffect, useRef, useState, useSyncExternalStore, type ClipboardEvent, type RefObject } from 'react';
 import { api } from '@/lib/client/api';
 import { MAX_MESSAGE_CHARS, PASTE_AS_FILE_CHARS, pastedFileName, READABLE_TEXT_BYTES } from '@/lib/client/paste';
@@ -43,6 +43,11 @@ export function Composer({
   placeholder,
   autoFocus,
   onSent,
+  onSending,
+  onSendFailed,
+  working,
+  stopping,
+  onStop,
   compact,
   initialText,
   recall,
@@ -51,8 +56,13 @@ export function Composer({
   onAgentChange?: (a: Agent) => void;
   sessionId?: string;
   placeholder?: string;
-  autoFocus?: boolean;
-  onSent?: (r: { sessionId: string; runId: string }) => void;
+  autoFocus?: boolean | 'desktop';
+  onSent?: (r: { sessionId: string; runId: string; localId?: string }) => void;
+  onSending?: (pending: { localId: string; text: string; attachments: Attachment[] }) => void;
+  onSendFailed?: (localId: string) => void;
+  working?: boolean;
+  stopping?: boolean;
+  onStop?: () => void;
   compact?: boolean;
   /** A draft from a prompt link (`/app?prompt=…`): filled in, never sent until the user sends it. */
   initialText?: string;
@@ -113,8 +123,10 @@ export function Composer({
   }, [pickAgent]);
 
   useEffect(() => {
-    if (autoFocus) ta.current?.focus();
-  }, [autoFocus]);
+    if (!autoFocus) return;
+    if (autoFocus === 'desktop' && !window.matchMedia('(pointer: fine)').matches) return;
+    ta.current?.focus();
+  }, [autoFocus, sessionId]);
   // A different agent starts from its own default runtime.
   const [runtimeFor, setRuntimeFor] = useState(agent?.id);
   if (runtimeFor !== agent?.id) {
@@ -307,10 +319,12 @@ export function Composer({
     // draft that the answer can't wipe. If sending fails, it comes back (ahead of the new draft).
     const sentText = tapped ?? text;
     const sentFiles = tapped === null ? files : [];
+    const localId = sessionId ? `${Date.now()}-${Math.random().toString(36).slice(2, 8)}` : undefined;
     if (sessionId && tapped === null) {
       setText('');
       updateFiles([]);
     }
+    if (localId) onSending?.({ localId, text: sentText.trim(), attachments: sentFiles });
     try {
       const r = await api<{ sessionId: string; runId: string }>('/api/tasks', {
         body: { agentId: agent.id, sessionId, text: sentText, attachments: sentFiles, runtime: sessionId ? undefined : runtime },
@@ -320,9 +334,13 @@ export function Composer({
         updateFiles([]);
       }
       if (tapped === null) setFromLink(false);
-      onSent?.(r);
+      onSent?.({ ...r, localId });
+      if (sessionId && tapped === null && window.matchMedia('(pointer: fine)').matches) {
+        requestAnimationFrame(() => ta.current?.focus());
+      }
       return true;
     } catch (e) {
+      if (localId) onSendFailed?.(localId);
       if (sessionId && tapped === null) {
         setText((cur) => (cur.trim() ? `${sentText}\n\n${cur}` : sentText));
         updateFiles((cur) => [...sentFiles, ...cur.filter((f) => !sentFiles.some((s) => s.artifactId === f.artifactId))].slice(0, 10));
@@ -404,7 +422,7 @@ export function Composer({
         }}
         rows={compact ? 1 : 2}
         placeholder={placeholder ?? (agent ? `What should ${agent.name} do?` : 'Create an agent to get started')}
-        className="block w-full resize-none bg-transparent px-2 py-1.5 text-[15px] leading-relaxed text-text placeholder:text-faint focus:outline-none"
+        className="block w-full resize-none overflow-y-auto bg-transparent px-2 py-1.5 text-[15px] leading-relaxed text-text scrollbar-thin placeholder:text-faint focus:outline-none"
         aria-label="Task description"
         disabled={!agent}
         readOnly={holding}
@@ -513,15 +531,28 @@ export function Composer({
           }}
         />
         <div className="flex-1" />
-        <button
-          type="button"
-          onClick={send}
-          disabled={!agent || busy || (!text.trim() && !files.length) || !!uploading}
-          className="flex h-9 w-9 items-center justify-center rounded-full bg-primary text-primary-fg transition-[opacity,transform] duration-150 hover:opacity-90 enabled:active:scale-90 disabled:opacity-30"
-          aria-label={busy ? 'Sending' : 'Send'}
-        >
-          {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowUp className="h-4.5 w-4.5" strokeWidth={2.4} />}
-        </button>
+        {sessionId && working && onStop && !text.trim() && !files.length && !busy && !uploading ? (
+          <button
+            type="button"
+            onClick={onStop}
+            disabled={stopping}
+            className="flex h-9 w-9 items-center justify-center rounded-full bg-primary text-primary-fg transition-[opacity,transform] duration-150 hover:opacity-90 enabled:active:scale-90 disabled:opacity-50"
+            aria-label={stopping ? 'Stopping' : 'Stop'}
+            title="Stop"
+          >
+            {stopping ? <Loader2 className="h-4 w-4 animate-spin" /> : <Square className="h-3.5 w-3.5 fill-current" />}
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={send}
+            disabled={!agent || busy || (!text.trim() && !files.length) || !!uploading}
+            className="flex h-9 w-9 items-center justify-center rounded-full bg-primary text-primary-fg transition-[opacity,transform] duration-150 hover:opacity-90 enabled:active:scale-90 disabled:opacity-30"
+            aria-label={busy ? 'Sending' : 'Send'}
+          >
+            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowUp className="h-4.5 w-4.5" strokeWidth={2.4} />}
+          </button>
+        )}
       </div>
       {usesPlan && <ChatGPTPlanBadge />}
       {!sessionId && agent && effectiveRuntime === 'desktop' && !deviceOnline && (

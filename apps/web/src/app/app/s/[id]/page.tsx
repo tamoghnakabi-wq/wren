@@ -23,7 +23,8 @@ import { useLive } from '@/lib/client/live';
 import { TASK_EVENTS_PAGE, taskQueries } from '@/lib/client/task-queries';
 import { supabase } from '@/lib/client/supabase';
 import { modelLabel, sourceInfo } from '@/lib/client/sources';
-import { isLiveDevice, type Artifact, type EventRow, type PlanItem, type Run, type RunLive, type Session } from '@/lib/client/types';
+import type { Attachment } from '@/lib/client/upload';
+import { isLiveDevice, type Artifact, type EventRow, type PlanItem, type Run, type RunLive, type Session, type SessionStatus } from '@/lib/client/types';
 
 /** Events per page of task history. */
 const PAGE = TASK_EVENTS_PAGE;
@@ -60,7 +61,10 @@ function SessionView() {
   // the live part and the older pages loaded below.
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  const jumping = useRef(false);
+  const jumpTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [awayFromBottom, setAwayFromBottom] = useState(false);
+  const [pendingMsgs, setPendingMsgs] = useState<{ session: string; localId: string; text: string; attachments: Attachment[]; afterSeq: number; sentAt: string }[]>([]);
   const eventsLive = useLive<EventRow>(q.events);
   const [older, setOlder] = useState<{ session: string; rows: EventRow[]; more: boolean }>({ session: id, rows: [], more: true });
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -195,25 +199,78 @@ function SessionView() {
   // A desktop task whose computer is offline hasn't started: say so, rather than "Thinking…".
   const waitingForComputer = !!run && run.status === 'queued' && s?.runtime === 'desktop' && !(device && isLiveDevice(device));
   const toolRunning = working && (askingAgent || events.rows.some((e) => e.type === 'tool' && e.run_id === run?.id && e.status === 'running'));
+  const activePending = useMemo(() => {
+    const mine = pendingMsgs.filter((p) => p.session === id);
+    if (!mine.length) return [];
+    const realUsers = events.rows.filter((e) => e.type === 'message' && e.data.role === 'user');
+    const usedIds = new Set<string>();
+    return mine.filter((p) => {
+      const hit = realUsers.find((e) => {
+        if (e.seq <= p.afterSeq || usedIds.has(e.id)) return false;
+        const clean = String(e.data.text ?? '').replace(/\n\n\[Attached files: [^\]]*\]$/, '').trim();
+        return clean === p.text.trim();
+      });
+      if (hit) {
+        usedIds.add(hit.id);
+        return false;
+      }
+      return true;
+    });
+  }, [pendingMsgs, id, events.rows]);
+
+  const timelineEvents = useMemo(() => {
+    if (!activePending.length) return events.rows;
+    const baseSeq = events.rows.reduce((m, e) => Math.max(m, e.seq), 0);
+    const synthetic: EventRow[] = activePending.map((p, idx) => ({
+      id: `pending:${p.localId}`,
+      seq: baseSeq + idx + 1,
+      session_id: id,
+      run_id: null,
+      type: 'message',
+      status: 'sending',
+      data: { role: 'user', text: p.text, attachments: p.attachments, pending: true },
+      created_at: p.sentAt,
+      updated_at: p.sentAt,
+    }));
+    return [...events.rows, ...synthetic];
+  }, [events.rows, activePending, id]);
+
+  const effectiveWorking = working || (activePending.length > 0 && !limitLine && !waitingForComputer);
+  const headerStatus: SessionStatus =
+    activePending.length > 0 && !working && !limitLine
+      ? 'queued'
+      : run
+        ? run.status === 'waiting' && askingAgent
+          ? 'running'
+          : run.status
+        : (s?.status ?? 'idle');
+
   const mood: Mood =
-    sessionApprovals.length || askingQuestion || s?.status === 'waiting'
+    sessionApprovals.length || askingQuestion || headerStatus === 'waiting'
       ? 'waiting'
       : waitingForComputer
         ? 'idle'
-        : working
+        : effectiveWorking
         ? toolRunning
           ? 'working'
           : 'thinking'
-        : s?.status === 'completed'
+        : headerStatus === 'completed'
           ? 'success'
-          : s?.status === 'failed'
+          : headerStatus === 'failed'
             ? 'error'
             : 'idle';
 
   useEffect(() => {
     const el = scroller.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [events.rows, sessionApprovals.length]);
+  }, [events.rows, sessionApprovals.length, effectiveWorking, activePending.length]);
+
+  useEffect(
+    () => () => {
+      if (jumpTimer.current) clearTimeout(jumpTimer.current);
+    },
+    [],
+  );
 
   // Mark unread notifications for this task as read whenever the user is actively viewing it.
   const unreadHereKey = useMemo(
@@ -265,6 +322,16 @@ function SessionView() {
 
   const editMessage = async (seq: number, text: string) => {
     await api(`/api/sessions/${id}/edit`, { body: { seq, text } });
+    setOlder((o) => (o.session === id ? { ...o, rows: o.rows.filter((e) => e.seq < seq) } : o));
+    stick.current = true;
+    setAwayFromBottom(false);
+    eventsLive.reset();
+    runs.reload();
+    session.reload();
+  };
+
+  const regenerateMessage = async (seq: number, text: string) => {
+    await api(`/api/sessions/${id}/edit`, { body: { seq, text, regenerate: true } });
     setOlder((o) => (o.session === id ? { ...o, rows: o.rows.filter((e) => e.seq < seq) } : o));
     stick.current = true;
     setAwayFromBottom(false);
@@ -579,7 +646,7 @@ function SessionView() {
             {s.runtime === 'cloud' ? 'Cloud' : device?.name ?? 'Computer'}
           </p>
         </div>
-        <StatusPill status={s.status} computerOffline={waitingForComputer} className="hidden sm:inline-flex" />
+        <StatusPill status={headerStatus} computerOffline={waitingForComputer} className="hidden sm:inline-flex" />
         {canRetry && (
           <Button size="sm" variant="secondary" onClick={retryTask} loading={retrying} title="Retry task">
             <RotateCcw className="h-3.5 w-3.5" aria-hidden />
@@ -688,9 +755,28 @@ function SessionView() {
           <div className="relative flex min-h-0 flex-1 flex-col">
             <div
               ref={scroller}
+              onWheel={() => {
+                if (jumping.current) {
+                  jumping.current = false;
+                  if (jumpTimer.current) clearTimeout(jumpTimer.current);
+                }
+              }}
+              onTouchStart={() => {
+                if (jumping.current) {
+                  jumping.current = false;
+                  if (jumpTimer.current) clearTimeout(jumpTimer.current);
+                }
+              }}
               onScroll={(e) => {
                 const el = e.currentTarget;
                 const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
+                if (jumping.current) {
+                  if (gap < 24) {
+                    jumping.current = false;
+                    if (jumpTimer.current) clearTimeout(jumpTimer.current);
+                  }
+                  return;
+                }
                 stick.current = gap < 120;
                 setAwayFromBottom(gap > 220);
               }}
@@ -739,7 +825,7 @@ function SessionView() {
               {events.loading ? (
                 <TimelineSkeleton />
               ) : (
-                <Timeline events={events.rows} agent={agent} engineLabel={sourceInfo(run?.model?.source ?? agent?.model?.source)?.label} approvals={sessionApprovals} working={working} waitingFor={waitingForComputer ? (device?.name ?? 'your computer') : undefined} stoppedRuns={runs.rows.filter((r) => r.status === 'cancelled').map((r) => r.id)} endedRuns={runs.rows.filter((r) => ['completed', 'failed', 'cancelled'].includes(r.status)).map((r) => r.id)} cleaningRuns={runs.rows.filter((r) => r.cleanup_pending).map((r) => r.id)} onEditMessage={agent && !s.parent_session_id ? editMessage : undefined} />
+                <Timeline events={timelineEvents} agent={agent} engineLabel={sourceInfo(run?.model?.source ?? agent?.model?.source)?.label} approvals={sessionApprovals} working={effectiveWorking} waitingFor={waitingForComputer ? (device?.name ?? 'your computer') : undefined} stoppedRuns={runs.rows.filter((r) => r.status === 'cancelled').map((r) => r.id)} endedRuns={runs.rows.filter((r) => ['completed', 'failed', 'cancelled'].includes(r.status)).map((r) => r.id)} cleaningRuns={runs.rows.filter((r) => r.cleanup_pending).map((r) => r.id)} onEditMessage={agent && !s.parent_session_id ? editMessage : undefined} onRegenerate={agent && !s.parent_session_id ? regenerateMessage : undefined} />
               )}
               {run?.status === 'failed' && run.error && !events.rows.some((e) => e.type === 'status' && e.data.text === run.error) && <p className="mt-4 text-center text-sm text-danger">{run.error}</p>}
             </div>
@@ -751,6 +837,11 @@ function SessionView() {
                 onClick={() => {
                   const el = scroller.current;
                   if (!el) return;
+                  jumping.current = true;
+                  if (jumpTimer.current) clearTimeout(jumpTimer.current);
+                  jumpTimer.current = setTimeout(() => {
+                    jumping.current = false;
+                  }, 800);
                   stick.current = true;
                   setAwayFromBottom(false);
                   el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
@@ -758,7 +849,7 @@ function SessionView() {
                 aria-label="Jump to latest"
                 className="pop-in absolute bottom-3 left-1/2 z-10 inline-flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-border-strong bg-surface/95 px-3 py-1.5 text-[12.5px] font-medium text-text shadow-pop backdrop-blur transition-colors hover:bg-surface-2"
               >
-                {working && <span className="h-1.5 w-1.5 rounded-full bg-success animate-wren-pulse" aria-hidden />}
+                {effectiveWorking && <span className="h-1.5 w-1.5 rounded-full bg-success animate-wren-pulse" aria-hidden />}
                 <ArrowDown className="h-3.5 w-3.5" aria-hidden />
                 <span>Jump to latest</span>
               </button>
@@ -796,7 +887,21 @@ function SessionView() {
                   sessionId={id}
                   recall={lastAsked}
                   compact
+                  autoFocus="desktop"
+                  working={working}
+                  stopping={acting === 'cancel'}
+                  onStop={() => void act('cancel')}
                   placeholder={askingSecret ? 'Fill in the secret card above to continue…' : askingQuestion ? 'Answer the question…' : waitingForComputer ? 'Add to the task before it starts…' : working ? 'Add guidance while it works…' : 'Follow up or give a new instruction…'}
+                  onSending={(p) => {
+                    const afterSeq = events.rows.reduce((m, e) => Math.max(m, e.seq), 0);
+                    const liveIds = new Set(activePending.map((x) => x.localId));
+                    setPendingMsgs((cur) => [...cur.filter((x) => liveIds.has(x.localId)), { session: id, ...p, afterSeq, sentAt: new Date().toISOString() }]);
+                    stick.current = true;
+                    setAwayFromBottom(false);
+                  }}
+                  onSendFailed={(localId) => {
+                    setPendingMsgs((cur) => cur.filter((x) => x.localId !== localId));
+                  }}
                   onSent={() => {
                     stick.current = true;
                   }}

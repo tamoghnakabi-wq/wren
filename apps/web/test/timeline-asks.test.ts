@@ -15,6 +15,7 @@ vi.mock('@/lib/cx', () => import('../src/lib/cx'));
 vi.mock('@/lib/characters', () => import('../src/lib/characters'));
 vi.mock('@/lib/markdown-rules', () => import('../src/lib/markdown-rules'));
 vi.mock('@/lib/client/message-time', () => import('../src/lib/client/message-time'));
+vi.mock('@/lib/client/timeline-state', () => import('../src/lib/client/timeline-state'));
 vi.mock('@/lib/client/api', () => ({ api: async () => ({}) }));
 vi.mock('@/lib/client/desktop', () => import('../src/lib/client/desktop'));
 vi.mock('@/components/ui', () => import('../src/components/ui'));
@@ -45,5 +46,39 @@ describe('a timeline with an ask in it', () => {
     expect(html).not.toContain('Waiting for Claude’s answer');
     expect(html).toContain('href="/app/s/child-1"'); // the asked task stays reachable
     expect(html).toContain('Thinking…');
+  });
+
+  it('does not flash Thinking right after a completed assistant reply while the run is still closing', () => {
+    const events = [
+      said('r1', 'hi'),
+      row('r1', 'message', 'done', { role: 'assistant', text: 'Hi! What can I help you with?' }),
+      row('r1', 'reasoning', 'done', { engine: 'claude-code', consumedSeq: 1 }),
+    ];
+    const html = renderToString(createElement(Timeline, { events, agent: { name: 'Claude', icon: 'sparkles', color: 'orange' }, approvals: [], working: true }));
+    expect(html).toContain('Hi! What can I help you with?');
+    expect(html).not.toContain('Thinking…');
+  });
+
+  it('hides empty streaming placeholders so there is only one Thinking avatar before the first token', () => {
+    const empty = row('r1', 'message', 'streaming', { role: 'assistant', text: '' });
+    const events = [said('r1', 'hi'), empty];
+    const html = renderToString(createElement(Timeline, { events, agent: { name: 'Claude', icon: 'sparkles', color: 'orange' }, approvals: [], working: true }));
+    expect(html).toContain('Thinking…');
+    // The empty streaming AssistantTurn must not render its own row/avatar above the Thinking footer.
+    expect(html).not.toContain(`data-seq="${empty.seq}"`);
+  });
+
+  it('shows Regenerate on the latest finished assistant reply when allowed', () => {
+    const events = [said('r1', 'hi'), row('r1', 'message', 'done', { role: 'assistant', text: 'Hello!' })];
+    const html = renderToString(
+      createElement(Timeline, {
+        events,
+        agent: { name: 'Claude', icon: 'sparkles', color: 'orange' },
+        approvals: [],
+        working: false,
+        onRegenerate: async () => {},
+      }),
+    );
+    expect(html).toContain('Regenerate');
   });
 });

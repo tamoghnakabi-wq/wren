@@ -209,6 +209,7 @@ export async function editSessionMessage(i: {
   sessionId: string;
   seq: number;
   text: string;
+  regenerate?: boolean;
 }): Promise<{ sessionId: string; runId: string }> {
   const sql = db();
   const [session] = await sql`select id, agent_id, title, runtime, device_id from public.sessions where id = ${i.sessionId} and user_id = ${i.userId}`;
@@ -295,7 +296,8 @@ export async function editSessionMessage(i: {
       playbook: typeof agent.playbook === 'string' ? agent.playbook : undefined,
       goal: goal ? { title: goal.title, details: goal.details, steps: cleanSteps(goal.steps), status: goal.status, note: goal.note || undefined } : undefined,
     });
-    const msg = { role: 'user', text: text + attachNote, images: imageRefs, attachments: atts, edited: true, context };
+    const keepEdited = i.regenerate ? targetData.edited === true : true;
+    const msg = { role: 'user', text: text + attachNote, images: imageRefs, attachments: atts, ...(keepEdited ? { edited: true } : {}), context };
 
     const [run] = await tx`
       insert into public.runs (user_id, agent_id, session_id, status, runtime, device_id, trigger, model)

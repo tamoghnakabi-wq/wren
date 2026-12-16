@@ -338,11 +338,16 @@ export async function spawnClaude(cli: string, args: string[], run: EngineRun, h
   return track(spawn(cli, args, { cwd: run.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32' }));
 }
 
+const STREAM_FLUSH_MS = 180;
+
 export class TimelineWriter {
   private msgId: string | null = null;
   private text = '';
+  private flushedLen = 0;
   private lastFlush = 0;
   private flushTimer: NodeJS.Timeout | null = null;
+  private opening: Promise<void> | null = null;
+  private flushing: Promise<void> | null = null;
   readonly tools = new Map<string, { id: string; data: ToolCallData; status?: string }>();
 
   constructor(
@@ -353,33 +358,87 @@ export class TimelineWriter {
 
   async textDelta(delta: string) {
     if (!delta) return;
-    if (!this.msgId) {
-      const ev = await this.store.append<MessageData>('message', { role: 'assistant', text: '', model: this.model, source: this.source }, 'streaming');
-      this.msgId = ev.id;
-    }
     this.text += delta;
-    if (Date.now() - this.lastFlush > 400) await this.flush();
-    else if (!this.flushTimer) this.flushTimer = setTimeout(() => void this.flush(), 450);
+    if (!this.msgId) {
+      if (this.opening) {
+        await this.opening;
+      } else {
+        const initial = this.text;
+        const open = (async () => {
+          const ev = await this.store.append<MessageData>('message', { role: 'assistant', text: initial, model: this.model, source: this.source }, 'streaming');
+          this.msgId = ev.id;
+          this.flushedLen = initial.length;
+          this.lastFlush = Date.now();
+        })().finally(() => {
+          if (this.opening === open) this.opening = null;
+        });
+        this.opening = open;
+        await open;
+      }
+      if (this.msgId && this.text.length > this.flushedLen) this.scheduleFlush();
+      return;
+    }
+    if (Date.now() - this.lastFlush >= STREAM_FLUSH_MS && !this.flushing) {
+      await this.flush();
+    } else {
+      this.scheduleFlush();
+    }
   }
 
-  private async flush() {
-    if (this.flushTimer) clearTimeout(this.flushTimer);
-    this.flushTimer = null;
+  private scheduleFlush() {
+    if (this.flushTimer || !this.msgId) return;
+    const wait = Math.max(0, STREAM_FLUSH_MS - (Date.now() - this.lastFlush));
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = null;
+      void this.flush();
+    }, wait);
+  }
+
+  private flush(): Promise<void> {
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = null;
+    }
+    if (!this.msgId || this.text.length <= this.flushedLen) return this.flushing ?? Promise.resolve();
+    if (this.flushing) {
+      this.scheduleFlush();
+      return this.flushing;
+    }
+    const id = this.msgId;
+    const snapshot = this.text;
     this.lastFlush = Date.now();
-    if (this.msgId) await this.store.update(this.msgId, { data: { role: 'assistant', text: this.text, model: this.model, source: this.source } }).catch(() => {});
+    this.flushedLen = snapshot.length;
+    const run = this.store
+      .update(id, { data: { role: 'assistant', text: snapshot, model: this.model, source: this.source } })
+      .catch(() => {})
+      .finally(() => {
+        if (this.flushing === run) this.flushing = null;
+        if (this.msgId === id && this.text.length > this.flushedLen) this.scheduleFlush();
+      });
+    this.flushing = run;
+    return run;
   }
 
   /** Close the current assistant message (before a tool call or at the end). */
   async endMessage(finalText?: string) {
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = null;
+    }
+    if (this.opening) await this.opening;
     if (finalText !== undefined && !this.msgId && finalText.trim()) {
       await this.store.append<MessageData>('message', { role: 'assistant', text: finalText, model: this.model, source: this.source, raw: { format: 'chat', items: [] } }, 'done');
       return;
     }
     if (!this.msgId) return;
-    if (this.flushTimer) clearTimeout(this.flushTimer);
-    await this.store.update(this.msgId, { status: 'done', data: { role: 'assistant', text: finalText ?? this.text, model: this.model, source: this.source, raw: { format: 'chat', items: [] } } });
+    const id = this.msgId;
+    const doneText = finalText ?? this.text;
+    // Clear msgId before awaiting any in-flight flush so it cannot re-schedule after completion.
     this.msgId = null;
     this.text = '';
+    this.flushedLen = 0;
+    if (this.flushing) await this.flushing;
+    await this.store.update(id, { status: 'done', data: { role: 'assistant', text: doneText, model: this.model, source: this.source, raw: { format: 'chat', items: [] } } });
   }
 
   /**
