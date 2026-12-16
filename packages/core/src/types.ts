@@ -11,7 +11,7 @@ export type Risk = 'low' | 'medium' | 'high' | 'critical';
  * - platform: the operator's Vercel AI Gateway credits (owner-enabled only).
  * - chatgpt: the user's ChatGPT plan via official "Sign in with ChatGPT" on a desktop device.
  * - local: an OpenAI-compatible server on the desktop device (LM Studio, Ollama...).
- * - claude-code / grok-build: the official CLIs on the desktop, signed in by the user.
+ * - claude-code / codex / grok-build / opencode: the official CLIs on the desktop, signed in by the user.
  */
 export type ModelSource =
   | 'openai'
@@ -22,10 +22,12 @@ export type ModelSource =
   | 'chatgpt'
   | 'local'
   | 'claude-code'
-  | 'grok-build';
+  | 'codex'
+  | 'grok-build'
+  | 'opencode';
 
-export const DESKTOP_ONLY_SOURCES: ModelSource[] = ['chatgpt', 'local', 'claude-code', 'grok-build'];
-export const ENGINE_SOURCES: ModelSource[] = ['claude-code', 'grok-build'];
+export const DESKTOP_ONLY_SOURCES: ModelSource[] = ['chatgpt', 'local', 'claude-code', 'codex', 'grok-build', 'opencode'];
+export const ENGINE_SOURCES: ModelSource[] = ['claude-code', 'codex', 'grok-build', 'opencode'];
 
 /**
  * How hard a model thinks before it answers. Each provider takes its own subset (Claude: low to max; ChatGPT
@@ -38,7 +40,17 @@ export type Effort = (typeof EFFORTS)[number];
 /** The levels a provider or CLI reported, in Wren's order, keeping only ones Wren knows (so never a free string). */
 export function effortLevels(raw: unknown): Effort[] | undefined {
   if (!Array.isArray(raw)) return undefined;
-  const got = new Set(raw.map((x) => (typeof x === 'string' ? x : x && typeof x === 'object' ? ((x as { effort?: unknown; value?: unknown }).effort ?? (x as { value?: unknown }).value) : undefined)));
+  const got = new Set(
+    raw.map((x) =>
+      typeof x === 'string'
+        ? x
+        : x && typeof x === 'object'
+          ? ((x as { effort?: unknown; reasoningEffort?: unknown; value?: unknown }).effort ??
+            (x as { reasoningEffort?: unknown }).reasoningEffort ??
+            (x as { value?: unknown }).value)
+          : undefined,
+    ),
+  );
   return EFFORTS.filter((e) => got.has(e));
 }
 

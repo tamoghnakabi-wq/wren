@@ -10,9 +10,16 @@ import { findClis } from './common';
  * name looked up again later (W-183, W-187). `untrusted` says why the first copy found was refused, when none
  * was accepted; null means none is installed.
  */
+const CLI_NAME: Record<Engine, 'claude' | 'codex' | 'grok' | 'opencode'> = {
+  'claude-code': 'claude',
+  codex: 'codex',
+  'grok-build': 'grok',
+  opencode: 'opencode',
+};
+
 export async function engineProgram(engine: Engine, folders: string[]): Promise<{ program: string } | { untrusted: string } | null> {
   await toolEnv(); // the user's PATH as their shell has it (searched, and protected), not the start-up guess
-  const found = findClis(engine === 'claude-code' ? 'claude' : 'grok');
+  const found = findClis(CLI_NAME[engine]);
   let first: string | undefined;
   for (const cli of found) {
     const r = checkEngineProgram(engine, cli, allowedRoots(folders), dataDir());

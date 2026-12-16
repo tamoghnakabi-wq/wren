@@ -149,13 +149,24 @@ export interface ReportedModel {
   efforts?: string[];
 }
 
+export interface ReportedEngineCaps {
+  installed: boolean;
+  version?: string;
+  loggedIn?: boolean;
+  plan?: string;
+  untrusted?: string;
+  models?: ReportedModel[];
+}
+
 export interface DeviceCapabilities {
   /** `models[].efforts`: the reasoning levels each plan model lists (desktop app 0.1.46+). */
   chatgpt?: { signedIn: boolean; email?: string; planUsage?: boolean; models?: ReportedModel[] };
   /** `models`: what the CLI itself lists for the signed-in account (desktop app 0.1.43+), with Claude Code's effort levels (0.1.46+). */
-  claudeCode?: { installed: boolean; version?: string; loggedIn?: boolean; models?: ReportedModel[] };
-  grokBuild?: { installed: boolean; version?: string; loggedIn?: boolean; models?: ReportedModel[] };
-  local?: { baseUrl: string; reachable: boolean; models?: { id: string; name: string }[] };
+  claudeCode?: ReportedEngineCaps;
+  codex?: ReportedEngineCaps;
+  grokBuild?: ReportedEngineCaps;
+  opencode?: ReportedEngineCaps;
+  local?: { baseUrl: string; reachable: boolean; name?: string; models?: { id: string; name: string }[] };
   browser?: { available: boolean; name?: string };
 }
 

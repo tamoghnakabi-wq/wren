@@ -16,6 +16,14 @@ export interface DesktopPolicy {
   keepAwake?: boolean;
 }
 
+export interface DesktopEngineStatus {
+  installed: boolean;
+  version?: string;
+  loggedIn?: boolean;
+  plan?: string;
+  untrusted?: string;
+}
+
 export interface DesktopStatus {
   version: string;
   platform: 'darwin' | 'win32' | 'linux';
@@ -27,8 +35,13 @@ export interface DesktopStatus {
   connected: boolean;
   runningRuns: number;
   chatgpt: { signedIn: boolean; email?: string; planUsage?: boolean; error?: string };
-  engines: { claudeCode: { installed: boolean; version?: string; loggedIn?: boolean }; grokBuild: { installed: boolean; version?: string; loggedIn?: boolean } };
-  local: { baseUrl: string; reachable: boolean; models: { id: string; name: string }[] };
+  engines: {
+    claudeCode: DesktopEngineStatus;
+    codex?: DesktopEngineStatus;
+    grokBuild: DesktopEngineStatus;
+    opencode?: DesktopEngineStatus;
+  };
+  local: { baseUrl: string; reachable: boolean; name?: string; models: { id: string; name: string }[] };
   /** `received`, `total` and `retryAt` come from desktop 0.1.9 and later. */
   update?: { available: boolean; version?: string; downloading?: boolean; received?: number; total?: number; ready?: boolean; error?: string; retryAt?: number };
 }
@@ -110,7 +123,7 @@ export interface WrenDesktop {
   addFolder(): Promise<DesktopPolicy>;
   chatgptSignIn(): Promise<{ ok: boolean; error?: string; email?: string; planUsage?: boolean }>;
   chatgptSignOut(): Promise<void>;
-  openEngineLogin(engine: 'claude-code' | 'grok-build'): Promise<void>;
+  openEngineLogin(engine: 'claude-code' | 'codex' | 'grok-build' | 'opencode'): Promise<{ error?: string } | void>;
   checkUpdate(): Promise<DesktopStatus['update']>;
   installUpdate(): Promise<void>;
   openExternal(url: string): Promise<void>;

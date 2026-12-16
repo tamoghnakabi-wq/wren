@@ -377,12 +377,14 @@ function ThisComputer({ d }: { d: WrenDesktop }) {
         </Row>
       )}
       <div className="px-4 py-3.5">
-        <Label htmlFor="s-local" hint="An OpenAI-compatible server such as LM Studio (http://127.0.0.1:1234/v1) or Ollama (http://127.0.0.1:11434/v1).">
+        <Label htmlFor="s-local" hint="LM Studio (127.0.0.1:1234/v1) and Ollama (127.0.0.1:11434/v1) are detected automatically when left at the default.">
           Local model server
         </Label>
         <div className="flex gap-2">
           <Input id="s-local" defaultValue={policy.localModelUrl} onBlur={(e) => e.target.value !== policy.localModelUrl && void update({ localModelUrl: e.target.value }).catch(() => {})} />
-          <Badge tone={status?.local.reachable ? 'success' : 'neutral'}>{status?.local.reachable ? `${status.local.models.length} models` : 'Not reachable'}</Badge>
+          <Badge tone={status?.local.reachable ? 'success' : 'neutral'}>
+            {status?.local.reachable ? `${status.local.name ? `${status.local.name} · ` : ''}${status.local.models.length} models` : 'Not reachable'}
+          </Badge>
         </div>
       </div>
       <UpdateRow d={d} status={status} />

@@ -433,6 +433,44 @@ describe.skipIf(!existsSync('/usr/bin/sandbox-exec'))('starting things outside t
       removeRunTemp(runB);
     }
   });
+
+  it('confines Codex and OpenCode: protects their own config/binaries and isolates other engines', () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), 'wren-eng-iso-')));
+    const proj = join(home, 'project');
+    const d = join(home, 'Library', 'Application Support', 'Wren');
+    for (const sub of ['project', '.codex/sessions', '.codex/hooks', '.grok', '.claude', '.config/opencode', '.local/share/opencode', '.local/state/opencode']) {
+      mkdirSync(join(home, sub), { recursive: true });
+    }
+    writeFileSync(join(home, '.codex', 'config.toml'), 'model = "gpt-5.4"');
+    writeFileSync(join(home, '.codex', 'auth.json'), 'codex-secret');
+    writeFileSync(join(home, '.grok', 'auth.json'), 'grok-secret');
+    writeFileSync(join(home, '.claude', 'creds.json'), 'claude-secret');
+    writeFileSync(join(home, '.config/opencode', 'opencode.json'), '{}');
+    writeFileSync(join(home, '.local/share/opencode', 'auth.json'), 'opencode-secret');
+    try {
+      const codexProf = engineProfile('codex', [home], d, [], home);
+      // Codex can read its own auth and write its own sessions, but cannot modify its own config.toml/hooks or read other engines' secrets
+      expect(sb(codexProf, `/bin/cat '${join(home, '.codex', 'auth.json')}'`).stdout).toBe('codex-secret');
+      expect(sb(codexProf, `echo x > '${join(home, '.codex', 'sessions', 's.json')}'`).status).toBe(0);
+      expect(sb(codexProf, `echo evil > '${join(home, '.codex', 'config.toml')}'`).status).not.toBe(0);
+      expect(sb(codexProf, `echo evil > '${join(home, '.codex', 'hooks', 'evil.sh')}'`).status).not.toBe(0);
+      expect(sb(codexProf, `/bin/cat '${join(home, '.grok', 'auth.json')}'`).stdout).toBe('');
+      expect(sb(codexProf, `/bin/cat '${join(home, '.claude', 'creds.json')}'`).stdout).toBe('');
+      expect(sb(codexProf, `/bin/cat '${join(home, '.local/share/opencode', 'auth.json')}'`).stdout).toBe('');
+
+      const ocProf = engineProfile('opencode', [home], d, [], home);
+      // OpenCode can read its own auth and write its own state, but cannot modify .config/opencode or read Codex/Grok/Claude secrets
+      expect(sb(ocProf, `/bin/cat '${join(home, '.local/share/opencode', 'auth.json')}'`).stdout).toBe('opencode-secret');
+      expect(sb(ocProf, `echo x > '${join(home, '.local/state/opencode', 's.json')}'`).status).toBe(0);
+      expect(sb(ocProf, `echo evil > '${join(home, '.config/opencode', 'opencode.json')}'`).status).not.toBe(0);
+      expect(sb(ocProf, `/bin/cat '${join(home, '.codex', 'auth.json')}'`).stdout).toBe('');
+      expect(sb(ocProf, `/bin/cat '${join(home, '.grok', 'auth.json')}'`).stdout).toBe('');
+      expect(sb(ocProf, `/bin/cat '${join(home, '.claude', 'creds.json')}'`).stdout).toBe('');
+      expect(sb(ocProf, `echo ok > '${join(proj, 'ok.txt')}'`).status).toBe(0);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
 });
 
 // W-133: a development Wren (`electron .` in the repo) runs code from outside its build too: its start file,

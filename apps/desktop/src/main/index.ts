@@ -12,7 +12,7 @@ import { stopAllEngines } from '../engines/common';
 import { engineProgram } from '../engines/program';
 import { closeBrowser, stopAllJobs } from './host';
 import { clearAgentTemp } from './sandbox';
-import { engineLoginScript } from './login';
+import { engineLoginScript, type LoginEngine } from './login';
 import { createPairing, type PairAnswer, type PairStart } from './pairing';
 import { KeepAwake } from './keepawake';
 import { giveBack, retryGiveBacks } from './revoke';
@@ -312,7 +312,12 @@ function status() {
     runningRuns: runner.state.running,
     lastError: runner.state.lastError,
     chatgpt: st,
-    engines: { claudeCode: caps?.claudeCode ?? { installed: false }, grokBuild: caps?.grokBuild ?? { installed: false } },
+    engines: {
+      claudeCode: caps?.claudeCode ?? { installed: false },
+      codex: caps?.codex ?? { installed: false },
+      grokBuild: caps?.grokBuild ?? { installed: false },
+      opencode: caps?.opencode ?? { installed: false },
+    },
     local: caps?.local ?? { baseUrl: loadPolicy().localModelUrl, reachable: false, models: [] },
     update: updater.state,
   };
@@ -704,7 +709,10 @@ function registerIpc() {
     if (note && Notification.isSupported()) new Notification(note).show();
     return r;
   });
-  handle('openEngineLogin', (engine) => openEngineLogin(engine === 'grok-build' ? 'grok-build' : 'claude-code'));
+  handle('openEngineLogin', (engine) => {
+    const valid: LoginEngine = engine === 'codex' || engine === 'grok-build' || engine === 'opencode' ? engine : 'claude-code';
+    return openEngineLogin(valid);
+  });
   handle('checkUpdate', () => updater.check());
   handle('installUpdate', () => installUpdate());
   // Remote approvals off: the web page can only *open* this native prompt; the user answers it here.
@@ -743,8 +751,9 @@ function registerIpc() {
  * Sign in to an engine's CLI in a terminal, outside any sandbox: only the program a run would start, checked
  * the same way first and started by its full path (W-183). Returns why not, if it won't.
  */
-async function openEngineLogin(engine: 'claude-code' | 'grok-build'): Promise<{ error?: string }> {
-  const name = engine === 'claude-code' ? 'Claude Code' : 'Grok Build';
+async function openEngineLogin(engine: LoginEngine): Promise<{ error?: string }> {
+  const names: Record<LoginEngine, string> = { 'claude-code': 'Claude Code', codex: 'Codex', 'grok-build': 'Grok Build', opencode: 'OpenCode' };
+  const name = names[engine];
   const refuse = (error: string) => {
     if (Notification.isSupported()) new Notification({ title: `Couldn’t sign in to ${name}`, body: error }).show();
     return { error };
@@ -771,7 +780,8 @@ async function openEngineLogin(engine: 'claude-code' | 'grok-build'): Promise<{ 
       }
     }, 10 * 60_000).unref();
   } else if (process.platform === 'win32') {
-    spawn('cmd.exe', ['/c', 'start', 'cmd.exe', '/k', found.program, ...(engine === 'grok-build' ? ['login'] : [])], { detached: true, stdio: 'ignore' }).unref();
+    const winArgs = engine === 'codex' || engine === 'grok-build' ? ['login'] : engine === 'opencode' ? ['auth', 'login'] : [];
+    spawn('cmd.exe', ['/c', 'start', 'cmd.exe', '/k', found.program, ...winArgs], { detached: true, stdio: 'ignore' }).unref();
   }
   return {};
 }

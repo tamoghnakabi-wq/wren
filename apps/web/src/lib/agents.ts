@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { DESKTOP_ONLY_SOURCES, EFFORTS, type ModelRef } from '@wren/core';
 
-export const SOURCES = ['openai', 'chatgpt', 'anthropic', 'xai', 'gateway', 'platform', 'local', 'claude-code', 'grok-build', 'test'] as const;
+export const SOURCES = ['openai', 'chatgpt', 'anthropic', 'xai', 'gateway', 'platform', 'local', 'claude-code', 'codex', 'grok-build', 'opencode', 'test'] as const;
 
 export const AgentSchema = z.object({
   name: z.string().trim().min(1).max(60).optional(),

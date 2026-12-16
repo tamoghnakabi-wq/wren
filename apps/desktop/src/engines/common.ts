@@ -63,12 +63,20 @@ export interface EngineRun {
  * install places, then the user's PATH as read from their login shell once (no shell is run for this, W-183).
  * Which one Wren may start is decided by `engineProgram` (engines/program.ts).
  */
-export function findClis(name: 'claude' | 'grok' | 'codex'): string[] {
+export function findClis(name: 'claude' | 'grok' | 'codex' | 'opencode'): string[] {
   const home = homedir();
+  const extra =
+    name === 'opencode'
+      ? process.platform === 'darwin'
+        ? ['/Applications/OpenCode.app/Contents/Resources/opencode-cli', join(home, '.opencode', 'bin', 'opencode'), join(home, '.local', 'share', 'opencode', 'bin', 'opencode')]
+        : process.platform === 'win32'
+          ? [join(home, '.opencode', 'bin', 'opencode.exe')]
+          : [join(home, '.opencode', 'bin', 'opencode'), join(home, '.local', 'share', 'opencode', 'bin', 'opencode')]
+      : [];
   const candidates =
     process.platform === 'win32'
-      ? [join(home, '.local', 'bin', `${name}.exe`), join(home, `.${name}`, 'bin', `${name}.exe`), join(home, 'AppData', 'Roaming', 'npm', `${name}.cmd`)]
-      : [join(home, '.local', 'bin', name), join(home, `.${name}`, 'bin', name), '/opt/homebrew/bin/' + name, '/usr/local/bin/' + name, join(home, '.npm-global', 'bin', name)];
+      ? [...extra, join(home, '.local', 'bin', `${name}.exe`), join(home, `.${name}`, 'bin', `${name}.exe`), join(home, 'AppData', 'Roaming', 'npm', `${name}.cmd`)]
+      : [...extra, join(home, '.local', 'bin', name), join(home, `.${name}`, 'bin', name), '/opt/homebrew/bin/' + name, '/usr/local/bin/' + name, join(home, '.npm-global', 'bin', name)];
   const exts = process.platform === 'win32' ? ['.exe', '.cmd'] : [''];
   for (const d of userPathDirs()) for (const x of exts) candidates.push(join(d, name + x));
   return [...new Set(candidates)].filter((c) => existsSync(c));
@@ -81,7 +89,9 @@ export function findClis(name: 'claude' | 'grok' | 'codex'): string[] {
  */
 const ENGINE_VARS: Record<Engine, RegExp> = {
   'claude-code': /^(ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|ANTHROPIC_VERTEX_PROJECT_ID|ANTHROPIC_MODEL|CLAUDE_CONFIG_DIR|CLAUDE_CODE_USE_BEDROCK|CLAUDE_CODE_USE_VERTEX|AWS_[A-Z_]+|CLOUD_ML_REGION|GOOGLE_APPLICATION_CREDENTIALS)$/,
+  codex: /^(CODEX_[A-Z_]+|OPENAI_[A-Z_]+)$/,
   'grok-build': /^(GROK_[A-Z_]+|XAI_[A-Z_]+)$/,
+  opencode: /^(OPENCODE_[A-Z_]+|ANTHROPIC_[A-Z_]+|OPENAI_[A-Z_]+|GEMINI_[A-Z_]+|GOOGLE_[A-Z_]+|XAI_[A-Z_]+|OPENROUTER_[A-Z_]+)$/,
 };
 const NETWORK_VARS = /^(HTTPS?_PROXY|https?_proxy|NO_PROXY|no_proxy|ALL_PROXY|all_proxy|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE|SSL_CERT_DIR|XDG_CONFIG_HOME|XDG_DATA_HOME|XDG_CACHE_HOME|XDG_STATE_HOME)$/;
 
@@ -115,7 +125,7 @@ export async function spawnEngine(engine: Engine, cli: string, args: string[], r
   const env = { ...engineEnv(engine), ...extraEnv };
   if (!hasSeatbelt()) return track(spawn(cli, args, { cwd: run.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32' }));
   Object.assign(env, await toolEnv(), await runTemp(run.runId));
-  const profile = engineProfile(engine, allowedRoots(run.folders), dataDir(), appPaths(helper), undefined, privateRead, run.runId);
+  const profile = engineProfile(engine, allowedRoots(run.folders), dataDir(), helper ? appPaths(helper) : [], undefined, privateRead, run.runId);
   return track(spawn('/usr/bin/sandbox-exec', ['-p', profile, cli, ...args], { cwd: run.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: true }));
 }
 
@@ -478,7 +488,7 @@ export async function decide(
   let t = writer.tools.get(call.callId);
   // A step only takes the approval for the same kind of action: a request naming another call's id can't
   // take over that step (W-121). A generic engine step (the stream didn't say what kind of tool) can.
-  if (t && t.data.name !== call.name && !/^(grok|claude)\./.test(t.data.name)) {
+  if (t && t.data.name !== call.name && !/^(grok|claude|codex|opencode)\./.test(t.data.name)) {
     t = undefined;
     call = { ...call, callId: `perm-${randomBytes(6).toString('hex')}` };
   }

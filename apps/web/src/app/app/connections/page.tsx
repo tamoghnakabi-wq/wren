@@ -1,6 +1,6 @@
 'use client';
 
-import { CheckCircle2, Circle, Cpu, Download, ExternalLink, KeyRound, Laptop, Monitor, Plug, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Circle, Cpu, Download, ExternalLink, KeyRound, Laptop, Monitor, Plug, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { GithubMark as Github } from '@/components/brand';
 import { useState } from 'react';
 import { useApp } from '@/components/app/provider';
@@ -8,9 +8,38 @@ import { Badge, Button, ButtonLink, Card, cx, Dialog, Input, Label, PageHeader, 
 import { api } from '@/lib/client/api';
 import { useDesktop } from '@/lib/client/desktop';
 import { useLive } from '@/lib/client/live';
-import { isLiveDevice, type Connection, type Device } from '@/lib/client/types';
+import { isLiveDevice, type Connection, type Device, type ReportedEngineCaps } from '@/lib/client/types';
 
 type Provider = 'openai' | 'anthropic' | 'xai' | 'gateway' | 'github' | 'mcp';
+type EngineId = 'claude-code' | 'codex' | 'grok-build' | 'opencode';
+
+function engineCap(d: Device, engine: EngineId): ReportedEngineCaps | undefined {
+  const c = d.capabilities;
+  if (!c) return undefined;
+  return engine === 'claude-code' ? c.claudeCode : engine === 'codex' ? c.codex : engine === 'grok-build' ? c.grokBuild : c.opencode;
+}
+
+/** Pick the best device for an engine: ready & signed in first, then installed, then untrusted. */
+function bestEngineDevice(devices: Device[], engine: EngineId): { device?: Device; cap?: ReportedEngineCaps; state: 'ready' | 'warn' | 'none' } {
+  const withCap = devices.map((device) => ({ device, cap: engineCap(device, engine) })).filter((x): x is { device: Device; cap: ReportedEngineCaps } => !!x.cap?.installed);
+  const ready = withCap.find((x) => !x.cap.untrusted && x.cap.loggedIn !== false);
+  if (ready) return { ...ready, state: 'ready' };
+  const installed = withCap.find((x) => !x.cap.untrusted) ?? withCap[0];
+  if (installed) return { ...installed, state: 'warn' };
+  return { state: 'none' };
+}
+
+function engineDetail(name: string, cap: ReportedEngineCaps, deviceName: string): string {
+  const ver = cap.version ? ` ${cap.version}` : '';
+  if (cap.untrusted) return `Blocked on ${deviceName}: ${cap.untrusted}`;
+  if (cap.loggedIn === true) {
+    const n = cap.models?.length ?? 0;
+    const tag = cap.plan ? ` (${cap.plan})` : n ? ` (${n} model${n === 1 ? '' : 's'})` : '';
+    return `Signed in automatically${tag} · ${name}${ver} on ${deviceName}`;
+  }
+  if (cap.loggedIn === false) return `${name}${ver} on ${deviceName} · not signed in yet`;
+  return `${name}${ver} on ${deviceName}`;
+}
 
 const KEY_HELP: Record<Provider, { title: string; url?: string; placeholder: string; help: string }> = {
   openai: { title: 'OpenAI API key', url: 'https://platform.openai.com/api-keys', placeholder: 'sk-…', help: 'Billed by OpenAI per token. Used for cloud runs, and on your computer when you prefer API billing.' },
@@ -35,7 +64,7 @@ export default function ConnectionsPage() {
       <section className="mb-10">
         <h2 className="mb-1 text-lg font-semibold">Model access</h2>
         <p className="mb-4 max-w-2xl text-sm text-muted">
-          Wren uses your existing subscriptions wherever the provider officially allows it — today that means on your own computer. Cloud agents need an API key because no provider currently lets third-party clouds use consumer plans.
+          Wren automatically picks up signed-in AI CLIs and local model servers already running on your computer — no extra login inside Wren. Cloud agents need an API key because no provider currently lets third-party clouds use consumer plans.
         </p>
         {conns.loading ? (
           <div className="grid gap-4 lg:grid-cols-2" aria-busy="true">
@@ -45,63 +74,101 @@ export default function ConnectionsPage() {
           </div>
         ) : (
           <div className="grid gap-4 lg:grid-cols-2">
-            <ProviderCard
-              name="OpenAI"
-              plan={{
-                title: 'ChatGPT plan',
-                sub: 'Plus or Pro, via official Sign in with ChatGPT',
-                where: 'On your computer',
-                device: anyDevice((d) => !!d.capabilities?.chatgpt?.signedIn),
-                detail: (d) => (d.capabilities?.chatgpt?.email ? `Signed in as ${d.capabilities.chatgpt.email}` : 'Signed in'),
-                action: <ChatGPTAction />,
-              }}
-              keys={keys('openai')}
-              onAdd={() => setAdding('openai')}
-              reload={conns.reload}
-            />
-            <ProviderCard
-              name="Anthropic"
-              plan={{
-                title: 'Claude plan',
-                sub: 'Pro or Max, via Anthropic’s own Claude Code app',
-                where: 'On your computer',
-                device: anyDevice((d) => !!d.capabilities?.claudeCode?.installed),
-                detail: (d) => `Claude Code ${d.capabilities?.claudeCode?.version ?? ''} on ${d.name}`,
-                action: <EngineAction engine="claude-code" install="https://code.claude.com/docs/en/setup" installed={!!anyDevice((d) => !!d.capabilities?.claudeCode?.installed)} />,
-              }}
-              keys={keys('anthropic')}
-              onAdd={() => setAdding('anthropic')}
-              reload={conns.reload}
-            />
-            <ProviderCard
-              name="xAI"
-              plan={{
-                title: 'Grok plan',
-                sub: 'SuperGrok or X Premium, via xAI’s Grok Build CLI',
-                where: 'On your computer',
-                device: anyDevice((d) => !!d.capabilities?.grokBuild?.installed),
-                detail: (d) => `Grok Build ${d.capabilities?.grokBuild?.version ?? ''} on ${d.name}`,
-                action: <EngineAction engine="grok-build" install="https://docs.x.ai/build/overview" installed={!!anyDevice((d) => !!d.capabilities?.grokBuild?.installed)} />,
-              }}
-              keys={keys('xai')}
-              onAdd={() => setAdding('xai')}
-              reload={conns.reload}
-            />
-            <ProviderCard
-              name="More models"
-              plan={{
-                title: 'Local models',
-                sub: 'LM Studio, Ollama or any OpenAI-compatible server',
-                where: 'On your computer',
-                device: anyDevice((d) => !!d.capabilities?.local?.reachable),
-                detail: (d) => `${d.capabilities?.local?.models?.length ?? 0} models at ${d.capabilities?.local?.baseUrl}`,
-                action: null,
-              }}
-              keys={keys('gateway')}
-              keyLabel="Vercel AI Gateway"
-              onAdd={() => setAdding('gateway')}
-              reload={conns.reload}
-            />
+            {(() => {
+              const codex = bestEngineDevice(devices, 'codex');
+              const claude = bestEngineDevice(devices, 'claude-code');
+              const grok = bestEngineDevice(devices, 'grok-build');
+              const opencode = bestEngineDevice(devices, 'opencode');
+              const chatgptDev = anyDevice((d) => !!d.capabilities?.chatgpt?.signedIn);
+              const localDev = anyDevice((d) => !!d.capabilities?.local?.reachable);
+              return (
+                <>
+                  <ProviderCard
+                    name="OpenAI"
+                    plans={[
+                      {
+                        title: 'Codex',
+                        sub: 'Your existing Codex CLI login, picked up automatically',
+                        where: 'Automatic on your computer',
+                        state: codex.state,
+                        detail: codex.device && codex.cap ? engineDetail('Codex', codex.cap, codex.device.name) : undefined,
+                        action: <EngineAction engine="codex" install="https://developers.openai.com/codex/cli" installed={!!codex.device} />,
+                      },
+                      {
+                        title: 'ChatGPT plan',
+                        sub: 'Plus or Pro, via official Sign in with ChatGPT',
+                        where: 'On your computer',
+                        state: chatgptDev ? 'ready' : 'none',
+                        detail: chatgptDev ? (chatgptDev.capabilities?.chatgpt?.email ? `Signed in as ${chatgptDev.capabilities.chatgpt.email}` : 'Signed in') : undefined,
+                        action: <ChatGPTAction />,
+                      },
+                    ]}
+                    keys={keys('openai')}
+                    onAdd={() => setAdding('openai')}
+                    reload={conns.reload}
+                  />
+                  <ProviderCard
+                    name="Anthropic"
+                    plans={[
+                      {
+                        title: 'Claude Code',
+                        sub: 'Pro or Max, picked up automatically from Claude Code',
+                        where: 'Automatic on your computer',
+                        state: claude.state,
+                        detail: claude.device && claude.cap ? engineDetail('Claude Code', claude.cap, claude.device.name) : undefined,
+                        action: <EngineAction engine="claude-code" install="https://code.claude.com/docs/en/setup" installed={!!claude.device} />,
+                      },
+                    ]}
+                    keys={keys('anthropic')}
+                    onAdd={() => setAdding('anthropic')}
+                    reload={conns.reload}
+                  />
+                  <ProviderCard
+                    name="xAI"
+                    plans={[
+                      {
+                        title: 'Grok Build',
+                        sub: 'SuperGrok or X Premium, picked up automatically from Grok Build',
+                        where: 'Automatic on your computer',
+                        state: grok.state,
+                        detail: grok.device && grok.cap ? engineDetail('Grok Build', grok.cap, grok.device.name) : undefined,
+                        action: <EngineAction engine="grok-build" install="https://docs.x.ai/build/overview" installed={!!grok.device} />,
+                      },
+                    ]}
+                    keys={keys('xai')}
+                    onAdd={() => setAdding('xai')}
+                    reload={conns.reload}
+                  />
+                  <ProviderCard
+                    name="More models"
+                    plans={[
+                      {
+                        title: 'OpenCode',
+                        sub: 'Your existing OpenCode providers & models, picked up automatically',
+                        where: 'Automatic on your computer',
+                        state: opencode.state,
+                        detail: opencode.device && opencode.cap ? engineDetail('OpenCode', opencode.cap, opencode.device.name) : undefined,
+                        action: <EngineAction engine="opencode" install="https://opencode.ai/docs" installed={!!opencode.device} />,
+                      },
+                      {
+                        title: 'Local models',
+                        sub: 'LM Studio, Ollama or any OpenAI-compatible server',
+                        where: 'On your computer',
+                        state: localDev ? 'ready' : 'none',
+                        detail: localDev
+                          ? `${localDev.capabilities?.local?.name ? `${localDev.capabilities.local.name} · ` : ''}${localDev.capabilities?.local?.models?.length ?? 0} models at ${localDev.capabilities?.local?.baseUrl}`
+                          : undefined,
+                        action: null,
+                      },
+                    ]}
+                    keys={keys('gateway')}
+                    keyLabel="Vercel AI Gateway"
+                    onAdd={() => setAdding('gateway')}
+                    reload={conns.reload}
+                  />
+                </>
+              );
+            })()}
           </div>
         )}
         <p className="mt-4 text-[12.5px] text-faint">
@@ -128,23 +195,40 @@ export default function ConnectionsPage() {
   );
 }
 
-function ProviderCard({ name, plan, keys, keyLabel, onAdd, reload }: { name: string; plan: { title: string; sub: string; where: string; device?: Device; detail: (d: Device) => string; action: React.ReactNode }; keys: Connection[]; keyLabel?: string; onAdd: () => void; reload: () => void }) {
+interface PlanRow {
+  title: string;
+  sub: string;
+  where: string;
+  state: 'ready' | 'warn' | 'none';
+  detail?: string;
+  action: React.ReactNode;
+}
+
+function ProviderCard({ name, plans, keys, keyLabel, onAdd, reload }: { name: string; plans: PlanRow[]; keys: Connection[]; keyLabel?: string; onAdd: () => void; reload: () => void }) {
   return (
     <Card className="p-5">
       <h3 className="mb-3 font-semibold">{name}</h3>
       <div className="space-y-3">
-        <div className="flex items-start gap-3 rounded-xl border border-border p-3">
-          {plan.device ? <CheckCircle2 className="mt-0.5 h-5 w-5 text-success" /> : <Circle className="mt-0.5 h-5 w-5 text-faint" />}
-          <div className="min-w-0 flex-1">
-            <p className="flex flex-wrap items-center gap-2 text-sm font-medium">
-              {plan.title} <Badge tone="brand">{plan.where}</Badge>
-            </p>
-            <p className="text-[12.5px] text-muted">{plan.device ? plan.detail(plan.device) : plan.sub}</p>
-            {plan.action && <div className="mt-2">{plan.action}</div>}
+        {plans.map((plan) => (
+          <div key={plan.title} className="flex items-start gap-3 rounded-xl border border-border p-3">
+            {plan.state === 'ready' ? (
+              <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-success" />
+            ) : plan.state === 'warn' ? (
+              <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-warning" />
+            ) : (
+              <Circle className="mt-0.5 h-5 w-5 shrink-0 text-faint" />
+            )}
+            <div className="min-w-0 flex-1">
+              <p className="flex flex-wrap items-center gap-2 text-sm font-medium">
+                {plan.title} <Badge tone="brand">{plan.where}</Badge>
+              </p>
+              <p className={cx('text-[12.5px]', plan.state === 'warn' ? 'text-warning' : 'text-muted')}>{plan.detail ?? plan.sub}</p>
+              {plan.action && <div className="mt-2">{plan.action}</div>}
+            </div>
           </div>
-        </div>
+        ))}
         <div className="flex items-start gap-3 rounded-xl border border-border p-3">
-          {keys.length ? <CheckCircle2 className="mt-0.5 h-5 w-5 text-success" /> : <KeyRound className="mt-0.5 h-5 w-5 text-faint" />}
+          {keys.length ? <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-success" /> : <KeyRound className="mt-0.5 h-5 w-5 shrink-0 text-faint" />}
           <div className="min-w-0 flex-1">
             <p className="text-sm font-medium">{keyLabel ?? 'API key'} <span className="font-normal text-faint">· cloud & computer</span></p>
             {keys.map((k) => (
@@ -278,25 +362,39 @@ function ChatGPTAction() {
   );
 }
 
-function EngineAction({ engine, install, installed }: { engine: 'claude-code' | 'grok-build'; install: string; /** Already on one of the user's computers. */ installed?: boolean }) {
+function EngineAction({ engine, install, installed }: { engine: EngineId; install: string; /** Already on one of the user's computers. */ installed?: boolean }) {
   const d = useDesktop();
   const { desktop: status } = useApp();
+  const toast = useToast();
   if (!d)
     return (
       <a href={install} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-[12.5px] text-muted underline">
         {installed ? 'Install it on another computer' : 'Install it on your computer'} <ExternalLink className="h-3 w-3" />
       </a>
     );
-  const s = engine === 'claude-code' ? status?.engines.claudeCode : status?.engines.grokBuild;
+  const s = engine === 'claude-code' ? status?.engines.claudeCode : engine === 'codex' ? status?.engines.codex : engine === 'grok-build' ? status?.engines.grokBuild : status?.engines.opencode;
   if (!s?.installed)
     return (
       <Button size="sm" variant="secondary" onClick={() => d.openExternal(install)}>
         How to install
       </Button>
     );
+  if (s.untrusted)
+    return (
+      <Button size="sm" variant="secondary" onClick={() => d.openExternal(install)}>
+        Reinstall official CLI
+      </Button>
+    );
   return (
-    <Button size="sm" variant="secondary" onClick={() => d.openEngineLogin(engine)}>
-      {s.loggedIn ? 'Switch account' : 'Sign in'} (opens Terminal)
+    <Button
+      size="sm"
+      variant={s.loggedIn ? 'ghost' : 'secondary'}
+      onClick={async () => {
+        const res = await d.openEngineLogin(engine).catch((e: Error) => ({ error: e.message }));
+        if (res && 'error' in res && res.error) toast(res.error, 'error');
+      }}
+    >
+      {s.loggedIn ? 'Switch account' : 'Sign in (opens Terminal)'}
     </Button>
   );
 }
@@ -328,11 +426,13 @@ function Devices() {
               </p>
               <div className="mt-1.5 flex flex-wrap gap-1.5">
                 {caps.chatgpt?.signedIn && <Badge tone="success">ChatGPT plan</Badge>}
-                {caps.claudeCode?.installed && <Badge tone="success">Claude Code</Badge>}
-                {caps.grokBuild?.installed && <Badge tone="success">Grok Build</Badge>}
+                {caps.claudeCode?.installed && !caps.claudeCode.untrusted && <Badge tone={caps.claudeCode.loggedIn === false ? 'warning' : 'success'}>Claude Code</Badge>}
+                {caps.codex?.installed && !caps.codex.untrusted && <Badge tone={caps.codex.loggedIn === false ? 'warning' : 'success'}>Codex</Badge>}
+                {caps.grokBuild?.installed && !caps.grokBuild.untrusted && <Badge tone={caps.grokBuild.loggedIn === false ? 'warning' : 'success'}>Grok Build</Badge>}
+                {caps.opencode?.installed && !caps.opencode.untrusted && <Badge tone={caps.opencode.loggedIn === false ? 'warning' : 'success'}>OpenCode</Badge>}
                 {caps.local?.reachable && (
                   <Badge tone="success">
-                    <Cpu className="h-3 w-3" /> Local models
+                    <Cpu className="h-3 w-3" /> {caps.local.name ?? 'Local models'}
                   </Badge>
                 )}
               </div>

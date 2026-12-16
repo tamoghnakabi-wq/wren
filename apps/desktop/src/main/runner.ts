@@ -3,6 +3,7 @@ import { createClient, type RealtimeChannel, type SupabaseClient } from '@supaba
 import {
   cachedLoader,
   createModelClient,
+  ENGINE_SOURCES,
   resolveOpenAIRoute,
   withAttachedText,
   runLoop,
@@ -23,7 +24,9 @@ import {
 } from '@wren/core';
 import { removeRunSecrets } from '../engines/common';
 import { runClaudeCode } from '../engines/claude-code';
+import { runCodex } from '../engines/codex';
 import { runGrokBuild } from '../engines/grok-build';
+import { runOpenCode } from '../engines/opencode';
 import { removeRunTemp, removeRunTempSecrets, type Engine } from './sandbox';
 import { stopContainersOutside, stopRunDocker } from './docker-broker';
 import { deviceJson } from './api';
@@ -269,7 +272,7 @@ export class DeviceRunner {
       store.localOnlyApprovals = () => !loadPolicy().remoteApprovals;
       store.onApproval = (id, req) => this.approvalPrompt(id, req, c, abort.signal);
       const model = c.run.model;
-      if (model.source === 'claude-code' || model.source === 'grok-build') {
+      if (ENGINE_SOURCES.includes(model.source)) {
         this.engineRuns.add(runId);
         outcome = await this.runEngine(c, store, policy, abort.signal);
       } else {
@@ -369,7 +372,7 @@ export class DeviceRunner {
       prompt,
       images,
       cwd: policy.folders[0],
-      engine: (engine === 'claude-code' ? 'claude-code' : 'grok-build') as Engine,
+      engine: engine as Engine,
       folders: policy.folders,
       // Getters: the switches are checked as they are now on every permission request.
       allow: {
@@ -400,7 +403,14 @@ export class DeviceRunner {
     };
     if (!policy.folders.length) return { kind: 'failed', error: 'No folders are allowed on this computer. Add one in Wren → Settings → This computer.', code: 'no_folders', steps: 0 };
     const inFolders = this.inFolders();
-    const out = engine === 'claude-code' ? await runClaudeCode(run, inFolders, approveScript()) : await runGrokBuild(run, inFolders, approveScript().replace(/mcp-approve\.mjs$/, 'grok-hook.mjs'));
+    const out =
+      engine === 'claude-code'
+        ? await runClaudeCode(run, inFolders, approveScript())
+        : engine === 'codex'
+          ? await runCodex(run, inFolders)
+          : engine === 'opencode'
+            ? await runOpenCode(run, inFolders)
+            : await runGrokBuild(run, inFolders, approveScript().replace(/mcp-approve\.mjs$/, 'grok-hook.mjs'));
     if (out.kind === 'paused' && out.limit?.midTurn) await store.append('reasoning', { engine, consumedSeq: seenSeq, interrupted: true, turn: run.turn }, 'done');
     if (out.kind !== 'completed') return out;
     // Everything up to seenSeq was given to the engine and answered: the next turn starts after it
@@ -446,7 +456,8 @@ export class DeviceRunner {
       }
       if (route.note) await store.append('status', { text: route.note, level: 'info' }, 'done');
     } else if (source === 'local') {
-      model = createModelClient({ source: 'local', baseUrl: policy.localModelUrl, loadImage });
+      const localBase = this.state.capabilities?.local.reachable && this.state.capabilities.local.baseUrl ? this.state.capabilities.local.baseUrl : policy.localModelUrl;
+      model = createModelClient({ source: 'local', baseUrl: localBase, loadImage });
     } else if (source === 'test') {
       model = new ScriptedModel();
     } else {

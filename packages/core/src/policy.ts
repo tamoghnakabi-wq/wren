@@ -1583,9 +1583,11 @@ export function assessCall(
     default:
       // A server's readOnlyHint is its own claim, so it never lowers the risk.
       if (name.startsWith('mcp_')) return { risk: 'high', reason: context.mcpReadOnly ? 'calls a connected service (the service says this is read-only)' : 'calls a connected service' };
-      // A Grok Build tool Wren doesn't know, or one missing what Wren checks (a shell call's command, a file
+      // An engine tool Wren doesn't know, or one missing what Wren checks (a shell call's command, a file
       // tool's path): it may do anything, so it asks unless the agent is autonomous (A-D3).
       if (name.startsWith('grok.')) return { risk: 'high', reason: 'uses a Grok Build tool Wren can’t check' };
+      if (name.startsWith('codex.')) return { risk: 'high', reason: 'uses a Codex tool Wren can’t check' };
+      if (name.startsWith('opencode.')) return { risk: 'high', reason: 'uses an OpenCode tool Wren can’t check' };
       return { risk: 'medium', reason: 'unrecognised tool' };
   }
 }

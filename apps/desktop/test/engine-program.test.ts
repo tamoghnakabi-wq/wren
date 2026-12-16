@@ -57,10 +57,18 @@ describe('the engine program Wren starts outside the sandbox', () => {
     expect(check(join(home, '.local/share/claude/versions/missing'))).toMatchObject({ why: expect.stringMatching(/can't be resolved/) });
   });
 
-  it("matches Grok Build's install folders, and not another engine's", () => {
+  it("matches Grok Build, Codex, and OpenCode install folders, and not another engine's", () => {
     const grok = put(join(home, '.grok/downloads/grok-9.9.9'), native);
     expect(checkEngineProgram('grok-build', grok, [home], data, home)).toEqual({ program: realpathSync(grok) });
     expect(checkEngineProgram('claude-code', grok, [home], data, home)).toMatchObject({ why: expect.stringMatching(/own installer/) });
+
+    const codex = put(join(home, '.codex/packages/standalone/0.177.4/bin/codex'), native);
+    expect(checkEngineProgram('codex', codex, [home], data, home)).toEqual({ program: realpathSync(codex) });
+    expect(checkEngineProgram('opencode', codex, [home], data, home)).toMatchObject({ why: expect.stringMatching(/own installer/) });
+
+    const opencode = put(join(home, '.opencode/bin/opencode'), native);
+    expect(checkEngineProgram('opencode', opencode, [home], data, home)).toEqual({ program: realpathSync(opencode) });
+    expect(checkEngineProgram('codex', opencode, [home], data, home)).toMatchObject({ why: expect.stringMatching(/own installer/) });
   });
 
   it('tells native programs from scripts', () => {
@@ -77,6 +85,16 @@ describe('the engine program Wren starts outside the sandbox', () => {
   it.skipIf(!existsSync(join(homedir(), '.grok/bin/grok')))('accepts the Grok Build installed on this computer', () => {
     const r = checkEngineProgram('grok-build', join(homedir(), '.grok/bin/grok'), [homedir()], join(homedir(), 'Library/Application Support/Wren'));
     expect(r).toEqual({ program: realpathSync(join(homedir(), '.grok/bin/grok')) });
+  });
+
+  it.skipIf(!existsSync(join(homedir(), '.local/bin/codex')))('accepts the Codex installed on this computer', () => {
+    const r = checkEngineProgram('codex', join(homedir(), '.local/bin/codex'), [homedir()], join(homedir(), 'Library/Application Support/Wren'));
+    expect(r).toEqual({ program: realpathSync(join(homedir(), '.local/bin/codex')) });
+  });
+
+  it.skipIf(!existsSync('/Applications/OpenCode.app/Contents/Resources/opencode-cli'))('accepts the OpenCode installed on this computer', () => {
+    const r = checkEngineProgram('opencode', '/Applications/OpenCode.app/Contents/Resources/opencode-cli', [homedir()], join(homedir(), 'Library/Application Support/Wren'));
+    expect(r).toEqual({ program: realpathSync('/Applications/OpenCode.app/Contents/Resources/opencode-cli') });
   });
 });
 
@@ -118,5 +136,9 @@ describe('the sign-in script Terminal runs (W-183)', () => {
       expect(spawnSync('/bin/bash', [file], { env: { PATH: `${join(scratch, 'decoy')}:/usr/bin:/bin` } }).status).toBe(0);
       expect(readFileSync(join(scratch, 'ran.txt'), 'utf8').trim()).toBe(`ran ${program} login`);
     }
+    const codexScript = readFileSync(engineLoginScript(join(scratch, 'data'), 'codex', '/opt/codex').file, 'utf8');
+    expect(codexScript).toContain("'/opt/codex' login");
+    const opencodeScript = readFileSync(engineLoginScript(join(scratch, 'data'), 'opencode', '/opt/opencode').file, 'utf8');
+    expect(opencodeScript).toContain("'/opt/opencode' auth login");
   });
 });

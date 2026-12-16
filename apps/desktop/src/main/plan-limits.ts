@@ -11,13 +11,11 @@
 import { spawn } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { claudeSupportsRestricted, cliHasFlag, engineEnv, findClis } from '../engines/common';
+import { claudeSupportsRestricted, cliHasFlag, engineEnv } from '../engines/common';
 import { engineProgram } from '../engines/program';
 import { cliOutput } from './capabilities';
 import { dataDir } from './config';
-import { allowedRoots } from './paths';
 import { killTree, tracked } from './proctree';
-import { checkCodexProgram } from './sandbox';
 import { agentEnv, toolEnv } from './shellenv';
 
 /** A private, agent-unwritable directory used as cwd for unsandboxed CLI limit/capability probes. */
@@ -268,18 +266,6 @@ export function parseGrokUsage(r: { code: number | null; stdout: string; stderr:
   return { ...base, ...(plan ? { plan } : {}), state: 'ok', windows };
 }
 
-/** The Codex program Wren may run (as an engine's is checked), or why not, or null when none is installed. */
-async function codexProgram(folders: string[]): Promise<{ program: string } | { untrusted: string } | null> {
-  await toolEnv();
-  let first: string | undefined;
-  for (const cli of findClis('codex')) {
-    const r = checkCodexProgram(cli, allowedRoots(folders), dataDir());
-    if ('program' in r) return r;
-    first ??= r.why;
-  }
-  return first === undefined ? null : { untrusted: first };
-}
-
 /** Codex's environment: its own home and the network settings, nothing of Wren's. */
 async function codexEnv(): Promise<NodeJS.ProcessEnv> {
   const env = agentEnv(process.env, await toolEnv());
@@ -337,7 +323,7 @@ async function codexRateLimits(program: string, timeoutMs = 20_000): Promise<unk
 
 async function codexLimits(folders: string[]): Promise<AppLimits> {
   const base = { app: 'codex' as const, windows: [] };
-  const found = await codexProgram(folders);
+  const found = await engineProgram('codex', folders);
   if (!found) return { ...base, state: 'missing' };
   if ('untrusted' in found) return { ...base, state: 'untrusted' };
   try {

@@ -29,10 +29,18 @@ describe('engine model choices', () => {
     expect(engineChoice({ id: 'x', name: 'X', description: 'Fast · cheap' })).toEqual({ id: 'x', name: 'X', description: 'Fast · cheap' });
   });
 
-  it("keeps Grok Build's own default first, then the models Grok lists", () => {
+  it("keeps Grok Build, Codex, and OpenCode's own default first, then the models they list", () => {
     const list = engineModels('grok-build', [[{ id: 'grok-4.7', name: 'grok-4.7', description: 'Grok Build’s default' }]]);
     expect(list.map((m) => m.id)).toEqual(['default', 'grok-4.7']);
     expect(list[0].name).toBe('Grok Build default');
+
+    const codex = engineModels('codex', [[{ id: 'gpt-5.4', name: 'GPT-5.4', efforts: ['low', 'medium', 'high', 'xhigh'] }]]);
+    expect(codex.map((m) => m.id)).toEqual(['default', 'gpt-5.4']);
+    expect(codex[0].name).toBe('Codex default');
+
+    const oc = engineModels('opencode', [[{ id: 'opencode/big-pickle', name: 'Big Pickle' }]]);
+    expect(oc.map((m) => m.id)).toEqual(['default', 'opencode/big-pickle']);
+    expect(oc[0].name).toBe('OpenCode default');
   });
 
   it('merges every computer, and falls back to the built-in list until one reports', () => {
@@ -60,8 +68,11 @@ describe('effort choices', () => {
 
   it("falls back to the brain's usual levels, and names the default Wren or the CLI uses", () => {
     expect(effortChoices('claude-code', { id: 'opus', name: 'Opus' })).toEqual({ levels: ['low', 'medium', 'high'], byDefault: undefined });
+    expect(effortChoices('codex', { id: 'gpt-5.4', name: 'GPT-5.4' })).toEqual({ levels: ['low', 'medium', 'high', 'xhigh'], byDefault: 'medium' });
+    expect(effortChoices('codex', { id: 'gpt-5.4', name: 'GPT-5.4', efforts: ['low', 'high'] })).toEqual({ levels: ['low', 'high'], byDefault: 'medium' });
     expect(effortChoices('grok-build', { id: 'grok-4.7', name: 'grok-4.7' })).toEqual({ levels: ['low', 'medium', 'high', 'xhigh'], byDefault: 'high' });
     expect(effortChoices('openai', undefined)).toEqual({ levels: ['low', 'medium', 'high'], byDefault: 'medium' });
+    expect(effortChoices('opencode', { id: 'opencode/big-pickle', name: 'Big Pickle' })).toBeNull();
   });
 
   it("offers none where Wren doesn't set one, or the model takes none", () => {

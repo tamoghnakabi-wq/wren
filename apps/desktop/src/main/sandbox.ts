@@ -16,7 +16,7 @@ import { userPathDirs } from './shellenv';
 // System locations (/usr, /opt/homebrew, /Library, …) stay readable to commands so tools work;
 // Wren's own file helpers get only the few system files they need to start.
 
-export type Engine = 'claude-code' | 'grok-build';
+export type Engine = 'claude-code' | 'codex' | 'grok-build' | 'opencode';
 
 const q = (p: string) => JSON.stringify(p);
 const sub = (ps: string[]) => ps.map((p) => `(subpath ${q(p)})`).join(' ');
@@ -67,6 +67,8 @@ export const AUTORUN = [
   // The engine programs Wren itself starts (Claude Code outside any sandbox): not even by their own file tools (W-182).
   // ~/.local/bin is where Claude Code's installer puts its command (on Windows, the program itself, W-187).
   '.local/share/claude', '.claude/local', '.grok/bin', '.grok/downloads', '.local/bin',
+  '.codex/packages', '.codex/bin', '.codex/config.toml', '.codex/hooks.json', '.codex/hooks', '.codex/AGENTS.md', '.codex/rules', '.codex/skills', '.codex/plugins', '.codex/code-review-plugin', '.codex/requirements.toml', '.codex/managed_config.toml',
+  '.config/opencode', '.opencode/bin', '.local/share/opencode/bin',
   ...(process.platform === 'win32' ? ['AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup', 'Documents/WindowsPowerShell', 'Documents/PowerShell', '.config/powershell'] : []),
 ];
 /**
@@ -85,7 +87,7 @@ const SECRETS = [
   '.ssh', '.aws', '.gnupg', '.kube', '.docker', '.azure', '.terraform.d', '.vercel', '.huggingface', '.netrc', '.git-credentials',
   '.npmrc', '.yarnrc', '.yarnrc.yml', '.pypirc', '.gem/credentials', '.cargo/credentials', '.cargo/credentials.toml', '.nuget/NuGet',
   '.m2/settings.xml', '.m2/settings-security.xml', '.gradle/gradle.properties', '.config/gh', '.config/gcloud', '.config/op', '.config/hub',
-  '.config/configstore', '.cache/huggingface/token', '.cache/huggingface/stored_tokens', '.codex', '.grok', '.gemini', '.local/share/opencode', '.config/claude',
+  '.config/configstore', '.cache/huggingface/token', '.cache/huggingface/stored_tokens', '.codex', '.grok', '.gemini', '.local/share/opencode', '.config/opencode', '.config/claude',
   'Library/Keychains', 'Library/Cookies', 'Library/Messages', 'Library/Mail', 'Library/Safari', 'Library/Application Support/Google/Chrome',
   'Library/Application Support/Firefox', 'Library/Application Support/com.vercel.cli',
 ];
@@ -105,12 +107,22 @@ const secretsHere = () => (process.platform === 'win32' ? [...SECRETS, ...WINDOW
  */
 const ENGINE_STATE: Record<Engine, { dirs: string[]; prefixes: string[]; protect: string[] }> = {
   'claude-code': { dirs: ['.claude', '.config/claude', '.local/share/claude', '.local/state/claude', '.cache/claude', 'Library/Caches/claude-cli-nodejs'], prefixes: ['.claude.json'], protect: [] },
+  codex: {
+    dirs: ['.codex'],
+    prefixes: [],
+    protect: ['.codex/packages', '.codex/bin', '.codex/config.toml', '.codex/hooks.json', '.codex/hooks', '.codex/AGENTS.md', '.codex/rules', '.codex/skills', '.codex/plugins', '.codex/code-review-plugin', '.codex/requirements.toml', '.codex/managed_config.toml'],
+  },
   'grok-build': {
     dirs: ['.grok'],
     prefixes: [],
     // .grok/bin links to the real program in .grok/downloads (1.0.52), which the user also runs outside
     // Wren; completions are scripts their shell may load (W-178).
     protect: ['.grok/hooks', '.grok/hooks-paths', '.grok/config.toml', '.grok/trusted_folders.toml', '.grok/managed_config.toml', '.grok/requirements.toml', '.grok/sandbox.toml', '.grok/bin', '.grok/downloads', '.grok/completions', '.grok/bundled', '.grok/installed-plugins', '.grok/skills', '.grok/vendor', '.grok/marketplace-cache'],
+  },
+  opencode: {
+    dirs: ['.local/share/opencode', '.config/opencode', '.cache/opencode', '.local/state/opencode'],
+    prefixes: [],
+    protect: ['.config/opencode', '.opencode/bin', '.local/share/opencode/bin'],
   },
 };
 
@@ -212,12 +224,23 @@ export function agentCanWrite(p: string, roots: string[], dataDir: string, home 
   const writable = agentWritable(roots, home);
   const autorun = autorunPaths(home, roots);
   const never = [...appDirs(), dataDir, ...autorun];
+  const allEngines = Object.keys(ENGINE_STATE) as Engine[];
   // Agent commands and Wren's file helper: no engine's state is theirs.
-  if (under(writable) && !under([...never, ...SECRETS.map(h), ...dirs('claude-code'), ...dirs('grok-build')]) && !prefixed([...prefixes('claude-code'), ...prefixes('grok-build')])) return true;
-  // Grok Build and its commands: its own state too, except what's protected.
-  const grok = ENGINE_STATE['grok-build'];
-  const own = dirs('grok-build');
-  if ((under([...writable, ...own]) || prefixed(prefixes('grok-build'))) && !under([...never, ...SECRETS.map(h).filter((x) => !own.includes(x)), ...dirs('claude-code'), ...grok.protect.map(h)]) && !prefixed(prefixes('claude-code'))) return true;
+  if (under(writable) && !under([...never, ...SECRETS.map(h), ...allEngines.flatMap(dirs)]) && !prefixed(allEngines.flatMap(prefixes))) return true;
+  // Sandboxed CLI engines and their commands: each may write its own state except what's protected.
+  for (const e of allEngines) {
+    if (e === 'claude-code') continue;
+    const st = ENGINE_STATE[e];
+    const own = dirs(e);
+    const others = allEngines.filter((o) => o !== e);
+    if (
+      (under([...writable, ...own]) || prefixed(prefixes(e))) &&
+      !under([...never, ...SECRETS.map(h).filter((x) => !own.includes(x)), ...others.flatMap(dirs), ...st.protect.map(h)]) &&
+      !prefixed(others.flatMap(prefixes))
+    ) {
+      return true;
+    }
+  }
   // Claude Code's own file tools, outside any sandbox (W-182): the allowed folders, minus its deny rules.
   return under(roots) && !under([...enginePrivatePaths('claude-code', dataDir, home), ...autorun]);
 }
@@ -233,9 +256,17 @@ const ENGINE_INSTALLS: Record<Engine, { home: string[]; system: string[] }> = {
     home: ['.local/share/claude/versions', ...(process.platform === 'win32' ? ['.local/bin'] : [])],
     system: ['/opt/homebrew/Caskroom/claude-code', '/usr/local/Caskroom/claude-code'],
   },
+  codex: {
+    home: ['.codex/packages/standalone'],
+    system: ['/opt/homebrew/Caskroom/codex', '/usr/local/Caskroom/codex'],
+  },
   'grok-build': { home: ['.grok/downloads', '.grok/bin'], system: [] },
+  opencode: {
+    home: ['.opencode/bin', '.local/share/opencode/bin'],
+    system: ['/Applications/OpenCode.app/Contents/Resources', '/opt/homebrew/Caskroom/opencode', '/usr/local/Caskroom/opencode'],
+  },
 };
-const ENGINE_NAMES: Record<Engine, string> = { 'claude-code': 'Claude Code', 'grok-build': 'Grok Build' };
+const ENGINE_NAMES: Record<Engine, string> = { 'claude-code': 'Claude Code', codex: 'Codex', 'grok-build': 'Grok Build', opencode: 'OpenCode' };
 
 /** A native program for this platform (Mach-O, PE or ELF), not a script that has an interpreter run it. */
 export function nativeProgram(real: string, platform = process.platform): boolean {
@@ -269,9 +300,8 @@ export function checkEngineProgram(engine: Engine, path: string, roots: string[]
  * Codex, which Wren runs only to ask its plan's limits (Usage → This Mac): its standalone installer's native
  * program, or Homebrew's cask, checked as an engine's is (it runs outside any sandbox too).
  */
-const CODEX_INSTALLS = { home: ['.codex/packages/standalone'], system: ['/opt/homebrew/Caskroom/codex', '/usr/local/Caskroom/codex'] };
 export function checkCodexProgram(path: string, roots: string[], dataDir: string, home = homedir()): { program: string } | { why: string } {
-  return checkInstalledProgram(CODEX_INSTALLS, 'Codex', path, roots, dataDir, home);
+  return checkEngineProgram('codex', path, roots, dataDir, home);
 }
 
 function checkInstalledProgram(where: { home: string[]; system: string[] }, label: string, path: string, roots: string[], dataDir: string, home: string): { program: string } | { why: string } {
@@ -472,9 +502,8 @@ function build(s: Spec): string {
   const readable = [...s.roots, ...caches, ...engineDirs, ...(s.tools ? TOOLCHAINS.map(h) : []), ...(s.readOnly ?? [])];
   const ownState = new Set(engineDirs);
   const noWrite = [...new Set([...appDirs(), ...(s.readOnly ?? []), ...autorunPaths(home, s.roots), dockerConfigDir()])];
-  const secrets = [...SECRETS.map(h).filter((p) => !ownState.has(p)), s.dataDir];
   const otherEngines = (Object.keys(ENGINE_STATE) as Engine[]).filter((e) => e !== s.engine);
-  for (const e of otherEngines) for (const d of ENGINE_STATE[e].dirs) secrets.push(h(d));
+  const secrets = [...new Set([...SECRETS.map(h).filter((p) => !ownState.has(p)), s.dataDir, ...otherEngines.flatMap((e) => ENGINE_STATE[e].dirs.map(h))])];
   const secretPrefixes = otherEngines.flatMap((e) => ENGINE_STATE[e].prefixes.map((p) => prefix(h(p)))).join(' ');
   // Unix sockets (see "unix sockets" above). Each path is its own `(remote unix-socket …)`: given several,
   // Seatbelt reads only the first (tested), so 0.1.50's first version refused nothing under /Volumes and
@@ -531,14 +560,16 @@ function build(s: Spec): string {
     s.tools ? `(deny file-read-data (subpath "/Users") (subpath "/Volumes") (subpath ${q(home)}))` : '(deny file-read-data (subpath "/"))',
     `(allow file-read-data ${sub(readable)} ${enginePrefixes} ${s.tools ? lit(HOME_FILES.map(h)) : `${sub(SYSTEM_RUNTIME)} ${lit(HELPER_PROGRAMS)} (literal "/")`})`,
     // Isolate per-run temp directories so concurrent runs cannot read each other's secret files or Docker sockets.
-    ...(s.tools && s.runId ? [`(deny file-read* file-write* (subpath ${q(area)}))`, `(allow file-read* file-write* (subpath ${q(runArea)}))`, `(allow file-read-metadata (literal ${q(area)}))`] : []),
+    // Explicitly name `file-read-data` alongside `file-read*`: in macOS Seatbelt a more-specific `allow file-read-data`
+    // otherwise beats a later `deny file-read*`.
+    ...(s.tools && s.runId ? [`(deny file-read* file-read-data file-write* (subpath ${q(area)}))`, `(allow file-read* file-read-data file-write* (subpath ${q(runArea)}))`, `(allow file-read-metadata (literal ${q(area)}))`] : []),
     ...(protect.length ? [`(deny file-write* ${sub(protect)} ${lit(protect)})`] : []),
     `(deny file-write* ${sub(noWrite)} ${lit(noWrite)})`,
     ...moves,
-    `(deny file-read* file-write* ${sub(secrets)} ${secretPrefixes})`,
+    `(deny file-read* file-read-data file-write* ${sub(secrets)} ${secretPrefixes})`,
     // Last, so it wins over the data folder's deny: read access to this profile's own private folders, and
     // to the folders above them inside the data folder for looking the path up (no listing, no contents).
-    ...(s.privateRead?.length ? [`(allow file-read* ${sub(s.privateRead)})`, `(allow file-read-metadata ${lit(s.privateRead.flatMap((p) => ancestorsWithin(p, s.dataDir)))})`] : []),
+    ...(s.privateRead?.length ? [`(allow file-read* file-read-data ${sub(s.privateRead)})`, `(allow file-read-metadata ${lit(s.privateRead.flatMap((p) => ancestorsWithin(p, s.dataDir)))})`] : []),
   ].join('\n');
 }
 

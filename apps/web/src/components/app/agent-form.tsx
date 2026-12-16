@@ -7,7 +7,7 @@ import { api } from '@/lib/client/api';
 import { useLive } from '@/lib/client/live';
 import type { Effort } from '@wren/core/types';
 import { EFFORT_LABEL, effortChoices, engineModels, modelLabel, SOURCES, sourceInfo, type ModelChoice } from '@/lib/client/sources';
-import type { Agent, Connection } from '@/lib/client/types';
+import type { Agent, Connection, Device } from '@/lib/client/types';
 import { AGENT_COLORS, AgentAvatar } from '../agent-avatar';
 import { CHARACTER_KEYS, CHARACTERS, characterFor, MOOD_LABEL, type CharacterKey, type Mood } from '@/lib/characters';
 import { AgentCharacter } from '../agent-character';
@@ -243,6 +243,10 @@ function ChoiceCard({ on, onClick, icon, title, body, disabled }: { on: boolean;
   );
 }
 
+function engineCapOf(d: Pick<Device, 'capabilities'>, s: string) {
+  return s === 'claude-code' ? d.capabilities?.claudeCode : s === 'codex' ? d.capabilities?.codex : s === 'grok-build' ? d.capabilities?.grokBuild : s === 'opencode' ? d.capabilities?.opencode : undefined;
+}
+
 function ModelPicker({ draft, onChange, connections, loadingConnections }: { draft: AgentDraft; onChange: (d: AgentDraft) => void; connections: Connection[]; loadingConnections: boolean }) {
   const { devices, desktop: desk, profile, flags } = useApp();
   const source = draft.model.source;
@@ -250,10 +254,10 @@ function ModelPicker({ draft, onChange, connections, loadingConnections }: { dra
   const chatgptModels = useMemo(() => devices.flatMap((d) => d.capabilities?.chatgpt?.models ?? []), [devices]);
   const localModels = useMemo(() => devices.flatMap((d) => d.capabilities?.local?.models ?? []), [devices]);
   const anyDevice = devices.length > 0;
-  const engine = source === 'claude-code' || source === 'grok-build';
-  // Claude Code and Grok Build: the models each computer's CLI lists for the user's account.
+  const engine = source === 'claude-code' || source === 'codex' || source === 'grok-build' || source === 'opencode';
+  // CLI engines: the models each computer's CLI lists for the user's account.
   const engineList = useMemo(
-    () => (engine ? engineModels(source, devices.map((d) => (source === 'claude-code' ? d.capabilities?.claudeCode?.models : d.capabilities?.grokBuild?.models)), draft.model.model || undefined) : null),
+    () => (engine ? engineModels(source, devices.map((d) => engineCapOf(d, source)?.models), draft.model.model || undefined) : null),
     [engine, source, devices, draft.model.model],
   );
 
@@ -320,11 +324,26 @@ function ModelPicker({ draft, onChange, connections, loadingConnections }: { dra
         return { tone: 'warning', text: 'Sign in with ChatGPT or add a key' };
       }
       case 'claude-code':
-        return devices.some((d) => d.capabilities?.claudeCode?.installed) ? { tone: 'success', text: 'Found on your computer' } : { tone: 'neutral', text: anyDevice ? 'Not installed' : 'Needs the desktop app' };
+      case 'codex':
       case 'grok-build':
-        return devices.some((d) => d.capabilities?.grokBuild?.installed) ? { tone: 'success', text: 'Found on your computer' } : { tone: 'neutral', text: anyDevice ? 'Not installed' : 'Needs the desktop app' };
-      case 'local':
-        return localModels.length ? { tone: 'success', text: `${localModels.length} models` } : { tone: 'neutral', text: anyDevice ? 'No server found' : 'Needs the desktop app' };
+      case 'opencode': {
+        const caps = devices.map((d) => engineCapOf(d, id)).filter((c) => !!c?.installed);
+        const ready = caps.find((c) => !c?.untrusted && c?.loggedIn === true);
+        if (ready) {
+          const n = ready.models?.length ?? 0;
+          const text = ready.plan ? `Signed in automatically (${ready.plan})` : n ? `Ready automatically · ${n} model${n === 1 ? '' : 's'}` : 'Signed in automatically';
+          return { tone: 'success', text };
+        }
+        const needLogin = caps.find((c) => !c?.untrusted && c?.loggedIn === false);
+        if (needLogin) return { tone: 'warning', text: 'Installed — sign in to use' };
+        if (caps.some((c) => !c?.untrusted)) return { tone: 'success', text: 'Found on your computer' };
+        if (caps.some((c) => c?.untrusted)) return { tone: 'warning', text: 'Untrusted install' };
+        return { tone: 'neutral', text: anyDevice ? 'Not installed' : 'Needs the desktop app' };
+      }
+      case 'local': {
+        const localName = devices.find((d) => d.capabilities?.local?.reachable)?.capabilities?.local?.name;
+        return localModels.length ? { tone: 'success', text: localName ? `${localName} · ${localModels.length} models` : `${localModels.length} models` } : { tone: 'neutral', text: anyDevice ? 'No server found' : 'Needs the desktop app' };
+      }
       case 'anthropic':
       case 'xai':
       case 'gateway':

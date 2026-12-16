@@ -1,6 +1,6 @@
-import type { MessageData, SessionEvent } from '@wren/core';
+import { ENGINE_SOURCES as CORE_ENGINE_SOURCES, type MessageData, type SessionEvent } from '@wren/core';
 
-const ENGINE_SOURCES = new Set(['claude-code', 'grok-build']);
+const ENGINE_SOURCES = new Set<string>(CORE_ENGINE_SOURCES);
 
 /**
  * What the user said that a CLI engine hasn't been given yet: messages after the last turn's

@@ -39,7 +39,9 @@ const BILLED_BY: Record<string, string> = {
   platform: 'Wren credits',
   local: 'Local model (free)',
   'claude-code': 'Your Claude plan',
+  codex: 'Your ChatGPT / Codex plan',
   'grok-build': 'Your Grok plan',
+  opencode: 'OpenCode on your computer',
   test: 'Test model',
 };
 

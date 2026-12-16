@@ -23,7 +23,7 @@ vi.mock('../src/engines/common', () => ({ findClis: () => [planted], engineEnv: 
 vi.mock('../src/main/shellenv', async (orig) => ({ ...(await orig<typeof import('../src/main/shellenv')>()), toolEnv: async () => ({}) }));
 vi.mock('../src/main/chatgpt', () => ({ status: () => ({ signedIn: false }) }));
 process.env.WREN_DATA_DIR = join(dir, 'data');
-const { detect, parseClaudeModels, parseGrokModels } = await import('../src/main/capabilities');
+const { detect, parseClaudeModels, parseClaudeProbe, parseCodexProbe, parseGrokModels, parseOpenCodeModels, parseOpenCodeProbe, probeLocalServer } = await import('../src/main/capabilities');
 
 describe("reporting this computer's engines (W-183)", () => {
   it("never runs an engine program agents could have changed, even just to ask its version", async () => {
@@ -96,5 +96,106 @@ describe("the engines' model lists", () => {
       { id: 'grok-code-fast-2', name: 'grok-code-fast-2' },
     ]);
     expect(parseGrokModels('Not logged in. Run grok login.\n')).toEqual([]);
+  });
+
+  it('extracts logged-in status and plan from Claude Code without leaking email or org', () => {
+    const out =
+      JSON.stringify({
+        type: 'control_response',
+        response: {
+          subtype: 'success',
+          request_id: 'wren-models',
+          response: {
+            account: { email: 'alice@example.com', organization: 'Acme', subscriptionType: 'Claude Pro' },
+            models: [{ value: 'default', displayName: 'Default' }],
+          },
+        },
+      }) + '\n';
+    const res = parseClaudeProbe(out);
+    expect(res).toEqual({ loggedIn: true, plan: 'Claude Pro', models: [{ id: 'default', name: 'Default' }] });
+    expect(JSON.stringify(res)).not.toContain('alice@example.com');
+    expect(JSON.stringify(res)).not.toContain('Acme');
+  });
+
+  it('extracts Codex account status, plan, default-first models, and efforts without leaking email', () => {
+    const out = [
+      JSON.stringify({ id: 2, result: { account: { type: 'chatgpt', email: 'bob@example.com', planType: 'plus' } } }),
+      JSON.stringify({
+        id: 3,
+        result: {
+          data: [
+            { id: 'gpt-5.3', displayName: 'GPT-5.3', isDefault: false, hidden: false, supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }] },
+            { id: 'gpt-5.4', displayName: 'GPT-5.4', description: 'Flagship', isDefault: true, hidden: false, supportedReasoningEfforts: [{ reasoningEffort: 'medium' }, { reasoningEffort: 'xhigh' }] },
+            { id: 'secret-hidden', displayName: 'Hidden', hidden: true },
+          ],
+        },
+      }),
+    ].join('\n');
+    const res = parseCodexProbe(out);
+    expect(res).toEqual({
+      loggedIn: true,
+      plan: 'Plus',
+      models: [
+        { id: 'gpt-5.4', name: 'GPT-5.4', description: 'Flagship', efforts: ['medium', 'xhigh'] },
+        { id: 'gpt-5.3', name: 'GPT-5.3', efforts: ['low', 'high'] },
+      ],
+    });
+    expect(JSON.stringify(res)).not.toContain('bob@example.com');
+    expect(parseCodexProbe(JSON.stringify({ id: 2, result: { account: null } }) + '\n')).toEqual({ loggedIn: false, models: [] });
+    expect(parseCodexProbe(JSON.stringify({ id: 2, result: { account: { type: 'apiKey' } } }) + '\n')).toEqual({ loggedIn: true, plan: 'API key', models: [] });
+  });
+
+  it('extracts OpenCode models and logged-in state from ACP session/new and plain `opencode models`', () => {
+    const out =
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        result: {
+          sessionId: 'ses_1',
+          configOptions: [
+            {
+              id: 'model',
+              category: 'model',
+              currentValue: 'opencode/big-pickle',
+              options: [
+                { value: 'opencode/big-pickle', name: 'Big Pickle' },
+                { value: 'openai/gpt-5.4', name: 'GPT-5.4' },
+              ],
+            },
+          ],
+        },
+      }) + '\n';
+    expect(parseOpenCodeProbe(out)).toEqual({
+      loggedIn: true,
+      plan: 'Connected providers',
+      models: [
+        { id: 'opencode/big-pickle', name: 'Big Pickle' },
+        { id: 'openai/gpt-5.4', name: 'GPT-5.4' },
+      ],
+    });
+    expect(parseOpenCodeModels('opencode/big-pickle\nopenai/gpt-5.4\nnot-a-model\n')).toEqual([
+      { id: 'opencode/big-pickle', name: 'opencode/big-pickle' },
+      { id: 'openai/gpt-5.4', name: 'openai/gpt-5.4' },
+    ]);
+    expect(parseOpenCodeProbe(JSON.stringify({ jsonrpc: '2.0', id: 2, result: { sessionId: 'ses_1', configOptions: [] } }) + '\n')).toEqual({ loggedIn: false, models: [] });
+  });
+
+  it('auto-detects Ollama on 11434 when the default LM Studio URL is unreachable, and respects custom URLs', async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.startsWith('http://127.0.0.1:11434/v1/models')) {
+        return { ok: true, json: async () => ({ data: [{ id: 'llama3.3:latest' }] }) } as Response;
+      }
+      throw new Error('ECONNREFUSED');
+    });
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    try {
+      const detected = await probeLocalServer('http://127.0.0.1:1234/v1');
+      expect(detected).toEqual({ baseUrl: 'http://127.0.0.1:11434/v1', reachable: true, name: 'Ollama', models: [{ id: 'llama3.3:latest', name: 'llama3.3:latest' }] });
+      const custom = await probeLocalServer('http://127.0.0.1:9999/v1');
+      expect(custom).toEqual({ baseUrl: 'http://127.0.0.1:9999/v1', reachable: false, models: [] });
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });

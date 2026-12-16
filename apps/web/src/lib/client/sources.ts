@@ -26,12 +26,23 @@ export const SOURCES: SourceInfo[] = [
     needs: 'none',
   },
   {
+    id: 'codex',
+    label: 'Codex',
+    provider: 'openai',
+    short: 'Your existing Codex login, automatic on your computer',
+    detail:
+      'Automatically uses your existing Codex CLI login (ChatGPT plan or OpenAI API key) on your computer — no extra sign-in inside Wren. Runs OpenAI’s official Codex CLI inside Wren’s sandbox and never reads your credentials.',
+    desktopOnly: true,
+    usesSubscription: true,
+    needs: 'device',
+  },
+  {
     id: 'claude-code',
     label: 'Claude Code',
     provider: 'anthropic',
-    short: 'Your Claude plan, on your computer',
+    short: 'Your existing Claude login, automatic on your computer',
     detail:
-      'Runs Anthropic’s own Claude Code app on your computer, signed in with your Claude account through Anthropic’s login. Usage counts toward your Claude plan. Anthropic does not allow Claude subscriptions in third-party clouds, so this only runs on your computer and Wren never sees your Claude credentials.',
+      'Automatically uses Anthropic’s Claude Code CLI already signed in on your computer. Usage counts toward your Claude plan. Anthropic does not allow Claude subscriptions in third-party clouds, so this only runs on your computer and Wren never sees your Claude credentials.',
     desktopOnly: true,
     usesSubscription: true,
     needs: 'device',
@@ -48,14 +59,24 @@ export const SOURCES: SourceInfo[] = [
     id: 'grok-build',
     label: 'Grok Build',
     provider: 'xai',
-    short: 'Your SuperGrok / X Premium plan, on your computer',
+    short: 'Your existing Grok login, automatic on your computer',
     detail:
-      'Runs xAI’s official Grok Build CLI on your computer, signed in with your own xAI account. xAI has not published a way for third-party apps to use Grok subscriptions directly, so Wren only drives the official CLI and never handles your xAI login.',
+      'Automatically uses xAI’s Grok Build CLI already signed in on your computer. xAI has not published a way for third-party apps to use Grok subscriptions directly, so Wren only drives the official CLI and never handles your xAI login.',
     desktopOnly: true,
     usesSubscription: true,
     needs: 'device',
   },
   { id: 'xai', label: 'xAI API', provider: 'xai', short: 'Grok models with your API key', detail: 'Uses your xAI API key (pay-as-you-go). Works in the cloud and on your computer.', needs: 'api-key' },
+  {
+    id: 'opencode',
+    label: 'OpenCode',
+    provider: 'local',
+    short: 'Your OpenCode accounts & models, automatic on your computer',
+    detail:
+      'Automatically uses whichever providers and accounts are already signed into OpenCode on your computer. Runs OpenCode’s official CLI inside Wren’s sandbox and routes every action through Wren approvals.',
+    desktopOnly: true,
+    needs: 'device',
+  },
   { id: 'gateway', label: 'Vercel AI Gateway', provider: 'vercel', short: 'Hundreds of models, one key', detail: 'Uses your Vercel AI Gateway API key. Billed by Vercel.', needs: 'api-key' },
   {
     id: 'local',
@@ -89,7 +110,9 @@ export const ENGINE_MODELS: Record<string, ModelChoice[]> = {
     { id: 'sonnet', name: 'Sonnet (latest)' },
     { id: 'haiku', name: 'Haiku (latest)' },
   ],
+  codex: [{ id: 'default', name: 'Codex default' }],
   'grok-build': [{ id: 'default', name: 'Grok Build default' }],
+  opencode: [{ id: 'default', name: 'OpenCode default' }],
 };
 
 /**
@@ -140,6 +163,7 @@ export const EFFORT_LABEL: Record<Effort, string> = {
  */
 const SOURCE_EFFORTS: Record<string, { levels: Effort[]; byDefault?: Effort }> = {
   'claude-code': { levels: ['low', 'medium', 'high'] },
+  codex: { levels: ['low', 'medium', 'high', 'xhigh'], byDefault: 'medium' },
   'grok-build': { levels: ['low', 'medium', 'high', 'xhigh'], byDefault: 'high' },
   openai: { levels: ['low', 'medium', 'high'], byDefault: 'medium' },
   anthropic: { levels: ['low', 'medium', 'high'] },
