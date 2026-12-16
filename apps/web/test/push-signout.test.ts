@@ -85,4 +85,25 @@ describe('signing out of a browser with notifications on (W-199)', () => {
     vi.stubGlobal('navigator', { serviceWorker: { getRegistration: async () => Promise.reject(new Error('blocked')) } });
     await expect(forgetPushHere()).resolves.toBeUndefined();
   });
+
+  it('records an explicit opt-out only when requested and clears it on enablePush', async () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+    });
+    // Regular sign-out does not opt out of future sign-ins.
+    await forgetPushHere();
+    expect(store.get('wren-push-optout')).toBeUndefined();
+    // Explicit Turn off / Remove sets opt-out so PushPrompt will not silently re-subscribe.
+    await forgetPushHere({ optOut: true });
+    expect(store.get('wren-push-optout')).toBe('1');
+    // Turning push back on clears the opt-out.
+    const p = enablePush();
+    await vi.waitFor(() => expect(releasePost).not.toBeNull());
+    releasePost!();
+    await p;
+    expect(store.get('wren-push-optout')).toBeUndefined();
+  });
 });

@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { requireUser } from '@/lib/auth';
 import { db } from '@/lib/db';
 import { body, json, route } from '@/lib/http';
-import { isPushServiceEndpoint } from '@/lib/notify';
+import { desktopBrowserPlatform, isPushServiceEndpoint } from '@/lib/notify';
 
 const Sub = z.object({ endpoint: z.string().url().max(1000), keys: z.object({ p256dh: z.string().max(200), auth: z.string().max(100) }) });
 
@@ -48,6 +48,7 @@ export const GET = route(async (req) => {
       id: r.id as string,
       endpoint: r.endpoint as string,
       label: describePushSubscription(r.user_agent as string | null, r.endpoint as string),
+      platform: desktopBrowserPlatform(r.user_agent as string | null),
       created_at: r.created_at as string,
       last_used_at: (r.last_used_at as string | null) ?? null,
     })),

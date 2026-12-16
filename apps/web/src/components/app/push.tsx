@@ -7,6 +7,7 @@ import { desktop } from '@/lib/client/desktop';
 import { Button } from '../ui';
 
 const KEY = 'wren-push-dismissed';
+const OPTOUT_KEY = 'wren-push-optout';
 
 function urlBase64ToUint8Array(base64: string) {
   const padding = '='.repeat((4 - (base64.length % 4)) % 4);
@@ -40,6 +41,9 @@ export async function currentPushEndpoint(): Promise<string | null> {
 let registering: Promise<unknown> | null = null;
 
 export function enablePush(): Promise<PushState> {
+  try {
+    localStorage.removeItem(OPTOUT_KEY);
+  } catch {}
   const run = (async (): Promise<PushState> => {
     const reg = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
     const perm = await Notification.requestPermission();
@@ -64,7 +68,13 @@ const within = (p: Promise<unknown> | null, ms: number) => Promise.race([p, new 
  * sign-in to ask with. Never throws, and waits for the server at most a few seconds, so signing out
  * isn't held up: the server pushes only to sign-ins that are still live anyway.
  */
-export async function forgetPushHere(opts: { local?: boolean } = {}): Promise<void> {
+export async function forgetPushHere(opts: { local?: boolean; optOut?: boolean } = {}): Promise<void> {
+  if (opts.optOut) {
+    try {
+      localStorage.setItem(OPTOUT_KEY, '1');
+      localStorage.setItem(KEY, '1');
+    } catch {}
+  }
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
   try {
     await within(registering, 5000);
@@ -96,17 +106,19 @@ export function PushPrompt() {
       if (typeof Notification !== 'undefined' && Notification.permission === 'default') Notification.requestPermission().catch(() => {});
       return;
     }
-    const s = pushState();
-    if (s === 'granted') {
-      // keep the subscription fresh on this device
-      enablePush().catch(() => {});
-      return;
-    }
     let dismissed = false;
+    let optedOut = false;
     try {
       dismissed = localStorage.getItem(KEY) === '1';
+      optedOut = localStorage.getItem(OPTOUT_KEY) === '1';
     } catch {}
-    const t = setTimeout(() => setShow(!dismissed && s === 'default'), 4000);
+    const s = pushState();
+    if (s === 'granted') {
+      // Keep the subscription fresh on this device unless the user explicitly turned push off here.
+      if (!optedOut) enablePush().catch(() => {});
+      return;
+    }
+    const t = setTimeout(() => setShow(!dismissed && !optedOut && s === 'default'), 4000);
     return () => clearTimeout(t);
   }, []);
   if (!show) return null;

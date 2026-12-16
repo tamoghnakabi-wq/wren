@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 vi.mock('../src/lib/db', () => ({ db: () => ({}) }));
 vi.mock('../src/lib/notify', () => ({ notifyUser: async () => true, nudgeDevice: async () => {} }));
 vi.mock('../src/lib/runner/sandbox-host', () => ({ SandboxHost: class {} }));
-const { cleanLimit, formatWhen, limitWake, LIMIT_HORIZON_MS, MAX_LIMIT_RESUMES } = await import('../src/lib/runs');
+const { cleanLimit, formatWhen, limitWake, shouldNotifyCompletion, LIMIT_HORIZON_MS, LONG_RUN_NOTIFY_MS, MAX_LIMIT_RESUMES } = await import('../src/lib/runs');
 
 const now = Date.UTC(2026, 10, 15, 3, 0); // 15 Nov 2026, 2 pm in Melbourne
 const on = { enabled: true, userPaused: false, earlier: 0, now, jitter: 0 };
@@ -47,5 +47,22 @@ describe('times in notifications', () => {
     expect(formatWhen(now + 20 * 3_600_000, 'Australia/Melbourne', now)).toBe('tomorrow at 10:00 am');
     expect(formatWhen(now + 3 * 86_400_000, 'Australia/Melbourne', now)).toBe('on Wed 18 Nov at 2:00 pm');
     expect(formatWhen(now, 'Not/AZone', now)).toBe('at 3:00 am'); // an unknown zone reads as UTC
+  });
+});
+
+describe('when a finished task sends a completion notification', () => {
+  it('stays quiet for quick chat replies and alerts for long or scheduled tasks', () => {
+    const t0 = Date.UTC(2026, 11, 16, 15, 30, 0);
+    // Quick back-and-forth messages stay quiet
+    expect(shouldNotifyCompletion({ trigger: 'user', startedAt: new Date(t0), nowMs: t0 + 2_000 })).toBe(false);
+    expect(shouldNotifyCompletion({ trigger: 'user', startedAt: new Date(t0), nowMs: t0 + LONG_RUN_NOTIFY_MS - 1 })).toBe(false);
+    // Longer background work notifies once it finishes
+    expect(shouldNotifyCompletion({ trigger: 'user', startedAt: new Date(t0), nowMs: t0 + LONG_RUN_NOTIFY_MS })).toBe(true);
+    expect(shouldNotifyCompletion({ trigger: 'user', createdAt: new Date(t0), nowMs: t0 + 120_000 })).toBe(true);
+    // Scheduled runs always notify regardless of duration
+    expect(shouldNotifyCompletion({ trigger: 'schedule', startedAt: new Date(t0), nowMs: t0 + 1_000 })).toBe(true);
+    // Asked-agent sub-runs never notify the user directly
+    expect(shouldNotifyCompletion({ trigger: 'agent', startedAt: new Date(t0), nowMs: t0 + 300_000 })).toBe(false);
+    expect(shouldNotifyCompletion({ trigger: 'user', nowMs: t0 })).toBe(false);
   });
 });

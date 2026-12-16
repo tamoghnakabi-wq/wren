@@ -768,6 +768,7 @@ interface PushSub {
   id: string;
   endpoint: string;
   label: string;
+  platform?: 'darwin' | 'win32' | 'linux' | null;
   created_at: string;
   last_used_at: string | null;
 }
@@ -914,7 +915,7 @@ function Notifications() {
                 onClick={async () => {
                   setBusy('off');
                   try {
-                    await forgetPushHere();
+                    await forgetPushHere({ optOut: true });
                     setLocalEndpoint(null);
                     await refreshSubs();
                     toast('Notifications turned off for this browser.');
@@ -931,8 +932,8 @@ function Notifications() {
           )}
         </Row>
       )}
-      <Row title="When a task finishes" body="Alert when an agent finishes a task.">
-        <Switch label="Notify when a task finishes" checked={notifyComplete} onChange={(v) => savePref({ notifyOnComplete: v })} />
+      <Row title="When a long or scheduled task finishes" body="Alert when a scheduled run or longer task (over 45 seconds) finishes. Quick chat replies stay quiet.">
+        <Switch label="Notify when a long or scheduled task finishes" checked={notifyComplete} onChange={(v) => savePref({ notifyOnComplete: v })} />
       </Row>
       <Row title="When approval is needed" body="Alert when an agent asks permission before taking an action.">
         <Switch label="Notify when approval is needed" checked={notifyApproval} onChange={(v) => savePref({ notifyOnApproval: v })} />
@@ -940,15 +941,21 @@ function Notifications() {
       {subs.length > 0 && (
         <div className="px-4 py-3.5">
           <p className="text-sm font-medium">Subscribed browsers &amp; phones</p>
-          <p className="mt-0.5 text-[12.5px] text-muted">Web Push alerts go to these browsers. Remove any you no longer want notifications from.</p>
+          <p className="mt-0.5 text-[12.5px] text-muted">
+            {d && subs.some((s) => s.platform && s.platform === status?.platform)
+              ? `Browser alerts on this ${machine} are paused automatically while the Wren desktop app is running (phone alerts still work). Remove any browser you no longer want notifications from.`
+              : 'Web Push alerts go to these browsers. Remove any you no longer want notifications from.'}
+          </p>
           <ul className="mt-2.5 space-y-1.5">
             {subs.map((s) => {
               const isHere = !d && !!localEndpoint && s.endpoint === localEndpoint;
+              const pausedByDesktop = !!d && !!s.platform && s.platform === status?.platform;
               return (
                 <li key={s.id} className="flex items-center justify-between gap-2 rounded-lg bg-bg-subtle px-3 py-2 text-[13px]">
                   <div className="min-w-0">
                     <span className="font-medium text-text">{s.label}</span>
                     {isHere && <Badge tone="brand" className="ml-2">This browser</Badge>}
+                    {pausedByDesktop && <Badge tone="neutral" className="ml-2">Paused while Wren desktop is open</Badge>}
                   </div>
                   <Button
                     size="sm"
@@ -958,7 +965,7 @@ function Notifications() {
                     onClick={async () => {
                       setBusy(s.id);
                       try {
-                        if (isHere) await forgetPushHere();
+                        if (isHere) await forgetPushHere({ optOut: true });
                         else await api('/api/push/subscribe', { method: 'DELETE', body: { id: s.id } });
                         setSubs((cur) => cur.filter((x) => x.id !== s.id));
                         if (isHere) setLocalEndpoint(null);

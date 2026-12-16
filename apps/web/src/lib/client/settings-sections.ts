@@ -94,8 +94,8 @@ export const SETTINGS_INDEX: SettingsSearchItem[] = [
     tab: 'notifications',
     sectionId: 'notifications',
     title: 'Notification triggers',
-    description: 'Choose whether to be alerted when a task finishes or when approval is needed.',
-    keywords: 'complete finish approval permission alert toggle',
+    description: 'Choose whether to be alerted when a long or scheduled task finishes or when approval is needed.',
+    keywords: 'complete finish approval permission alert toggle reply chat message quiet schedule',
   },
   {
     id: 'device-link',

@@ -417,6 +417,22 @@ export async function taskTx<T>(fn: (tx: TransactionSql) => Promise<T>): Promise
   }
 }
 
+/** Interactive runs shorter than this are quick chat replies, not long background work worth alerting on. */
+export const LONG_RUN_NOTIFY_MS = 45_000;
+
+/** Whether finishing a run should create a completion notification (scheduled or longer background runs only). */
+export function shouldNotifyCompletion(run: { trigger?: string | null; startedAt?: Date | string | null; createdAt?: Date | string | null; nowMs?: number }): boolean {
+  // An asked agent's answer goes to the agent that asked, which reports to the user.
+  if (run.trigger === 'agent') return false;
+  // Scheduled runs happen autonomously in the background: always notify when they finish.
+  if (run.trigger === 'schedule') return true;
+  const start = run.startedAt ?? run.createdAt;
+  if (!start) return false;
+  const startMs = start instanceof Date ? start.getTime() : new Date(start).getTime();
+  if (!Number.isFinite(startMs)) return false;
+  return (run.nowMs ?? Date.now()) - startMs >= LONG_RUN_NOTIFY_MS;
+}
+
 const terminalKind = (k: LoopOutcome['kind']) => k === 'completed' || k === 'failed' || k === 'cancelled';
 
 const SESSION_STATUS: Record<LoopOutcome['kind'], string> = {
@@ -564,8 +580,7 @@ export async function finishRun(runId: string, outcome: LoopOutcome, leaseId?: s
   const url = `/app/s/${run.session_id}`;
   if (o.kind === 'failed') {
     await notifyUser({ userId: run.user_id, kind: 'run_failed', title: `${run.agent_name} couldn't finish`, body: `${run.title}: ${o.error}`.slice(0, 300), url, sessionId: run.session_id });
-  } else if (o.kind === 'completed' && !resume && run.trigger !== 'agent') {
-    // An asked agent's answer goes to the agent that asked, which reports to the user.
+  } else if (o.kind === 'completed' && !resume && shouldNotifyCompletion({ trigger: run.trigger, startedAt: run.started_at, createdAt: run.created_at })) {
     await notifyUser({ userId: run.user_id, kind: 'run_completed', title: `${run.agent_name} finished`, body: (o.result || run.title).replace(/[#*_`>]/g, '').slice(0, 280), url, sessionId: run.session_id });
   } else if (limit) {
     const reset = limit.resetAt ? ` It resets ${formatWhen(limit.resetAt, zone)}.` : '';

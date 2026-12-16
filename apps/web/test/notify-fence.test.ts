@@ -11,6 +11,8 @@ const RUN = '11111111-1111-4111-8111-111111111111';
 const MINE = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const OTHER = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 
+const DEFAULT_SUBS = [{ id: 'sub-1', endpoint: 'https://fcm.googleapis.com/fcm/send/abc', p256dh: 'k', auth: 'a', user_agent: null as string | null }];
+
 const state = {
   lease: MINE as string,
   takeoverAfterApproval: false,
@@ -19,6 +21,9 @@ const state = {
   saved: [] as { title: unknown; held: boolean }[],
   approvals: 0,
   pushes: [] as { endpoint: string; payload: { title: string; url: string; tag: string } }[],
+  subs: [...DEFAULT_SUBS],
+  onlinePlatforms: [] as string[],
+  profileSettings: {} as Record<string, unknown>,
 };
 
 const FRAG = Symbol('fragment');
@@ -65,8 +70,10 @@ function execute(q: Frag): unknown[] {
     return [{ id: 'n-1' }];
   }
   if (text.startsWith('select 1 from public.runs where id = ? and lease_id = ?')) return values[1] === state.lease ? [{ '?column?': 1 }] : [];
+  if (text.includes('from public.profiles')) return [{ settings: state.profileSettings }];
+  if (text.includes('from public.devices')) return state.onlinePlatforms.map((platform) => ({ platform }));
   if (text.includes('wren_push_targets') || text.includes('from public.push_subscriptions where user_id')) {
-    return [{ id: 'sub-1', endpoint: 'https://fcm.googleapis.com/fcm/send/abc', p256dh: 'k', auth: 'a' }];
+    return state.subs;
   }
   if (text.startsWith('insert into public.push_subscriptions')) return [{ id: 'sub-1' }];
   return [];
@@ -114,7 +121,7 @@ vi.mock('@/lib/http', () => import('../src/lib/http'));
 vi.mock('@/lib/notify', () => import('../src/lib/notify'));
 
 const { DbRunStore, LeaseLostError } = await import('../src/lib/runner/store');
-const { sendPush } = await import('../src/lib/notify');
+const { desktopBrowserPlatform, notifyUser, sendPush } = await import('../src/lib/notify');
 const subscribe = await import('../src/app/api/push/subscribe/route');
 
 const store = () =>
@@ -128,6 +135,9 @@ beforeEach(() => {
   state.saved = [];
   state.approvals = 0;
   state.pushes = [];
+  state.subs = [...DEFAULT_SUBS];
+  state.onlinePlatforms = [];
+  state.profileSettings = {};
   requireUser.mockClear();
 });
 
@@ -227,5 +237,56 @@ describe('pushes go to live sign-ins only (W-199)', () => {
     expect(shouldNotifyKind('approval', { notifyOnApproval: false })).toBe(false);
     expect(shouldNotifyKind('question', { notifyOnComplete: false, notifyOnApproval: false })).toBe(true);
     expect(shouldNotifyKind('test', { notifyOnComplete: false, notifyOnApproval: false })).toBe(true);
+  });
+
+  it('classifies desktop browser UAs by OS and leaves mobile browsers untouched', () => {
+    expect(desktopBrowserPlatform('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15')).toBe('darwin');
+    expect(desktopBrowserPlatform('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36')).toBe('darwin');
+    expect(desktopBrowserPlatform('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Edg/131.0.0.0')).toBe('win32');
+    expect(desktopBrowserPlatform('Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0')).toBe('linux');
+    expect(desktopBrowserPlatform('Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1')).toBeNull();
+    expect(desktopBrowserPlatform('Mozilla/5.0 (iPad; CPU OS 18_1 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1')).toBeNull();
+    expect(desktopBrowserPlatform('Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Mobile Safari/537.36')).toBeNull();
+    expect(desktopBrowserPlatform(null)).toBeNull();
+  });
+
+  it('mutes Safari/Chrome on Mac while the Wren desktop app is online on macOS, while keeping iPhone push active', async () => {
+    const macSafari = {
+      id: 'sub-mac',
+      endpoint: 'https://web.push.apple.com/mac-safari',
+      p256dh: 'k1',
+      auth: 'a1',
+      user_agent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.1 Safari/605.1.15',
+    };
+    const iphoneSafari = {
+      id: 'sub-iphone',
+      endpoint: 'https://web.push.apple.com/iphone',
+      p256dh: 'k2',
+      auth: 'a2',
+      user_agent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1',
+    };
+    state.subs = [macSafari, iphoneSafari];
+    state.onlinePlatforms = ['darwin'];
+
+    // Normal notification: macOS Safari is skipped, iPhone still receives push.
+    expect(await sendPush({ userId: 'user-1', kind: 'run_completed', title: 'Claude finished' })).toBe(1);
+    expect(state.pushes.map((p) => p.endpoint)).toEqual([iphoneSafari.endpoint]);
+
+    // Explicit browser test push still sends to both.
+    state.pushes = [];
+    expect(await sendPush({ userId: 'user-1', kind: 'test', title: 'Notifications are on' })).toBe(2);
+    expect(state.pushes.map((p) => p.endpoint).sort()).toEqual([iphoneSafari.endpoint, macSafari.endpoint]);
+
+    // When the Mac desktop app is offline, macOS Safari can receive alerts again.
+    state.pushes = [];
+    state.onlinePlatforms = [];
+    expect(await sendPush({ userId: 'user-1', kind: 'approval', title: 'Approve' })).toBe(2);
+  });
+
+  it('notifyUser skips inserting unread run_completed rows when notifyOnComplete is off', async () => {
+    state.profileSettings = { notifyOnComplete: false };
+    expect(await notifyUser({ userId: 'user-1', kind: 'run_completed', title: 'Claude finished' })).toBe(false);
+    expect(state.saved).toEqual([]);
+    expect(state.pushes).toEqual([]);
   });
 });

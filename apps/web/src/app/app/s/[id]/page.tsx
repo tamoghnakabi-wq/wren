@@ -51,7 +51,7 @@ function SessionView() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const toast = useToast();
-  const { agentById, approvals, devices } = useApp();
+  const { agentById, approvals, devices, notifications } = useApp();
   // The same queries a list preloads when the pointer rests on this task (lib/client/task-queries.ts).
   const q = useMemo(() => taskQueries(id), [id]);
   const session = useLive<Session>(q.session);
@@ -214,6 +214,39 @@ function SessionView() {
     const el = scroller.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
   }, [events.rows, sessionApprovals.length]);
+
+  // Mark unread notifications for this task as read whenever the user is actively viewing it.
+  const unreadHereKey = useMemo(
+    () =>
+      notifications
+        .filter((n) => n.session_id === id && !n.read_at)
+        .map((n) => n.id)
+        .sort()
+        .join(','),
+    [notifications, id],
+  );
+  const lastMarkedRead = useRef('');
+  useEffect(() => {
+    if (!unreadHereKey) {
+      lastMarkedRead.current = '';
+      return;
+    }
+    const mark = () => {
+      if (document.visibilityState !== 'visible' || !document.hasFocus()) return;
+      if (lastMarkedRead.current === unreadHereKey) return;
+      lastMarkedRead.current = unreadHereKey;
+      void api('/api/notifications/read', { body: { sessionId: id } }).catch(() => {
+        if (lastMarkedRead.current === unreadHereKey) lastMarkedRead.current = '';
+      });
+    };
+    mark();
+    window.addEventListener('focus', mark);
+    document.addEventListener('visibilitychange', mark);
+    return () => {
+      window.removeEventListener('focus', mark);
+      document.removeEventListener('visibilitychange', mark);
+    };
+  }, [id, unreadHereKey]);
 
   // On a phone the keyboard covers the home-indicator area, but the page still keeps that inset as
   // padding under the composer (a gap above the keyboard): mark the keyboard as open so it's dropped.
