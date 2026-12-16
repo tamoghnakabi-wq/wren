@@ -470,7 +470,8 @@ export async function detect(policy: Policy): Promise<Capabilities> {
     engineCaps('grok-build', policy.folders),
     engineCaps('opencode', policy.folders),
   ]);
-  if (st.signedIn && st.planUsage && Date.now() - chatgptModels.at > 30 * 60_000) {
+  const chatgptTtlMs = chatgptModels.list.length ? 30 * 60_000 : 2 * 60_000;
+  if (st.signedIn && st.planUsage && Date.now() - chatgptModels.at > chatgptTtlMs) {
     chatgptModels = { at: Date.now(), list: await chatgpt.models().catch(() => chatgptModels.list) };
   }
   const browser = browserName();

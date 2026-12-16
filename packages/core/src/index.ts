@@ -8,7 +8,7 @@ export * from './attachments';
 export * from './prompt';
 export * from './text';
 export * from './semver';
-export { chatgptEfforts, createModelClient, listModels, PROVIDER_BASE, type ClientOptions, type ModelInfo } from './models/index';
+export { chatgptEfforts, createModelClient, filterOpenAIModels, listModels, PROVIDER_BASE, type ClientOptions, type ModelInfo } from './models/index';
 export { ScriptedModel } from './models/scripted';
 export * from './secrets';
 export * from './rules';

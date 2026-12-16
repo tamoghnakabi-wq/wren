@@ -115,6 +115,43 @@ export const ENGINE_MODELS: Record<string, ModelChoice[]> = {
   opencode: [{ id: 'default', name: 'OpenCode default' }],
 };
 
+/** Starter OpenAI models shown before Sign in with ChatGPT or an OpenAI API key loads the account's live catalog. */
+export const OPENAI_FALLBACK_MODELS: ModelChoice[] = [
+  { id: 'gpt-6.1-sol', name: 'GPT-6.1 Sol' },
+  { id: 'gpt-6-astra', name: 'GPT-6 Astra' },
+  { id: 'gpt-5.6-terra', name: 'GPT-5.6 Terra' },
+  { id: 'gpt-5.6-luna', name: 'GPT-5.6 Luna' },
+  { id: 'gpt-5.5', name: 'GPT-5.5' },
+  { id: 'gpt-5.4', name: 'GPT-5.4' },
+  { id: 'gpt-4.1', name: 'GPT-4.1' },
+  { id: 'o3', name: 'o3' },
+  { id: 'o4-mini', name: 'o4-mini' },
+];
+
+/**
+ * Merges live OpenAI API models with ChatGPT-plan models (borrowing reasoning effort metadata from the
+ * ChatGPT catalog onto matching API models). Falls back to `OPENAI_FALLBACK_MODELS` only when neither
+ * credential has reported any models yet, and always preserves the agent's current model id if set.
+ */
+export function mergeOpenAIModels(opts: {
+  apiModels: ModelChoice[];
+  chatgptModels: ModelChoice[];
+  current?: string;
+}): { models: ModelChoice[]; isFallback: boolean } {
+  const seen = new Set(opts.apiModels.map((m) => m.id));
+  const planEfforts = new Map(opts.chatgptModels.filter((m) => m.efforts).map((m) => [m.id, m.efforts]));
+  const merged = [
+    ...opts.chatgptModels.filter((m) => (seen.has(m.id) ? false : (seen.add(m.id), true))),
+    ...opts.apiModels.map((m) => (m.efforts || !planEfforts.has(m.id) ? m : { ...m, efforts: planEfforts.get(m.id) })),
+  ];
+  const isFallback = merged.length === 0;
+  const models = isFallback ? [...OPENAI_FALLBACK_MODELS] : merged;
+  if (opts.current && !models.some((m) => m.id === opts.current)) {
+    models.push({ id: opts.current, name: opts.current });
+  }
+  return { models, isFallback };
+}
+
 /**
  * Claude Code names its models briefly ("Opus") and starts the description with the version ("Opus 5.5 ·
  * Best for everyday, complex tasks"): the picker shows "Opus 5.5" and keeps the rest as the description.

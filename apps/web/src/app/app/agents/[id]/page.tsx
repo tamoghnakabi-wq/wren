@@ -14,7 +14,7 @@ import { SessionList } from '@/components/app/session-list';
 import { Button, ButtonLink, Dialog, EmptyState, Input, Label, Select, Skeleton, SkeletonList, Tabs, timeAgo, useConfirm, useToast } from '@/components/ui';
 import { api } from '@/lib/client/api';
 import { useLive } from '@/lib/client/live';
-import { EFFORT_LABEL, effortChoices, engineModels, modelLabel, type ModelChoice } from '@/lib/client/sources';
+import { EFFORT_LABEL, effortChoices, engineModels, mergeOpenAIModels, modelLabel, type ModelChoice } from '@/lib/client/sources';
 import type { Agent, Schedule, Session } from '@/lib/client/types';
 import type { Effort } from '@wren/core/types';
 import { describeCronClient } from '@/lib/client/cron';
@@ -172,6 +172,7 @@ function QuickModelDialog({ agent, onClose }: { agent: Agent; onClose: () => voi
   const [model, setModel] = useState(agent.model?.model ?? '');
   const [effort, setEffort] = useState<Effort | undefined>(agent.model?.effort);
   const [remoteModels, setRemoteModels] = useState<ModelChoice[] | null>(null);
+  const [openAIFallback, setOpenAIFallback] = useState(false);
   const [saving, setSaving] = useState(false);
 
   const isEngine = source === 'claude-code' || source === 'codex' || source === 'grok-build' || source === 'opencode';
@@ -201,9 +202,11 @@ function QuickModelDialog({ agent, onClose }: { agent: Agent; onClose: () => voi
         let list = r.models ?? [];
         if (source === 'openai') {
           const chatgpt = devices.flatMap((d) => d.capabilities?.chatgpt?.models ?? []);
-          const seen = new Set(list.map((m) => m.id));
-          const plan = new Map(chatgpt.filter((m) => m.efforts).map((m) => [m.id, m.efforts]));
-          list = [...chatgpt.filter((m) => (seen.has(m.id) ? false : (seen.add(m.id), true))), ...list.map((m) => (m.efforts || !plan.has(m.id) ? m : { ...m, efforts: plan.get(m.id) }))];
+          const merged = mergeOpenAIModels({ apiModels: list, chatgptModels: chatgpt, current: agent.model?.model || undefined });
+          list = merged.models;
+          setOpenAIFallback(merged.isFallback);
+        } else {
+          setOpenAIFallback(false);
         }
         setRemoteModels(list);
       })
@@ -211,7 +214,7 @@ function QuickModelDialog({ agent, onClose }: { agent: Agent; onClose: () => voi
     return () => {
       cancel = true;
     };
-  }, [localList, source, agent.model?.connectionId, devices]);
+  }, [localList, source, agent.model?.connectionId, agent.model?.model, devices]);
 
   const models = localList ?? remoteModels ?? [];
   const chosen = models.find((m) => m.id === model);
@@ -268,6 +271,7 @@ function QuickModelDialog({ agent, onClose }: { agent: Agent; onClose: () => voi
           ) : (
             <Input id="qm-model" value={model} onChange={(e) => setModel(e.target.value)} placeholder="Model id" />
           )}
+          {openAIFallback && <p className="mt-1.5 text-[12px] text-faint">Showing starter OpenAI models — sign in with ChatGPT or add an OpenAI API key to load your full list.</p>}
         </div>
         {efforts && (
           <div>

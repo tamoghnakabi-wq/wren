@@ -70,6 +70,11 @@ export function chatgptEfforts(m: { supported_reasoning_levels?: unknown }): Pic
   return efforts ? { efforts } : {};
 }
 
+/** Keeps chat/reasoning OpenAI models and drops audio/image/embedding/moderation endpoints. */
+export function filterOpenAIModels<T extends { id: string }>(list: T[]): T[] {
+  return list.filter((m) => /^(gpt|o\d|chatgpt|computer-use)/.test(m.id) && !/(audio|realtime|tts|transcribe|image|embedding|search-preview|moderation|instruct)/.test(m.id));
+}
+
 /** List models available to a credential (used for pickers and connection checks). */
 export async function listModels(source: ModelSource, credential: string, f: typeof fetch = fetch, baseUrl?: string): Promise<ModelInfo[]> {
   if (source === 'anthropic') {
@@ -90,7 +95,7 @@ export async function listModels(source: ModelSource, credential: string, f: typ
     return j.models.filter((m) => !m.visibility || m.visibility === 'list').map((m) => ({ id: m.slug, name: m.display_name ?? m.slug, ...chatgptEfforts(m) }));
   }
   let list = (j.data ?? []).map((m) => ({ id: m.id, name: m.name ?? m.id, type: m.type }));
-  if (source === 'openai') list = list.filter((m) => /^(gpt|o\d|chatgpt|computer-use)/.test(m.id) && !/(audio|realtime|tts|transcribe|image|embedding|search-preview|moderation|instruct)/.test(m.id));
+  if (source === 'openai') list = filterOpenAIModels(list);
   if (source === 'gateway' || source === 'platform') list = list.filter((m) => !m.type || m.type === 'language');
   if (source === 'xai') list = list.filter((m) => /grok/.test(m.id) && !/(image|imagine|video|vision-only)/.test(m.id));
   return list.map(({ id, name }) => ({ id, name }));

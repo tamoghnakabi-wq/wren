@@ -6,12 +6,13 @@ import { useEffect, useMemo, useState } from 'react';
 import { api } from '@/lib/client/api';
 import { useLive } from '@/lib/client/live';
 import type { Effort } from '@wren/core/types';
-import { EFFORT_LABEL, effortChoices, engineModels, modelLabel, SOURCES, sourceInfo, type ModelChoice } from '@/lib/client/sources';
+import { EFFORT_LABEL, effortChoices, engineModels, mergeOpenAIModels, modelLabel, SOURCES, sourceInfo, type ModelChoice } from '@/lib/client/sources';
+import { useDesktop } from '@/lib/client/desktop';
 import type { Agent, Connection, Device } from '@/lib/client/types';
 import { AGENT_COLORS, AgentAvatar } from '../agent-avatar';
 import { CHARACTER_KEYS, CHARACTERS, characterFor, MOOD_LABEL, type CharacterKey, type Mood } from '@/lib/characters';
 import { AgentCharacter } from '../agent-character';
-import { Badge, Card, cx, Input, Label, Select, Skeleton, Spinner, Switch, Textarea } from '../ui';
+import { Badge, Button, Card, cx, Input, Label, Select, Skeleton, Spinner, Switch, Textarea, useToast } from '../ui';
 import { AppLogo } from './app-logo';
 import { useApp } from './provider';
 
@@ -268,16 +269,20 @@ function dedupeModels<T extends { id: string }>(list: T[]): T[] {
 
 function ModelPicker({ draft, onChange, connections, loadingConnections }: { draft: AgentDraft; onChange: (d: AgentDraft) => void; connections: Connection[]; loadingConnections: boolean }) {
   const { devices, desktop: desk, profile, flags } = useApp();
+  const d = useDesktop();
+  const toast = useToast();
+  const [signingInChatGPT, setSigningInChatGPT] = useState(false);
   const source = draft.model.source;
-  const keyFor = (p: string) => connections.find((c) => c.provider === p && c.kind === 'model');
+  const keyFor = (p: string) => connections.find((c) => c.provider === p && c.kind === 'model' && c.status !== 'disabled');
   const keysForSource = useMemo(() => connections.filter((c) => c.provider === source && c.kind === 'model' && c.status !== 'disabled'), [connections, source]);
-  const chatgptModels = useMemo(() => dedupeModels(devices.flatMap((d) => d.capabilities?.chatgpt?.models ?? [])), [devices]);
-  const localModels = useMemo(() => dedupeModels(devices.flatMap((d) => d.capabilities?.local?.models ?? [])), [devices]);
+  const chatgptModels = useMemo(() => dedupeModels(devices.flatMap((dev) => dev.capabilities?.chatgpt?.models ?? [])), [devices]);
+  const localModels = useMemo(() => dedupeModels(devices.flatMap((dev) => dev.capabilities?.local?.models ?? [])), [devices]);
+  const codexReady = useMemo(() => devices.some((dev) => dev.capabilities?.codex?.loggedIn === true && !dev.capabilities.codex.untrusted), [devices]);
   const anyDevice = devices.length > 0;
   const engine = source === 'claude-code' || source === 'codex' || source === 'grok-build' || source === 'opencode';
   // CLI engines: the models each computer's CLI lists for the user's account.
   const engineList = useMemo(
-    () => (engine ? engineModels(source, devices.map((d) => engineCapOf(d, source)?.models), draft.model.model || undefined) : null),
+    () => (engine ? engineModels(source, devices.map((dev) => engineCapOf(dev, source)?.models), draft.model.model || undefined) : null),
     [engine, source, devices, draft.model.model],
   );
 
@@ -292,28 +297,29 @@ function ModelPicker({ draft, onChange, connections, loadingConnections }: { dra
   const creditsOff = source === 'platform' && !flags.platform;
   const known: ModelChoice[] | null = !source || creditsOff ? [] : engineList ?? (source === 'local' ? localModels : null);
   const knownNote = source === 'local' && !localModels.length ? 'No local models found. Start LM Studio or Ollama on your computer, then check Settings in the desktop app.' : null;
-  const fetchKey = known ? null : JSON.stringify([source, draft.model.connectionId, connections.length, chatgptModels.length]);
-  const [fetched, setFetched] = useState<{ key: string; models: ModelChoice[]; note: string | null } | null>(null);
+  const connKey = connections.map((c) => `${c.id}:${c.status}`).join(',');
+  const chatgptKey = chatgptModels.map((m) => m.id).join(',');
+  const fetchKey = known ? null : JSON.stringify([source, draft.model.connectionId, connKey, chatgptKey]);
+  const [fetched, setFetched] = useState<{ key: string; models: ModelChoice[]; note: string | null; isFallback?: boolean } | null>(null);
 
   useEffect(() => {
     if (!fetchKey) return;
     let cancel = false;
     const params = new URLSearchParams({ source });
     if (draft.model.connectionId) params.set('connectionId', draft.model.connectionId);
-    const wantApi = source !== 'openai' || keyFor('openai');
+    const wantApi = source !== 'openai' || !!keyFor('openai');
     (wantApi ? api<{ models: ModelChoice[]; error?: string; needsConnection?: boolean }>(`/api/models?${params}`) : Promise.resolve({ models: [] as ModelChoice[], needsConnection: true, error: undefined }))
       .then((r) => {
         if (cancel) return;
         let list = r.models;
+        let isFallback = false;
         if (source === 'openai') {
-          // The ChatGPT plan lists each model's reasoning levels; OpenAI's API list doesn't, so its entries borrow them.
-          const seen = new Set(list.map((m) => m.id));
-          const plan = new Map(chatgptModels.filter((m) => m.efforts).map((m) => [m.id, m.efforts]));
-          list = [...chatgptModels.filter((m) => !seen.has(m.id)), ...list.map((m) => (m.efforts || !plan.has(m.id) ? m : { ...m, efforts: plan.get(m.id) }))];
-          if (!list.length) list = [{ id: 'gpt-6.1-sol', name: 'GPT-6.1 Sol' }, { id: 'gpt-6-astra', name: 'GPT-6 Astra' }, { id: 'gpt-5.6-terra', name: 'GPT-5.6 Terra' }];
+          const merged = mergeOpenAIModels({ apiModels: list, chatgptModels, current: draft.model.model || undefined });
+          list = merged.models;
+          isFallback = merged.isFallback;
         }
         const note = r.error ?? (r.needsConnection && source !== 'openai' ? 'Add an API key for this provider in Connections to load its models.' : null);
-        setFetched({ key: fetchKey, models: list, note });
+        setFetched({ key: fetchKey, models: list, note, isFallback });
       })
       .catch((e) => !cancel && setFetched({ key: fetchKey, models: [], note: (e as Error).message }));
     return () => {
@@ -323,6 +329,7 @@ function ModelPicker({ draft, onChange, connections, loadingConnections }: { dra
 
   const current = fetched?.key === fetchKey ? fetched : null;
   const models: ModelChoice[] = known ?? current?.models ?? [];
+  const openAIFallback = source === 'openai' && !!current?.isFallback;
   const chosen = models.find((m) => m.id === draft.model.model);
   const efforts = effortChoices(source, chosen, draft.model.effort);
   // A level the newly chosen model doesn't list is dropped, so it uses its own default rather than fail.
@@ -412,18 +419,54 @@ function ModelPicker({ draft, onChange, connections, loadingConnections }: { dra
         </div>
       )}
       {source && !creditsOff && sourceInfo(source) && (
-        <div className="flex gap-2 rounded-xl bg-bg-subtle px-3.5 py-2.5 text-[12.5px] leading-relaxed text-muted">
-          <Info className="mt-0.5 h-4 w-4 shrink-0" />
-          <span>
-            {sourceInfo(source)!.detail}
-            {source === 'openai' && (
-              <>
-                {' '}
-                Current preference: <b className="text-text">{profile?.settings?.openaiAccess === 'api' ? 'API key' : 'ChatGPT plan'}</b> — <Link href="/app/settings#model-access" className="underline">change</Link>.
-              </>
-            )}
-            {desk && source === 'openai' && profile?.settings?.openaiAccess !== 'api' && !desk.chatgpt.signedIn && ' Sign in with ChatGPT in Settings on this computer.'}
-          </span>
+        <div className="flex flex-col gap-2.5 rounded-xl bg-bg-subtle px-3.5 py-2.5 text-[12.5px] leading-relaxed text-muted">
+          <div className="flex gap-2">
+            <Info className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>
+              {sourceInfo(source)!.detail}
+              {source === 'openai' && (
+                <>
+                  {' '}
+                  Current preference: <b className="text-text">{profile?.settings?.openaiAccess === 'api' ? 'API key' : 'ChatGPT plan'}</b> —{' '}
+                  <Link href="/app/settings#model-access" className="underline underline-offset-2 hover:text-text">
+                    change
+                  </Link>
+                  .
+                  {!keyFor('openai') && (
+                    <>
+                      {' '}
+                      <Link href="/app/connections" className="underline underline-offset-2 hover:text-text">
+                        Add an OpenAI API key
+                      </Link>
+                      .
+                    </>
+                  )}
+                  {codexReady && !desk?.chatgpt.signedIn && !keyFor('openai') && ' Already signed in to Codex? Pick Codex above to use its models automatically.'}
+                </>
+              )}
+            </span>
+          </div>
+          {d && source === 'openai' && profile?.settings?.openaiAccess !== 'api' && !desk?.chatgpt.signedIn && (
+            <div className="pl-6">
+              <Button
+                size="sm"
+                loading={signingInChatGPT}
+                onClick={async () => {
+                  setSigningInChatGPT(true);
+                  try {
+                    const r = await d.chatgptSignIn();
+                    if (!r.ok) toast(r.error ?? 'ChatGPT sign-in failed.', 'error');
+                  } catch (e) {
+                    toast((e as Error).message || 'ChatGPT sign-in failed.', 'error');
+                  } finally {
+                    setSigningInChatGPT(false);
+                  }
+                }}
+              >
+                Continue with ChatGPT
+              </Button>
+            </div>
+          )}
         </div>
       )}
       {source && !creditsOff && keysForSource.length > 1 && (
@@ -450,6 +493,7 @@ function ModelPicker({ draft, onChange, connections, loadingConnections }: { dra
             ) : models.length ? (
               <Select id="agent-model" value={draft.model.model} onChange={(e) => chooseModel(e.target.value)}>
                 <option value="">Choose a model…</option>
+                {draft.model.model && !models.some((m) => m.id === draft.model.model) && <option value={draft.model.model}>{draft.model.model}</option>}
                 {models.map((m) => (
                   <option key={m.id} value={m.id}>
                     {engine || m.name === m.id ? m.name : `${m.name} (${m.id})`}
@@ -460,6 +504,11 @@ function ModelPicker({ draft, onChange, connections, loadingConnections }: { dra
               <Input id="agent-model" placeholder="Model id" value={draft.model.model} onChange={(e) => onChange({ ...draft, model: { ...draft.model, model: e.target.value } })} />
             )}
             {chosen?.description && <p className="mt-1.5 text-[12.5px] text-muted">{chosen.description}</p>}
+            {openAIFallback && !note && (
+              <p className="mt-1.5 text-[12.5px] text-faint">
+                Showing starter OpenAI models — sign in with ChatGPT or add an OpenAI API key to load your account’s full live catalog.
+              </p>
+            )}
             {note && <p className="mt-1.5 text-[12.5px] text-warning">{note}</p>}
           </div>
           {efforts && (

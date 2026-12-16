@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { effortChoices, ENGINE_MODELS, engineChoice, engineModels } from '../src/lib/client/sources';
+import { effortChoices, ENGINE_MODELS, engineChoice, engineModels, mergeOpenAIModels, OPENAI_FALLBACK_MODELS } from '../src/lib/client/sources';
 
 // Claude Code and Grok Build list their own models (desktop app 0.1.43+); the agent form offers those.
 
@@ -84,5 +84,28 @@ describe('effort choices', () => {
     expect(effortChoices('claude-code', { id: 'claude-haiku-4-5', name: 'Haiku 4.5', efforts: [] }, 'low')?.levels).toEqual(['low']);
     expect(effortChoices('anthropic', { id: 'm', name: 'm', efforts: ['low', 'warp-9'] }, 'max')?.levels).toEqual(['low', 'max']);
     expect(effortChoices('anthropic', { id: 'm', name: 'm', efforts: ['low'] }, 'warp-9')?.levels).toEqual(['low']);
+  });
+});
+
+describe('OpenAI model merging and fallback', () => {
+  it('returns the expanded starter list and marks isFallback when neither ChatGPT nor API key has models', () => {
+    const r = mergeOpenAIModels({ apiModels: [], chatgptModels: [] });
+    expect(r.isFallback).toBe(true);
+    expect(r.models.length).toBe(OPENAI_FALLBACK_MODELS.length);
+    expect(r.models.length).toBeGreaterThan(3);
+  });
+
+  it('merges ChatGPT and API models, borrowing reasoning levels onto matching API entries and keeping current model', () => {
+    const r = mergeOpenAIModels({
+      apiModels: [{ id: 'gpt-5.4', name: 'gpt-5.4' }, { id: 'o3', name: 'o3' }],
+      chatgptModels: [
+        { id: 'gpt-6.1-sol', name: 'GPT-6.1 Sol', efforts: ['low', 'medium', 'high'] },
+        { id: 'gpt-5.4', name: 'GPT-5.4', efforts: ['low', 'medium', 'high', 'xhigh'] },
+      ],
+      current: 'custom-gpt-id',
+    });
+    expect(r.isFallback).toBe(false);
+    expect(r.models.map((m) => m.id)).toEqual(['gpt-6.1-sol', 'gpt-5.4', 'o3', 'custom-gpt-id']);
+    expect(r.models.find((m) => m.id === 'gpt-5.4')?.efforts).toEqual(['low', 'medium', 'high', 'xhigh']);
   });
 });
