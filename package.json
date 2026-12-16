@@ -19,6 +19,16 @@
   "overrides": {
     "@vercel/cli-config": {
       "zod": "^4.6.7"
+    },
+    "tar": "^8.1.9",
+    "@electron/asar": "^4.3.4",
+    "@electron/universal": "^3.0.6",
+    "app-builder-lib": {
+      "minimatch": "^11.0.13",
+      "semver": "^7.8.6"
+    },
+    "temp": {
+      "rimraf": "^6.1.5"
     }
   }
 }
