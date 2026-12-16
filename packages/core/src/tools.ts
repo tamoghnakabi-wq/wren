@@ -419,7 +419,7 @@ export function describeCall(name: string, args: Record<string, unknown>): strin
     case 'computer.open': {
       const target = a('target').trim();
       const reveal = args.reveal === true && !/^https?:\/\//i.test(target);
-      return reveal ? `Show ${clip(target)} in Finder` : `Open ${clip(target)}`;
+      return reveal ? `Show ${clip(target)} in folder` : `Open ${clip(target)}`;
     }
     case 'browser.navigate':
       return `Open ${clip(a('url'))}`;

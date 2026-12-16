@@ -35,6 +35,7 @@ export interface UpdateInfo {
 export interface UpdateState {
   available: boolean;
   version?: string;
+  notes?: string;
   downloading?: boolean;
   /** Bytes downloaded so far and the full size, while downloading. */
   received?: number;
@@ -306,7 +307,7 @@ export class Updater {
       }
       // Already holding this (or a newer) download: nothing to do. A newer release replaces it.
       if (this.state.ready && compareVersions(info.version, this.state.version ?? '0.0.0') <= 0) return this.state;
-      this.state = { available: true, version: info.version, downloading: true, received: 0, total: info.size };
+      this.state = { available: true, version: info.version, ...(info.notes ? { notes: info.notes } : {}), downloading: true, received: 0, total: info.size };
       downloading = true;
       void this.fetchUpdate(info);
       return this.state;
@@ -325,7 +326,7 @@ export class Updater {
     try {
       const file = await this.download(info);
       this.succeeded();
-      this.state = { available: true, version: info.version, ready: true, file, sha256: info.sha256, size: info.size, ...(this.installFailure && { error: this.installFailure }) };
+      this.state = { available: true, version: info.version, ...(info.notes ? { notes: info.notes } : {}), ready: true, file, sha256: info.sha256, size: info.size, ...(this.installFailure && { error: this.installFailure }) };
     } catch (e) {
       this.state = { available: true, version: info.version, downloading: false, error: (e as Error).message, retryAt: this.retryLater() };
     } finally {

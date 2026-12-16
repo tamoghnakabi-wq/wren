@@ -202,4 +202,30 @@ describe('pushes go to live sign-ins only (W-199)', () => {
     const del = state.queries.find((q) => q.text.startsWith('delete from public.push_subscriptions'));
     expect(del?.values).toEqual(['user-1', 'https://fcm.googleapis.com/fcm/send/abc']);
   });
+
+  it('lists saved push subscriptions with friendly labels and deletes by id', async () => {
+    const getRes = await subscribe.GET(new Request('http://localhost/api/push/subscribe'), {} as never);
+    expect(getRes.status).toBe(200);
+    const body = (await getRes.json()) as { subscriptions: { id: string; label: string }[] };
+    expect(body.subscriptions[0]).toMatchObject({ id: 'sub-1', label: 'Chrome' });
+    expect(subscribe.describePushSubscription('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Safari/605.1.15', 'https://web.push.apple.com/x')).toBe('Safari on macOS');
+
+    const id = '44444444-4444-4444-8444-444444444444';
+    const delRes = await subscribe.DELETE(
+      new Request('http://localhost/api/push/subscribe', { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id }) }),
+      {} as never,
+    );
+    expect(delRes.status).toBe(200);
+    const del = state.queries.find((q) => q.text.startsWith('delete from public.push_subscriptions'));
+    expect(del?.values).toEqual(['user-1', id]);
+  });
+
+  it('respects notifyOnComplete and notifyOnApproval preferences', async () => {
+    const { shouldNotifyKind } = await import('../src/lib/notify');
+    expect(shouldNotifyKind('run_completed', {})).toBe(true);
+    expect(shouldNotifyKind('run_completed', { notifyOnComplete: false })).toBe(false);
+    expect(shouldNotifyKind('approval', { notifyOnApproval: false })).toBe(false);
+    expect(shouldNotifyKind('question', { notifyOnComplete: false, notifyOnApproval: false })).toBe(true);
+    expect(shouldNotifyKind('test', { notifyOnComplete: false, notifyOnApproval: false })).toBe(true);
+  });
 });

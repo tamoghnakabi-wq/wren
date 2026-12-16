@@ -2,7 +2,7 @@
 // itself, with its own sign-in (Wren never reads any app's credentials):
 // - Claude Code: its `get_usage` control request in stream-json mode (what /usage shows).
 // - Codex: `codex app-server`'s `account/rateLimits/read` (what its own status shows), the program checked as an
-//   engine's is (sandbox.ts checkCodexProgram).
+//   engine's is (sandbox.ts checkEngineProgram).
 // - Grok Build: `grok usage --json`, which answers only while Grok's background service runs (its "daemon
 //   route"); otherwise Wren says so. Its JSON isn't documented, so it is read by common field names.
 // No prompt is sent to any of them, so nothing reaches a model and nothing counts against the limits. Only the
@@ -222,7 +222,7 @@ export function parseGrokUsage(r: { code: number | null; stdout: string; stderr:
   const said = `${r.stdout}\n${r.stderr}`;
   if (/managed by your team/i.test(said)) return { ...base, state: 'none', note: 'Your team manages Grok Build’s usage limits.' };
   if (/can['’]t show your plan['’]s usage here|background service/i.test(said)) return { ...base, state: 'unavailable' };
-  if (/not signed in|log ?in first|grok login/i.test(r.stderr)) return { ...base, state: 'failed', note: 'Grok Build isn’t signed in.' };
+  if (/not signed in|log ?in first|grok login/i.test(said)) return { ...base, state: 'failed', note: 'Grok Build isn’t signed in.' };
   let data: unknown;
   try {
     data = JSON.parse(r.stdout);
@@ -364,7 +364,8 @@ async function grokLimits(folders: string[]): Promise<AppLimits> {
   const found = await engineProgram('grok-build', folders);
   if (!found) return { ...base, state: 'missing' };
   if ('untrusted' in found) return { ...base, state: 'untrusted' };
-  return parseGrokUsage(await capture(found.program, ['--no-auto-update', 'usage', '--json'], engineEnv('grok-build'), 15_000));
+  const env = { ...engineEnv('grok-build'), ...(await toolEnv()) };
+  return parseGrokUsage(await capture(found.program, ['--no-auto-update', 'usage', '--json'], env, 15_000));
 }
 
 /** A report this recent is answered again instead of asking again. */

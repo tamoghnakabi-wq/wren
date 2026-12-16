@@ -1,16 +1,21 @@
 'use client';
 
 import Link from 'next/link';
-import { useSearchParams } from 'next/navigation';
-import { CalendarClock, Play, Plus, Trash2 } from 'lucide-react';
-import { Suspense, useEffect, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { CalendarClock, Play, Plus, Trash2, X } from 'lucide-react';
+import { Suspense, useEffect, useState, useSyncExternalStore } from 'react';
 import { AgentAvatar } from '@/components/agent-avatar';
 import { useApp } from '@/components/app/provider';
-import { Button, ButtonLink, cx, Dialog, EmptyState, Input, Label, PageHeader, Select, SkeletonList, Switch, Textarea, timeAgo, useToast } from '@/components/ui';
+import { Button, ButtonLink, cx, Dialog, EmptyState, Input, Label, PageHeader, Select, SkeletonList, Switch, Textarea, timeAgo, useConfirm, useToast } from '@/components/ui';
 import { api } from '@/lib/client/api';
-import { describeCronClient, presetToCron, type Preset } from '@/lib/client/cron';
+import { cronToPreset, describeCronClient, presetToCron, type Preset } from '@/lib/client/cron';
 import { useLive } from '@/lib/client/live';
 import type { Schedule } from '@/lib/client/types';
+
+const NO_ZONES: string[] = [];
+let cachedZones: string[] | undefined;
+const allTimeZones = () => (cachedZones ??= typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('timeZone') : NO_ZONES);
+const noSub = () => () => {};
 
 export default function SchedulesPage() {
   return (
@@ -22,8 +27,11 @@ export default function SchedulesPage() {
 
 function Schedules() {
   const { userId, agents, agentById, profile } = useApp();
+  const router = useRouter();
   const params = useSearchParams();
   const toast = useToast();
+  const filterAgentId = params.get('agent') || null;
+  const filterAgent = filterAgentId ? agentById(filterAgentId) : undefined;
   const s = useLive<Schedule>({ table: 'schedules', eq: { user_id: userId }, order: { column: 'created_at' }, realtimeFilter: { column: 'user_id', value: userId } });
   // A one-off schedule is switched off as the cron starts it and deleted once its task has started, and deletions
   // don't come through the live list: look again once, so one that did start isn't shown as "didn't start".
@@ -34,9 +42,10 @@ function Schedules() {
     const t = setTimeout(reload, 5000);
     return () => clearTimeout(t);
   }, [switchedOff, reload]);
-  const [open, setOpen] = useState(!!params.get('agent'));
+  const [open, setOpen] = useState(params.get('new') === '1');
   const [editing, setEditing] = useState<Schedule | null>(null);
   const [running, setRunning] = useState<string | null>(null);
+  const visibleRows = filterAgentId ? s.rows.filter((x) => x.agent_id === filterAgentId) : s.rows;
 
   return (
     <div>
@@ -49,27 +58,48 @@ function Schedules() {
           </Button>
         }
       />
+      {filterAgentId && (
+        <div className="mb-4 flex items-center gap-2 text-sm text-muted">
+          <span>
+            Showing schedules for <b className="text-text">{filterAgent?.name ?? 'this agent'}</b>
+          </span>
+          <Link href="/app/schedules" className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface px-2 py-0.5 text-[12px] text-muted hover:text-text">
+            <X className="h-3 w-3" aria-hidden /> Clear filter
+          </Link>
+        </div>
+      )}
       {s.loading ? (
         <SkeletonList rows={3} avatar={false} />
-      ) : !s.rows.length ? (
-        <EmptyState icon={<CalendarClock className="h-6 w-6" />} title="No schedules yet" action={agents.length ? <Button onClick={() => setOpen(true)}>Create a schedule</Button> : <ButtonLink href="/app/agents/new">Create an agent first</ButtonLink>}>
+      ) : !visibleRows.length ? (
+        <EmptyState
+          icon={<CalendarClock className="h-6 w-6" />}
+          title={filterAgent ? `No schedules for ${filterAgent.name}` : 'No schedules yet'}
+          action={agents.length ? <Button onClick={() => (setEditing(null), setOpen(true))}>Create a schedule</Button> : <ButtonLink href="/app/agents/new">Create an agent first</ButtonLink>}
+        >
           For example: “Every weekday at 8am, summarise my GitHub notifications and the news I care about.”
         </EmptyState>
       ) : (
         <ul className="space-y-3">
-          {s.rows.map((x) => {
+          {visibleRows.map((x) => {
             const a = agentById(x.agent_id);
             return (
               <li key={x.id} className="flex items-center gap-3 rounded-2xl border border-border bg-surface px-4 py-3.5 shadow-card">
                 <AgentAvatar icon={a?.icon} color={a?.color} size={36} seed={a?.id} />
-                <button className="min-w-0 flex-1 text-left" onClick={() => (setEditing(x), setOpen(true))}>
-                  <p className="truncate font-medium">{x.name}</p>
-                  <p className="truncate text-[12.5px] text-muted">
-                    {x.cron ? describeCronClient(x.cron) : x.run_at && x.enabled ? `Once, ${onceLabel(x.run_at)}` : 'Didn’t start: set a new time'} · {a?.name ?? 'Agent removed'}
-                    {x.cron && x.enabled && x.next_run_at && ` · next ${new Date(x.next_run_at).toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' })}`}
-                    {x.last_run_at && ` · last ${timeAgo(x.last_run_at)}`}
-                  </p>
-                </button>
+                <div className="min-w-0 flex-1">
+                  <button className="block w-full text-left" onClick={() => (setEditing(x), setOpen(true))}>
+                    <p className="truncate font-medium">{x.name}</p>
+                    <p className="truncate text-[12.5px] text-muted">
+                      {x.cron ? describeCronClient(x.cron) : x.run_at && x.enabled ? `Once, ${onceLabel(x.run_at)}` : 'Didn’t start: set a new time'} · {a?.name ?? 'Agent removed'}
+                      {x.cron && x.enabled && x.next_run_at && ` · next ${new Date(x.next_run_at).toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' })}`}
+                      {x.last_run_at && !x.last_session_id && ` · last ${timeAgo(x.last_run_at)}`}
+                    </p>
+                  </button>
+                  {x.last_run_at && x.last_session_id && (
+                    <Link href={`/app/s/${x.last_session_id}`} className="text-[12px] text-faint underline decoration-border-strong underline-offset-2 hover:text-text">
+                      Last ran {timeAgo(x.last_run_at)}
+                    </Link>
+                  )}
+                </div>
                 {x.source_session_id && (
                   <Link href={`/app/s/${x.source_session_id}`} className="hidden shrink-0 text-[12px] text-faint underline decoration-border-strong underline-offset-2 hover:text-text sm:inline" title="The task it was set in">
                     Set by {a?.name ?? 'an agent'}
@@ -85,8 +115,12 @@ function Schedules() {
                   onClick={async () => {
                     setRunning(x.id);
                     try {
-                      await api(`/api/schedules/${x.id}/run`, { body: {} });
-                      toast('Started — check Home for progress.');
+                      const r = await api<{ sessionId?: string }>(`/api/schedules/${x.id}/run`, { body: {} });
+                      toast(
+                        'Started.',
+                        'success',
+                        r.sessionId ? { label: 'Open task', run: () => router.push(`/app/s/${r.sessionId}`) } : undefined,
+                      );
                       // A one-off schedule is gone once started (deletions don't come through the live list).
                       if (!x.cron) s.reload();
                     } catch (e) {
@@ -115,7 +149,7 @@ function Schedules() {
           })}
         </ul>
       )}
-      {open && <ScheduleDialog key={editing?.id ?? 'new'} schedule={editing} defaultAgent={params.get('agent') ?? agents[0]?.id} timezone={profile?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone} onClose={() => setOpen(false)} onSaved={s.reload} />}
+      {open && <ScheduleDialog key={editing?.id ?? 'new'} schedule={editing} defaultAgent={filterAgentId ?? agents[0]?.id} timezone={profile?.timezone ?? 'UTC'} onClose={() => setOpen(false)} onSaved={s.reload} />}
     </div>
   );
 }
@@ -135,14 +169,19 @@ function localInput(d: Date): string {
 function ScheduleDialog({ schedule, defaultAgent, timezone, onClose, onSaved }: { schedule: Schedule | null; defaultAgent?: string; timezone: string; onClose: () => void; onSaved: () => void }) {
   const { agents } = useApp();
   const toast = useToast();
+  const confirm = useConfirm();
+  const initial = cronToPreset(schedule?.cron);
   const [agentId, setAgentId] = useState(schedule?.agent_id ?? defaultAgent ?? '');
   const [name, setName] = useState(schedule?.name ?? '');
   const [prompt, setPrompt] = useState(schedule?.prompt ?? '');
-  const [preset, setPreset] = useState<Preset>(schedule ? 'custom' : 'weekdays');
-  const [time, setTime] = useState('08:00');
-  const [weekday, setWeekday] = useState(1);
-  const [dom, setDom] = useState(1);
+  const [preset, setPreset] = useState<Preset>(initial.preset);
+  const [time, setTime] = useState(initial.time);
+  const [weekday, setWeekday] = useState(initial.weekday);
+  const [dom, setDom] = useState(initial.dom);
   const [custom, setCustom] = useState(schedule?.cron ?? '0 8 * * 1-5');
+  const [tz, setTz] = useState(schedule?.timezone ?? timezone);
+  const knownZones = useSyncExternalStore(noSub, allTimeZones, () => NO_ZONES);
+  const zones = [...new Set([tz, 'UTC', ...knownZones])];
   // Once: a date and time on this device's clock (an <input type="datetime-local"> value).
   const [once, setOnce] = useState(!!schedule && !schedule.cron);
   const [at, setAt] = useState(() => localInput(schedule?.run_at ? new Date(schedule.run_at) : new Date(Date.now() + 3_600_000)));
@@ -157,7 +196,7 @@ function ScheduleDialog({ schedule, defaultAgent, timezone, onClose, onSaved }: 
       const when = once
         ? { runAt: atDate.toISOString(), ...(schedule ? { enabled: true } : {}) }
         : { cron, ...(schedule && !schedule.cron && !schedule.enabled ? { enabled: true } : {}) };
-      const body = { agentId, name: name || prompt.slice(0, 60), prompt, ...when, timezone: schedule?.timezone ?? timezone };
+      const body = { agentId, name: name || prompt.slice(0, 60), prompt, ...when, timezone: tz };
       if (schedule) await api(`/api/schedules/${schedule.id}`, { method: 'PATCH', body });
       else await api('/api/schedules', { body: { ...body, enabled: true } });
       onSaved();
@@ -183,6 +222,8 @@ function ScheduleDialog({ schedule, defaultAgent, timezone, onClose, onSaved }: 
               className="mr-auto text-danger"
               disabled={busy}
               onClick={async () => {
+                const ok = await confirm({ title: `Delete “${schedule.name}”?`, body: 'Past tasks started by this schedule stay in your history.', confirmLabel: 'Delete', danger: true });
+                if (!ok) return;
                 setBusy(true);
                 try {
                   await api(`/api/schedules/${schedule.id}`, { method: 'DELETE' });
@@ -276,8 +317,18 @@ function ScheduleDialog({ schedule, defaultAgent, timezone, onClose, onSaved }: 
                 {preset === 'monthly' && <Input type="number" min={1} max={28} value={dom} onChange={(e) => setDom(Math.min(28, Math.max(1, Math.round(Number(e.target.value)) || 1)))} aria-label="Day of month" />}
                 {preset === 'custom' && <Input value={custom} onChange={(e) => setCustom(e.target.value)} placeholder="0 8 * * 1-5" aria-label="Cron expression" className="font-mono" />}
               </div>
+              <div className="mt-2">
+                <Label htmlFor="sch-tz">Time zone</Label>
+                <Select id="sch-tz" value={tz} onChange={(e) => setTz(e.target.value)}>
+                  {zones.map((z) => (
+                    <option key={z} value={z}>
+                      {z}
+                    </option>
+                  ))}
+                </Select>
+              </div>
               <p className="mt-1.5 text-[12.5px] text-muted">
-                {describeCronClient(cron)} ({schedule?.timezone ?? timezone})
+                {describeCronClient(cron)} ({tz})
               </p>
             </>
           )}

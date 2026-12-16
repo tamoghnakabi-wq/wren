@@ -711,7 +711,7 @@ export function isReadOnlyCommand(command: string, trust?: ProgramTrust): boolea
  */
 const credentialFile = (sep: string) =>
   new RegExp(
-    String.raw`(^|[SEP=])(\.(ssh|aws|gnupg|kube|docker|azure|vercel|codex|grok)([SEP]|$)|\.env(?![^SEP]*\.(example|sample|template|dist)$)(\.[^SEP]*)?$|\.envrc$|\.(netrc|npmrc|pypirc|git-credentials)$|\.config[SEP](gh|gcloud|op|hub)([SEP]|$)|id_(rsa|dsa|ecdsa|ed25519)$|credentials$|[^SEP]*credentials[^SEP]*\.(json|ya?ml|toml|ini|xml|db)$|[^SEP]*\.keychain(-db)?$)`.replaceAll('SEP', sep),
+    String.raw`(^|[SEP=])(\.(ssh|aws|gnupg|kube|docker|azure|vercel|codex|grok|opencode)([SEP]|$)|\.env(?![^SEP]*\.(example|sample|template|dist)$)(\.[^SEP]*)?$|\.envrc$|\.(netrc|npmrc|pypirc|git-credentials)$|\.config[SEP](gh|gcloud|op|hub|opencode)([SEP]|$)|\.local[SEP]share[SEP]opencode([SEP]|$)|id_(rsa|dsa|ecdsa|ed25519)$|credentials$|[^SEP]*credentials[^SEP]*\.(json|ya?ml|toml|ini|xml|db)$|[^SEP]*\.keychain(-db)?$)`.replaceAll('SEP', sep),
     'i',
   );
 /** A file path, where `\` separates folders too (Windows paths, from any host). */
@@ -719,13 +719,13 @@ const CREDENTIAL_FILE = credentialFile(String.raw`\\/`);
 /** A word on a POSIX command line, where `\` escapes (`rg 'process\.env'` names no .env file). */
 const CREDENTIAL_WORD = credentialFile('/');
 /** Names a wildcard may stand for in a credentials path (`cat .e*`, `cat ~/.s?h/id_*`). */
-const CREDENTIAL_NAMES = ['.env', '.env.local', '.envrc', '.netrc', '.npmrc', '.pypirc', '.git-credentials', '.ssh', '.aws', '.gnupg', '.kube', '.docker', '.azure', '.vercel', '.codex', '.grok', 'id_rsa', 'id_ed25519', 'id_ecdsa', 'credentials.json'];
+const CREDENTIAL_NAMES = ['.env', '.env.local', '.envrc', '.netrc', '.npmrc', '.pypirc', '.git-credentials', '.ssh', '.aws', '.gnupg', '.kube', '.docker', '.azure', '.vercel', '.codex', '.grok', '.opencode', 'id_rsa', 'id_ed25519', 'id_ecdsa', 'credentials.json'];
 /**
- * Folders that hold a login only in the home folder: in a project, `.vercel/`, `.docker/`, `.codex/` and `.grok/`
- * are its settings. Inside Wren's macOS sandbox the home folder's copies are unreadable wherever a command
- * stands, so a relative path names the project's; elsewhere it may be the home folder's (0.1.50 review).
+ * Folders that hold a login only in the home folder: in a project, `.vercel/`, `.docker/`, `.codex/`, `.grok/`
+ * and `.opencode/` are its settings. Inside Wren's macOS sandbox the home folder's copies are unreadable wherever
+ * a command stands, so a relative path names the project's; elsewhere it may be the home folder's (0.1.50 review).
  */
-const HOME_ONLY_LOGINS = /(^|[\\/=])\.(docker|vercel|codex|grok)([\\/]|$)/i;
+const HOME_ONLY_LOGINS = /(^|[\\/=])\.(docker|vercel|codex|grok|opencode)([\\/]|$)/i;
 const HOME_ANCHORED = /^(~[\\/]|\$HOME[\\/]|\$\{HOME\}[\\/]|\/Users\/[^/]+\/|\/home\/[^/]+\/|\/root\/|[a-z]:[\\/]users[\\/][^\\/]+[\\/]|%userprofile%|\$env:userprofile)/i;
 /** Programs that only show a name or a file's metadata, never its contents. */
 const NAME_ONLY = new Set(['ls', 'test', '[', '[[', 'stat', 'echo', 'printf']);
@@ -1499,7 +1499,7 @@ export function assessCall(
         if (!/^https?:\/\//i.test(target)) return { risk: 'high', reason: 'opens a link that isn’t a web page', blocked: 'Blocked: only http(s) links can be opened.' };
         return { risk: 'high', reason: 'opens a web page in your browser, where you’re signed in' };
       }
-      return { risk: 'medium', reason: args.reveal === true ? 'shows a file in Finder' : 'opens a file on your screen' };
+      return { risk: 'medium', reason: args.reveal === true ? 'shows a file in its folder' : 'opens a file on your screen' };
     }
     case 'computer.share_file':
       // Sharing copies the file into Wren's file store: like reading it, and then keeping it (A-P4).

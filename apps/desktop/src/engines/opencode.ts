@@ -3,6 +3,7 @@ import type { LoopOutcome } from '@wren/core';
 import { hasSeatbelt } from '../main/sandbox';
 import { decide, finishEngine, spawnEngine, stopEngine, TimelineWriter, type EngineRun } from './common';
 import { engineProgram } from './program';
+import { mapWrenMcpTool, startWrenMcpTools, WREN_MCP_TOOL_NAMES, wrenEngineNotes, type WrenMcpTools } from './wren-mcp';
 
 // OpenCode engine: drives OpenCode's official `opencode acp` Agent Client
 // Protocol mode, using whichever providers/accounts the user has already
@@ -100,7 +101,7 @@ function toolOutput(u: Record<string, unknown>): string {
 }
 
 /** Build the inline OpenCode permission config enforced for a Wren run. */
-export function openCodeConfigContent(allowShell: boolean): string {
+export function openCodeConfigContent(allowShell: boolean, multiFolder = false): string {
   return JSON.stringify({
     permission: {
       '*': 'ask',
@@ -111,13 +112,15 @@ export function openCodeConfigContent(allowShell: boolean): string {
       multiedit: 'ask',
       webfetch: 'ask',
       websearch: 'ask',
-      external_directory: 'deny',
+      // When multiple folders are allowed in Wren Settings, route external_directory through Wren's decide() + Seatbelt
+      // instead of blocking everything outside folders[0].
+      external_directory: multiFolder ? 'ask' : 'deny',
       doom_loop: 'ask',
     },
   });
 }
 
-export async function runOpenCode(run: EngineRun, inFolders: (p: string) => boolean): Promise<LoopOutcome> {
+export async function runOpenCode(run: EngineRun, inFolders: (p: string) => boolean, approveScript?: string): Promise<LoopOutcome> {
   const found = await engineProgram('opencode', run.folders);
   if (!found) return { kind: 'failed', error: 'OpenCode isn’t installed on this computer. Install it (opencode.ai) and sign in to a provider (`opencode auth login`), then try again.', code: 'engine_missing', steps: 0 };
   if ('untrusted' in found) return { kind: 'failed', error: `Wren won't start OpenCode: ${found.untrusted}. Wren starts only the program its own installer put in place (opencode.ai), where no agent can change it.`, code: 'engine_untrusted', steps: 0 };
@@ -127,12 +130,20 @@ export async function runOpenCode(run: EngineRun, inFolders: (p: string) => bool
   const writer = new TimelineWriter(run.store, 'opencode', run.model === 'default' ? 'OpenCode' : run.model);
   run.store.usageSource = 'opencode';
 
-  const extraEnv: NodeJS.ProcessEnv = {
-    OPENCODE_CONFIG_CONTENT: openCodeConfigContent(run.allow.shell),
-    OPENCODE_DISABLE_AUTOUPDATE: '1',
-    OPENCODE_CONFIG_PROJECT_DISABLE: '1',
-  };
-  const proc = await spawnEngine('opencode', cli, ['acp'], run, '', extraEnv);
+  let wrenMcp: WrenMcpTools | null = null;
+  let proc: Awaited<ReturnType<typeof spawnEngine>>;
+  try {
+    if (approveScript) wrenMcp = await startWrenMcpTools(run, writer, inFolders);
+    const extraEnv: NodeJS.ProcessEnv = {
+      OPENCODE_CONFIG_CONTENT: openCodeConfigContent(run.allow.shell, run.folders.length > 1),
+      OPENCODE_DISABLE_AUTOUPDATE: '1',
+      OPENCODE_CONFIG_PROJECT_DISABLE: '1',
+    };
+    proc = await spawnEngine('opencode', cli, ['acp'], run, approveScript ?? '', extraEnv, wrenMcp ? [wrenMcp.privateDir] : []);
+  } catch (e) {
+    wrenMcp?.close();
+    throw e;
+  }
 
   let stderr = '';
   proc.stderr.on('data', (c) => (stderr = (stderr + c).slice(-4000)));
@@ -143,6 +154,8 @@ export async function runOpenCode(run: EngineRun, inFolders: (p: string) => bool
   let steps = 0;
   let replayingUntil: number | null = null;
   let promptWork = 0;
+  let lastAgentText = '';
+  let lastUsage: { inputTokens: number; outputTokens: number; cachedTokens: number } | null = null;
   let gone: Error | null = null;
 
   const failAll = (e: Error) => {
@@ -200,15 +213,36 @@ export async function runOpenCode(run: EngineRun, inFolders: (p: string) => bool
           const updateKind = u.sessionUpdate as string;
           if (updateKind === 'agent_message_chunk') {
             const c = u.content as { type?: string; text?: string };
-            if (c?.type === 'text') await writer.textDelta(c.text ?? '');
+            if (c?.type === 'text') {
+              await writer.textDelta(c.text ?? '');
+              if (writer.currentText) lastAgentText = writer.currentText;
+            }
           } else if (updateKind === 'tool_call') {
             steps++;
-            const t = openCodeToolFor(u as never, false, run.allow.shell);
-            await writer.toolStart(String(u.toolCallId), t.name, (u.rawInput as Record<string, unknown>) ?? t.args, String(u.title ?? t.name));
-            if (u.status === 'completed' || u.status === 'failed') await writer.toolEnd(String(u.toolCallId), toolOutput(u), u.status === 'failed');
+            const rawInput = (u.rawInput as Record<string, unknown>) ?? {};
+            const wrenMatch = wrenMcp ? /(?:^|[\s:])(?:mcp__)?wren[_:]+([a-z_]+)/i.exec(String(u.title ?? '')) : null;
+            const mapped = wrenMatch && WREN_MCP_TOOL_NAMES.has(wrenMatch[1]!) ? mapWrenMcpTool(wrenMatch[1]!, rawInput) : null;
+            const t = mapped ? { name: mapped.name, args: mapped.args } : openCodeToolFor(u as never, false, run.allow.shell);
+            await writer.toolStart(String(u.toolCallId), t.name, mapped ? mapped.args : (u.rawInput as Record<string, unknown>) ?? t.args, mapped ? mapped.title : String(u.title ?? t.name));
+            if (u.status === 'completed' || u.status === 'failed') {
+              const out = toolOutput(u);
+              const page = u.status !== 'failed' && t.name === 'task.show_page' ? /\(page ([0-9a-f-]{36})\)/.exec(out)?.[1] : undefined;
+              await writer.toolEnd(String(u.toolCallId), out, u.status === 'failed', page && wrenMcp?.shownPages.has(page) ? { page } : undefined);
+            }
           } else if (updateKind === 'tool_call_update') {
             const status = u.status as string;
-            if (status === 'completed' || status === 'failed') await writer.toolEnd(String(u.toolCallId), toolOutput(u), status === 'failed');
+            if (status === 'completed' || status === 'failed') {
+              const out = toolOutput(u);
+              const id = String(u.toolCallId);
+              const page = status !== 'failed' && writer.tools?.get(id)?.data.name === 'task.show_page' ? /\(page ([0-9a-f-]{36})\)/.exec(out)?.[1] : undefined;
+              await writer.toolEnd(id, out, status === 'failed', page && wrenMcp?.shownPages.has(page) ? { page } : undefined);
+            }
+          } else if (updateKind === 'usage_update') {
+            const usage = (u.usage && typeof u.usage === 'object' ? u.usage : u) as Record<string, unknown>;
+            const inputTokens = Number(usage.inputTokens ?? usage.input_tokens ?? 0);
+            const outputTokens = Number(usage.outputTokens ?? usage.output_tokens ?? 0);
+            const cachedTokens = Number(usage.cachedInputTokens ?? usage.cached_tokens ?? usage.cacheRead ?? 0);
+            if (inputTokens > 0 || outputTokens > 0) lastUsage = { inputTokens, outputTokens, cachedTokens };
           } else if (updateKind === 'plan') {
             const entries = (u.entries as { content: string; status: string }[]) ?? [];
             await run.store.append('plan', { items: entries.map((e) => ({ text: e.content, status: e.status === 'completed' ? 'done' : e.status === 'in_progress' ? 'in_progress' : 'pending' })) }, 'done');
@@ -253,9 +287,13 @@ export async function runOpenCode(run: EngineRun, inFolders: (p: string) => bool
 
   try {
     await request('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: 'wren', title: 'Wren', version: '0.1.0' } }, SETUP_MS);
+    const mcpServers =
+      wrenMcp && approveScript
+        ? [{ name: 'wren', command: process.execPath, args: [approveScript], env: Object.entries(wrenMcp.serverEnv).map(([name, value]) => ({ name, value })) }]
+        : [];
     if (run.resumeId) {
       try {
-        await request('session/load', { sessionId: run.resumeId, cwd: run.cwd, mcpServers: [] }, LOAD_MS);
+        await request('session/load', { sessionId: run.resumeId, cwd: run.cwd, mcpServers }, LOAD_MS);
         sessionId = run.resumeId;
       } catch (e) {
         if (gone) throw e;
@@ -263,7 +301,7 @@ export async function runOpenCode(run: EngineRun, inFolders: (p: string) => bool
       }
     }
     if (!sessionId) {
-      const s = await request('session/new', { cwd: run.cwd, mcpServers: [] }, SETUP_MS);
+      const s = await request('session/new', { cwd: run.cwd, mcpServers }, SETUP_MS);
       sessionId = String(s.sessionId);
       await run.saveResumeId(sessionId);
     }
@@ -282,6 +320,7 @@ export async function runOpenCode(run: EngineRun, inFolders: (p: string) => bool
     const notes: string[] = [];
     if (!run.allow.shell) notes.push('Terminal access is turned off on this computer.');
     else if (hasSeatbelt()) notes.push("Your commands run in Wren's sandbox: they can't open apps, files or web pages (`open`), script other apps (AppleScript) or reach other apps' services.");
+    notes.push(...wrenEngineNotes(run, !!wrenMcp));
     const header = [run.instructions ? `Instructions from the user for you as the agent "${run.agentName}": ${run.instructions}` : `You are working for the user through Wren as the agent "${run.agentName}".`, ...notes].join('\n');
     const prompt = `${header}\n\n${run.prompt}`;
     const images = (run.images ?? []).map((i) => ({ type: 'image', mimeType: i.mime, data: i.data }));
@@ -296,8 +335,11 @@ export async function runOpenCode(run: EngineRun, inFolders: (p: string) => bool
     }
     await new Promise((r) => setTimeout(r, 300));
     await chain;
-    const finalText = writer.currentText;
+    const finalText = writer.currentText || lastAgentText;
     await writer.endMessage();
+    if (lastUsage) {
+      await run.store.recordUsage(lastUsage, run.model === 'default' ? 'opencode' : run.model).catch(() => {});
+    }
     if (run.signal.aborted || res.stopReason === 'cancelled') return { kind: 'cancelled', steps };
     if (res.stopReason === 'refusal') return { kind: 'completed', result: 'OpenCode declined to continue this task.', steps };
     return { kind: 'completed', result: finalText || 'Done.', steps: steps || 1 };
@@ -318,6 +360,7 @@ export async function runOpenCode(run: EngineRun, inFolders: (p: string) => bool
     run.signal.removeEventListener('abort', onAbort);
     attempt(() => rl.close());
     attempt(() => proc.stdin.end());
+    wrenMcp?.close();
     await Promise.race([exited, new Promise((r) => setTimeout(r, 1500))]);
     await finishEngine(proc, writer).catch(() => {});
   }

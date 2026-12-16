@@ -53,9 +53,21 @@ export function isPushServiceEndpoint(endpoint: string): boolean {
   return /^(fcm\.googleapis\.com|android\.googleapis\.com|updates\.push\.services\.mozilla\.com|([a-z0-9-]+\.)*push\.apple\.com|[a-z0-9-]+\.notify\.windows\.com)$/i.test(u.hostname);
 }
 
+/** Respect the user's notification toggles (both default to on when unset). */
+export function shouldNotifyKind(kind: string, settings?: { notifyOnComplete?: unknown; notifyOnApproval?: unknown } | null): boolean {
+  if (!settings || typeof settings !== 'object') return true;
+  if (kind === 'run_completed' && settings.notifyOnComplete === false) return false;
+  if (kind === 'approval' && settings.notifyOnApproval === false) return false;
+  return true;
+}
+
 export async function sendPush(n: NotifyInput): Promise<number> {
   if (!vapid()) return 0;
   const sql = db();
+  if (n.kind === 'run_completed' || n.kind === 'approval') {
+    const [prof] = await sql`select settings from public.profiles where id = ${n.userId}::uuid`;
+    if (!shouldNotifyKind(n.kind, prof?.settings as { notifyOnComplete?: unknown; notifyOnApproval?: unknown } | null)) return 0;
+  }
   // Only browsers whose own sign-in is still live and has finished two-step sign-in (W-199): one that
   // signed out, or whose session ended or was revoked, gets nothing more (migration 0013).
   const subs = await sql`select id, endpoint, p256dh, auth from public.wren_push_targets(${n.userId}::uuid)`;

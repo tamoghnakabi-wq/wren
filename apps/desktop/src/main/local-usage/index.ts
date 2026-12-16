@@ -23,7 +23,14 @@ export function localUsage(distDir: string, dataDir: string, opts: { refresh?: b
   const input: ScanInput = {
     home: homedir(),
     dataDir,
-    env: { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR, CODEX_HOME: process.env.CODEX_HOME, GROK_HOME: process.env.GROK_HOME, XDG_DATA_HOME: process.env.XDG_DATA_HOME },
+    env: {
+      CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR,
+      CODEX_HOME: process.env.CODEX_HOME,
+      GROK_HOME: process.env.GROK_HOME,
+      XDG_DATA_HOME: process.env.XDG_DATA_HOME,
+      LOCALAPPDATA: process.env.LOCALAPPDATA,
+      APPDATA: process.env.APPDATA,
+    },
     now: Date.now(),
   };
   running = new Promise<LocalUsageReport>((resolve, reject) => {

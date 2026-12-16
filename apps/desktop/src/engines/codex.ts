@@ -5,6 +5,7 @@ import type { LoopOutcome } from '@wren/core';
 import { hasSeatbelt, makeRunTemp } from '../main/sandbox';
 import { decide, finishEngine, spawnEngine, stopEngine, TimelineWriter, type EngineRun } from './common';
 import { engineProgram } from './program';
+import { mapWrenMcpTool, startWrenMcpTools, wrenEngineNotes, type WrenMcpTools } from './wren-mcp';
 
 // Codex engine: drives OpenAI's official `codex` CLI through its documented
 // JSON-RPC 2.0 `codex app-server` protocol, authenticated with the user's own
@@ -94,15 +95,33 @@ function permissionPaths(params: Record<string, unknown>): string[] {
 }
 
 /** Build the developer instructions passed to Codex for this run. */
-function codexInstructions(run: EngineRun): string {
+function codexInstructions(run: EngineRun, hasMcp = false): string {
   const notes: string[] = [`You are working for the user through Wren as the agent "${run.agentName}".`];
   if (!run.allow.shell) notes.push('Terminal access is turned off on this computer.');
   else if (hasSeatbelt()) notes.push("Your commands run in Wren's sandbox: they can't open apps, files or web pages (`open`), script other apps (AppleScript) or reach other apps' services, so don't retry those. Keep temporary files and sockets in $TMPDIR.");
+  notes.push(...wrenEngineNotes(run, hasMcp));
   if (run.instructions) notes.push(run.instructions);
   return notes.join(' ').slice(0, 20_000);
 }
 
-export async function runCodex(run: EngineRun, inFolders: (p: string) => boolean): Promise<LoopOutcome> {
+/** Extract a reset timestamp (ms) from Codex's additionalDetails if it carries one. */
+function codexResetAt(details?: string | null): number | undefined {
+  if (!details) return undefined;
+  const iso = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})/.exec(details)?.[0];
+  if (iso) {
+    const ms = Date.parse(iso);
+    if (Number.isFinite(ms) && ms > Date.now()) return ms;
+  }
+  const epoch = /(?:resets?_?at|retry_?after_?at|reset_?timestamp)["':=\s]+(\d{10,13})/i.exec(details)?.[1];
+  if (epoch) {
+    const n = Number(epoch);
+    const ms = n < 1e12 ? n * 1000 : n;
+    if (Number.isFinite(ms) && ms > Date.now()) return ms;
+  }
+  return undefined;
+}
+
+export async function runCodex(run: EngineRun, inFolders: (p: string) => boolean, approveScript?: string): Promise<LoopOutcome> {
   const found = await engineProgram('codex', run.folders);
   if (!found) return { kind: 'failed', error: 'Codex isn’t installed on this computer. Install it (`npm install -g @openai/codex` or the Codex app), run `codex login` with your ChatGPT or OpenAI account, then try again.', code: 'engine_missing', steps: 0 };
   if ('untrusted' in found) return { kind: 'failed', error: `Wren won't start Codex: ${found.untrusted}. Wren starts only the program its own installer put in place, where no agent can change it.`, code: 'engine_untrusted', steps: 0 };
@@ -113,6 +132,7 @@ export async function runCodex(run: EngineRun, inFolders: (p: string) => boolean
   run.store.usageSource = 'codex';
 
   let imageDir = '';
+  let wrenMcp: WrenMcpTools | null = null;
   const imageInputs: { type: 'localImage'; path: string }[] = [];
   let proc: Awaited<ReturnType<typeof spawnEngine>>;
   try {
@@ -126,8 +146,10 @@ export async function runCodex(run: EngineRun, inFolders: (p: string) => boolean
         imageInputs.push({ type: 'localImage', path: file });
       }
     }
-    proc = await spawnEngine('codex', cli, ['app-server'], run, '', { CODEX_DISABLE_AUTOUPDATE: '1' });
+    if (approveScript) wrenMcp = await startWrenMcpTools(run, writer, inFolders);
+    proc = await spawnEngine('codex', cli, ['app-server'], run, approveScript ?? '', { CODEX_DISABLE_AUTOUPDATE: '1' }, wrenMcp ? [wrenMcp.privateDir] : []);
   } catch (e) {
+    wrenMcp?.close();
     if (imageDir) attempt(() => rmSync(imageDir, { recursive: true, force: true }));
     throw e;
   }
@@ -320,7 +342,13 @@ export async function runCodex(run: EngineRun, inFolders: (p: string) => boolean
               progressed = true;
               const server = String(item.server ?? 'mcp');
               const tool = String(item.tool ?? 'tool');
-              await writer.toolStart(id, `mcp_${server}__${tool}`, asRecord(item.arguments), `${server}: ${tool}`);
+              const rawArgs = asRecord(item.arguments);
+              const mapped = server === 'wren' ? mapWrenMcpTool(tool, rawArgs) : null;
+              if (mapped) {
+                await writer.toolStart(id, mapped.name, mapped.args, mapped.title);
+              } else {
+                await writer.toolStart(id, `mcp_${server}__${tool}`, rawArgs, `${server}: ${tool}`);
+              }
             } else if (type === 'webSearch') {
               steps++;
               progressed = true;
@@ -372,7 +400,8 @@ export async function runCodex(run: EngineRun, inFolders: (p: string) => boolean
               const err = asRecord(item.error);
               const failed = status === 'failed' || Object.keys(err).length > 0;
               const out = failed ? String(err.message ?? JSON.stringify(err)) : formatMcpResult(item.result);
-              await writer.toolEnd(id, out, failed);
+              const page = !failed && String(item.server ?? '') === 'wren' && String(item.tool ?? '') === 'show_page' ? /\(page ([0-9a-f-]{36})\)/.exec(out)?.[1] : undefined;
+              await writer.toolEnd(id, out, failed, page && wrenMcp?.shownPages.has(page) ? { page } : undefined);
             } else if (id && type === 'webSearch') {
               await writer.toolEnd(id, String(item.query ?? 'Done'), false);
             } else if (id && type === 'imageView') {
@@ -428,7 +457,7 @@ export async function runCodex(run: EngineRun, inFolders: (p: string) => boolean
     send({ jsonrpc: '2.0', method: 'initialized', params: {} });
 
     const modelOpt = run.model && run.model !== 'default' ? run.model : undefined;
-    const developerInstructions = codexInstructions(run);
+    const developerInstructions = codexInstructions(run, !!wrenMcp);
     // On macOS Wren's outer Seatbelt sandbox confines the whole process tree (nested sandbox-exec fails);
     // elsewhere Codex's own sandbox reinforces Wren's approval checks.
     const sandboxMode = hasSeatbelt() ? 'danger-full-access' : run.allow.shell ? 'workspace-write' : 'read-only';
@@ -442,6 +471,14 @@ export async function runCodex(run: EngineRun, inFolders: (p: string) => boolean
       ...(!run.allow.shell ? { 'features.shell_tool': false, 'features.unified_exec': false } : {}),
       ...(!run.allow.browser ? { 'features.browser_use': false, 'features.browser_use_external': false } : {}),
       ...(!run.allow.screen ? { 'features.computer_use': false } : {}),
+      ...(wrenMcp && approveScript
+        ? {
+            'mcp_servers.wren.command': process.execPath,
+            'mcp_servers.wren.args': [approveScript],
+            'mcp_servers.wren.env': wrenMcp.serverEnv,
+            'mcp_servers.wren.tool_timeout_sec': 3900,
+          }
+        : {}),
     };
 
     if (run.resumeId) {
@@ -515,7 +552,8 @@ export async function runCodex(run: EngineRun, inFolders: (p: string) => boolean
       const errMsg = turn.error?.message || stderr.trim().split('\n').slice(-3).join(' ') || 'The turn failed.';
       const errCode = codexErrorCode(turn.error?.codexErrorInfo);
       if (isUsageLimitError(errCode, errMsg)) {
-        return { kind: 'paused', steps, limit: { error: `Codex: ${errMsg}`.slice(0, 1500), code: 'codex_usage_limit', midTurn: progressed } };
+        const resetAt = codexResetAt(turn.error?.additionalDetails);
+        return { kind: 'paused', steps, limit: { error: `Codex: ${errMsg}`.slice(0, 1500), code: 'codex_usage_limit', ...(resetAt ? { resetAt } : {}), midTurn: progressed } };
       }
       const hint = errCode === 'unauthorized' || /login|auth|token|401|not logged|sign in/i.test(errMsg + stderr) ? ' Open a terminal and run `codex login` with your ChatGPT or OpenAI account.' : '';
       return { kind: 'failed', error: `Codex: ${errMsg}${hint}`.slice(0, 1500), code: 'engine_error', steps };
@@ -541,6 +579,7 @@ export async function runCodex(run: EngineRun, inFolders: (p: string) => boolean
     run.signal.removeEventListener('abort', onAbort);
     attempt(() => rl.close());
     attempt(() => proc.stdin.end());
+    wrenMcp?.close();
     if (imageDir) attempt(() => rmSync(imageDir, { recursive: true, force: true }));
     await Promise.race([exited, new Promise((r) => setTimeout(r, 1500))]);
     await finishEngine(proc, writer).catch(() => {});

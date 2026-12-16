@@ -14,6 +14,8 @@ export interface DesktopPolicy {
   localModelUrl: string;
   /** Desktop 0.1.49 and later. */
   keepAwake?: boolean;
+  /** Start Wren automatically when logging in to this computer. */
+  launchAtLogin?: boolean;
 }
 
 export interface DesktopEngineStatus {
@@ -42,8 +44,8 @@ export interface DesktopStatus {
     opencode?: DesktopEngineStatus;
   };
   local: { baseUrl: string; reachable: boolean; name?: string; models: { id: string; name: string }[] };
-  /** `received`, `total` and `retryAt` come from desktop 0.1.9 and later. */
-  update?: { available: boolean; version?: string; downloading?: boolean; received?: number; total?: number; ready?: boolean; error?: string; retryAt?: number };
+  /** `received`, `total` and `retryAt` come from desktop 0.1.9 and later; `notes` from 0.1.61+. */
+  update?: { available: boolean; version?: string; downloading?: boolean; received?: number; total?: number; ready?: boolean; error?: string; retryAt?: number; notes?: string };
 }
 
 /** Another AI app whose usage logs the desktop reads (Usage → This Mac). */
@@ -121,12 +123,24 @@ export interface WrenDesktop {
   getPolicy(): Promise<DesktopPolicy>;
   setPolicy(p: Partial<DesktopPolicy>): Promise<DesktopPolicy>;
   addFolder(): Promise<DesktopPolicy>;
+  /** Allow a folder dragged onto Settings (asks natively before saving). Added in 0.1.61. */
+  addDroppedFolder?(file: File): Promise<DesktopPolicy>;
   chatgptSignIn(): Promise<{ ok: boolean; error?: string; email?: string; planUsage?: boolean }>;
   chatgptSignOut(): Promise<void>;
   openEngineLogin(engine: 'claude-code' | 'codex' | 'grok-build' | 'opencode'): Promise<{ error?: string } | void>;
+  /** Re-scan installed CLIs and local model servers now. Added in 0.1.61. */
+  refreshCapabilities?(): Promise<DesktopStatus>;
   checkUpdate(): Promise<DesktopStatus['update']>;
-  installUpdate(): Promise<void>;
+  installUpdate(): Promise<'started' | 'failed' | 'busy' | void>;
   openExternal(url: string): Promise<void>;
+  /** Show a native OS notification owned by Wren desktop. Added in 0.1.61. */
+  notify?(n: { title: string; body?: string; url?: string; tag?: string }): Promise<boolean>;
+  /** Send a native test notification from Wren desktop. Added in 0.1.61. */
+  testNotification?(): Promise<{ ok: boolean }>;
+  /** Update the Dock / taskbar unread count badge. Added in 0.1.61. */
+  setBadge?(count: number): Promise<void>;
+  /** Sync nativeTheme and window background with Wren's theme choice. Added in 0.1.61. */
+  setTheme?(theme: 'system' | 'light' | 'dark'): Promise<void>;
   /** Show this computer's native approval prompt for one of its runs (remote approvals off). Added in 0.1.3. */
   decideApproval?(runId: string, approvalId: string): Promise<{ decided?: boolean; error?: string }>;
   onStatus(cb: (s: DesktopStatus) => void): () => void;

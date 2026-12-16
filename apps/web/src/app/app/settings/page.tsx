@@ -1,9 +1,9 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
-import { BellRing, Check, ExternalLink, FolderPlus, Laptop, Moon, RefreshCw, Sun, SunMoon, X } from 'lucide-react';
-import { useEffect, useState, useSyncExternalStore } from 'react';
-import { enablePush, forgetPushHere, pushState, type PushState } from '@/components/app/push';
+import { BellRing, Check, ExternalLink, FolderPlus, Laptop, Moon, RefreshCw, Sun, SunMoon, Trash2, Unlink, X } from 'lucide-react';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { currentPushEndpoint, enablePush, forgetPushHere, pushState, type PushState } from '@/components/app/push';
 import { useApp } from '@/components/app/provider';
 import { openWhatsNew } from '@/components/app/whats-new';
 import { PermissionsSettings } from '@/components/app/permissions-settings';
@@ -235,7 +235,7 @@ function UsageLimits() {
   const toast = useToast();
   const on = profile?.settings?.resumeAfterLimits !== false;
   return (
-    <Section title="Usage limits" subtitle="When a task stops because your ChatGPT, Claude or Grok plan reached its usage limit.">
+    <Section title="Usage limits" subtitle="When a task stops because your ChatGPT, Claude, Codex, Grok or OpenCode plan reached its usage limit.">
       <Row title="Carry on when the limit resets" body="The task waits, then carries on by itself a minute after the reset. Limits that reset more than a day later, like weekly ones, wait for you to resume.">
         <Switch
           label="Carry on when the limit resets"
@@ -254,53 +254,220 @@ function UsageLimits() {
   );
 }
 
+interface PushSub {
+  id: string;
+  endpoint: string;
+  label: string;
+  created_at: string;
+  last_used_at: string | null;
+}
+
 function Notifications() {
+  const { profile, desktop: status } = useApp();
   const toast = useToast();
   const d = useDesktop();
   // The browser's permission (read after hydration), unless this page just changed it.
   const current = useSyncExternalStore(noSubscribe, pushState, () => 'unsupported' as PushState);
   const [changed, setState] = useState<PushState | null>(null);
+  const [localEndpoint, setLocalEndpoint] = useState<string | null>(null);
+  const [subs, setSubs] = useState<PushSub[]>([]);
+  const [busy, setBusy] = useState<'on' | 'off' | 'test' | 'desk-test' | string | null>(null);
   const state = changed ?? current;
+  const notifyComplete = profile?.settings?.notifyOnComplete !== false;
+  const notifyApproval = profile?.settings?.notifyOnApproval !== false;
+
+  const refreshSubs = useCallback(async () => {
+    try {
+      const [ep, r] = await Promise.all([d ? Promise.resolve(null) : currentPushEndpoint(), api<{ subscriptions: PushSub[] }>('/api/push/subscribe')]);
+      setLocalEndpoint(ep);
+      setSubs(r.subscriptions ?? []);
+    } catch {
+      /* ignore when signed out or offline */
+    }
+  }, [d]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void Promise.all([d ? Promise.resolve(null) : currentPushEndpoint(), api<{ subscriptions: PushSub[] }>('/api/push/subscribe')])
+      .then(([ep, r]) => {
+        if (cancelled) return;
+        setLocalEndpoint(ep);
+        setSubs(r.subscriptions ?? []);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [d]);
+
+  const savePref = async (patch: { notifyOnComplete?: boolean; notifyOnApproval?: boolean }) => {
+    try {
+      await api('/api/account/settings', { body: { settings: patch } });
+    } catch (e) {
+      toast((e as Error).message, 'error');
+      throw e;
+    }
+  };
+
+  const machine = status?.platform === 'win32' ? 'PC' : status?.platform === 'darwin' ? 'Mac' : 'computer';
+  const browserSubscribed = state === 'granted' && !!localEndpoint;
+
   return (
     <Section title="Notifications" subtitle="Get told when agents finish, ask a question, or need approval.">
-      <Row
-        title="Push notifications on this device"
-        body={
-          state === 'granted'
-            ? 'On for this browser.'
-            : state === 'denied'
-              ? 'Blocked in your browser settings.'
-              : state === 'needs-install'
-                ? 'On iPhone and iPad: tap Share → Add to Home Screen, open Wren from the Home Screen, then turn this on.'
-                : state === 'unsupported'
-                  ? d
-                    ? 'The desktop app shows native notifications.'
-                    : 'This browser does not support push notifications.'
-                  : 'Off'
-        }
-      >
-        {state === 'default' && (
-          <Button size="sm" onClick={async () => setState(await enablePush())}>
-            <BellRing className="h-4 w-4" /> Turn on
-          </Button>
-        )}
-        {state === 'granted' && (
+      {d ? (
+        <Row title={`Desktop notifications on this ${machine}`} body="Native alerts from the Wren app when the window is in the background.">
           <Button
             size="sm"
             variant="secondary"
+            loading={busy === 'desk-test'}
             onClick={async () => {
+              setBusy('desk-test');
               try {
-                const r = await api<{ sent: number }>('/api/push/test', { body: {} });
-                toast(r.sent ? 'Test notification sent.' : 'No subscribed devices yet.');
+                if (d.testNotification) {
+                  const r = await d.testNotification();
+                  toast(r.ok ? 'Test notification sent.' : 'Notifications are not supported on this computer.', r.ok ? 'success' : 'error');
+                } else if (typeof Notification !== 'undefined') {
+                  new Notification('Notifications are on', { body: 'Wren will tell you when agents finish or need you.' });
+                  toast('Test notification sent.', 'success');
+                }
               } catch (e) {
-                toast((e as Error).message, 'error');
+                toast((e as Error).message || 'Could not send test notification.', 'error');
+              } finally {
+                setBusy(null);
               }
             }}
           >
             Send test
           </Button>
-        )}
+        </Row>
+      ) : (
+        <Row
+          title="Push notifications in this browser"
+          body={
+            browserSubscribed
+              ? 'On for this browser.'
+              : state === 'denied'
+                ? 'Blocked in your browser settings.'
+                : state === 'needs-install'
+                  ? 'On iPhone and iPad: tap Share → Add to Home Screen, open Wren from the Home Screen, then turn this on.'
+                  : state === 'unsupported'
+                    ? 'This browser does not support push notifications.'
+                    : 'Off'
+          }
+        >
+          {(state === 'default' || (state === 'granted' && !localEndpoint)) && (
+            <Button
+              size="sm"
+              loading={busy === 'on'}
+              onClick={async () => {
+                setBusy('on');
+                try {
+                  const next = await enablePush();
+                  setState(next);
+                  await refreshSubs();
+                  if (next === 'granted') toast('Notifications turned on.', 'success');
+                  else if (next === 'denied') toast('Notifications were blocked in your browser.', 'error');
+                } catch (e) {
+                  toast((e as Error).message || 'Could not enable notifications.', 'error');
+                } finally {
+                  setBusy(null);
+                }
+              }}
+            >
+              <BellRing className="h-4 w-4" /> Turn on
+            </Button>
+          )}
+          {browserSubscribed && (
+            <div className="flex items-center gap-2">
+              <Button
+                size="sm"
+                variant="secondary"
+                loading={busy === 'test'}
+                onClick={async () => {
+                  setBusy('test');
+                  try {
+                    const r = await api<{ sent: number }>('/api/push/test', { body: {} });
+                    toast(r.sent ? 'Test notification sent.' : 'No subscribed browsers yet.');
+                  } catch (e) {
+                    toast((e as Error).message, 'error');
+                  } finally {
+                    setBusy(null);
+                  }
+                }}
+              >
+                Send test
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                loading={busy === 'off'}
+                onClick={async () => {
+                  setBusy('off');
+                  try {
+                    await forgetPushHere();
+                    setLocalEndpoint(null);
+                    await refreshSubs();
+                    toast('Notifications turned off for this browser.');
+                  } catch (e) {
+                    toast((e as Error).message || 'Could not turn off notifications.', 'error');
+                  } finally {
+                    setBusy(null);
+                  }
+                }}
+              >
+                Turn off
+              </Button>
+            </div>
+          )}
+        </Row>
+      )}
+      <Row title="When a task finishes" body="Alert when an agent finishes a task.">
+        <Switch label="Notify when a task finishes" checked={notifyComplete} onChange={(v) => savePref({ notifyOnComplete: v })} />
       </Row>
+      <Row title="When approval is needed" body="Alert when an agent asks permission before taking an action.">
+        <Switch label="Notify when approval is needed" checked={notifyApproval} onChange={(v) => savePref({ notifyOnApproval: v })} />
+      </Row>
+      {subs.length > 0 && (
+        <div className="px-4 py-3.5">
+          <p className="text-sm font-medium">Subscribed browsers &amp; phones</p>
+          <p className="mt-0.5 text-[12.5px] text-muted">Web Push alerts go to these browsers. Remove any you no longer want notifications from.</p>
+          <ul className="mt-2.5 space-y-1.5">
+            {subs.map((s) => {
+              const isHere = !d && !!localEndpoint && s.endpoint === localEndpoint;
+              return (
+                <li key={s.id} className="flex items-center justify-between gap-2 rounded-lg bg-bg-subtle px-3 py-2 text-[13px]">
+                  <div className="min-w-0">
+                    <span className="font-medium text-text">{s.label}</span>
+                    {isHere && <Badge tone="brand" className="ml-2">This browser</Badge>}
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    loading={busy === s.id}
+                    aria-label={`Remove ${s.label}`}
+                    onClick={async () => {
+                      setBusy(s.id);
+                      try {
+                        if (isHere) await forgetPushHere();
+                        else await api('/api/push/subscribe', { method: 'DELETE', body: { id: s.id } });
+                        setSubs((cur) => cur.filter((x) => x.id !== s.id));
+                        if (isHere) setLocalEndpoint(null);
+                        toast(`Removed ${s.label}.`);
+                      } catch (e) {
+                        toast((e as Error).message || 'Could not remove browser.', 'error');
+                      } finally {
+                        setBusy(null);
+                      }
+                    }}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden /> Remove
+                  </Button>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
     </Section>
   );
 }
@@ -309,15 +476,24 @@ function ThisComputer({ d }: { d: WrenDesktop }) {
   const { desktop: status } = useApp();
   const toast = useToast();
   const [policy, setPolicy] = useState<DesktopPolicy | null>(null);
+  const [localUrl, setLocalUrl] = useState('');
+  const [dropping, setDropping] = useState(false);
+  const [refreshingCaps, setRefreshingCaps] = useState(false);
   useEffect(() => {
     d.getPolicy()
-      .then(setPolicy)
+      .then((p) => {
+        setPolicy(p);
+        setLocalUrl(p.localModelUrl);
+      })
       .catch((e: unknown) => toast(e instanceof Error ? e.message : 'Could not read desktop settings.', 'error'));
   }, [d, toast]);
   const update = async (p: Partial<DesktopPolicy>) => {
     try {
-      setPolicy(await d.setPolicy(p));
+      const next = await d.setPolicy(p);
+      setPolicy(next);
+      setLocalUrl(next.localModelUrl);
     } catch (e) {
+      if (policy) setLocalUrl(policy.localModelUrl);
       toast((e as Error).message || 'Could not save desktop setting.', 'error');
       throw e;
     }
@@ -326,9 +502,43 @@ function ThisComputer({ d }: { d: WrenDesktop }) {
   return (
     <Section title="This computer" subtitle="These permissions are stored on this computer and can only be changed here — not from the web or your phone.">
       <Row title={status?.deviceName ?? 'This computer'} body={status?.linked ? `Linked to ${status.account?.email ?? 'your account'} · Wren ${status.version}` : 'Not linked'}>
-        <Laptop className="h-5 w-5 text-faint" />
+        <div className="flex items-center gap-2">
+          {status?.linked && (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => void d.unlink().catch((e: unknown) => toast(e instanceof Error ? e.message : 'Could not unlink computer.', 'error'))}
+            >
+              <Unlink className="h-3.5 w-3.5" aria-hidden /> Unlink
+            </Button>
+          )}
+          <Laptop className="h-5 w-5 text-faint" />
+        </div>
       </Row>
-      <div className="px-4 py-3.5">
+      <div
+        className={cx('px-4 py-3.5 transition-colors', dropping && 'bg-brand-soft/40')}
+        onDragOver={(e) => {
+          if (!d.addDroppedFolder) return;
+          e.preventDefault();
+          setDropping(true);
+        }}
+        onDragLeave={() => setDropping(false)}
+        onDrop={async (e) => {
+          if (!d.addDroppedFolder) return;
+          e.preventDefault();
+          setDropping(false);
+          const files = Array.from(e.dataTransfer.files ?? []);
+          if (!files.length) return;
+          for (const f of files) {
+            try {
+              const next = await d.addDroppedFolder(f);
+              setPolicy(next);
+            } catch (err) {
+              toast((err as Error).message || 'Drop a folder, not a file.', 'error');
+            }
+          }
+        }}
+      >
         <p className="text-sm font-medium">Folders agents may use</p>
         <p className="text-[12.5px] text-muted">
           {status?.platform === 'win32'
@@ -345,20 +555,22 @@ function ThisComputer({ d }: { d: WrenDesktop }) {
             </li>
           ))}
         </ul>
-        <Button
-          size="sm"
-          variant="secondary"
-          className="mt-2"
-          onClick={async () => {
-            try {
-              setPolicy(await d.addFolder());
-            } catch (e) {
-              toast((e as Error).message || 'Could not add folder.', 'error');
-            }
-          }}
-        >
-          <FolderPlus className="h-4 w-4" /> Add folder
-        </Button>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={async () => {
+              try {
+                setPolicy(await d.addFolder());
+              } catch (e) {
+                toast((e as Error).message || 'Could not add folder.', 'error');
+              }
+            }}
+          >
+            <FolderPlus className="h-4 w-4" /> Add folder
+          </Button>
+          {d.addDroppedFolder && <span className="text-[12px] text-faint">or drag a folder here</span>}
+        </div>
       </div>
       <Row title="Terminal commands" body="Run commands in allowed folders. Risky commands still ask first.">
         <Switch label="Terminal" checked={policy.shell} onChange={(v) => update({ shell: v })} />
@@ -377,18 +589,57 @@ function ThisComputer({ d }: { d: WrenDesktop }) {
           <Switch label="Stay awake" checked={policy.keepAwake} onChange={(v) => update({ keepAwake: v })} />
         </Row>
       )}
+      {typeof policy.launchAtLogin === 'boolean' && (
+        <Row title="Start when you log in" body="Open Wren automatically when you sign in to this computer so your local agents stay online.">
+          <Switch label="Start when you log in" checked={policy.launchAtLogin} onChange={(v) => update({ launchAtLogin: v })} />
+        </Row>
+      )}
       <div className="px-4 py-3.5">
         <Label htmlFor="s-local" hint="LM Studio (127.0.0.1:1234/v1) and Ollama (127.0.0.1:11434/v1) are detected automatically when left at the default.">
           Local model server
         </Label>
-        <div className="flex gap-2">
-          <Input id="s-local" defaultValue={policy.localModelUrl} onBlur={(e) => e.target.value !== policy.localModelUrl && void update({ localModelUrl: e.target.value }).catch(() => {})} />
+        <div className="flex items-center gap-2">
+          <Input
+            id="s-local"
+            value={localUrl}
+            onChange={(e) => setLocalUrl(e.target.value)}
+            onBlur={() => localUrl !== policy.localModelUrl && void update({ localModelUrl: localUrl }).catch(() => {})}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && localUrl !== policy.localModelUrl) {
+                e.currentTarget.blur();
+              }
+            }}
+          />
           <Badge tone={status?.local.reachable ? 'success' : 'neutral'}>
             {status?.local.reachable ? `${status.local.name ? `${status.local.name} · ` : ''}${status.local.models.length} models` : 'Not reachable'}
           </Badge>
+          {d.refreshCapabilities && (
+            <Button
+              size="sm"
+              variant="ghost"
+              loading={refreshingCaps}
+              aria-label="Refresh local models and installed CLIs"
+              title="Re-scan local models and installed CLIs"
+              onClick={async () => {
+                setRefreshingCaps(true);
+                try {
+                  await d.refreshCapabilities!();
+                  toast('Re-scanned local models and CLIs.');
+                } catch (e) {
+                  toast((e as Error).message || 'Could not refresh.', 'error');
+                } finally {
+                  setRefreshingCaps(false);
+                }
+              }}
+            >
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden />
+            </Button>
+          )}
         </div>
       </div>
-      <UpdateRow d={d} status={status} />
+      <div id="updates" className="scroll-mt-24">
+        <UpdateRow d={d} status={status} />
+      </div>
     </Section>
   );
 }
@@ -398,6 +649,9 @@ const sentence = (t: string) => (/[.!?]$/.test(t) ? t : `${t}.`);
 /** The desktop app's self-updater. Older desktop builds report less (no progress, no retry time), and this copes with both. */
 function UpdateRow({ d, status }: { d: WrenDesktop; status: DesktopStatus | null | undefined }) {
   const toast = useToast();
+  const confirm = useConfirm();
+  const [installing, setInstalling] = useState(false);
+  const [checking, setChecking] = useState(false);
   const u = status?.update;
   const manual = (
     <button type="button" className="underline underline-offset-2 hover:text-text" onClick={() => d.openExternal(`${location.origin}/download`)}>
@@ -447,14 +701,40 @@ function UpdateRow({ d, status }: { d: WrenDesktop; status: DesktopStatus | null
   return (
     <Row title="Updates" body={body}>
       {u?.ready ? (
-        <Button size="sm" onClick={() => void d.installUpdate().catch((e: unknown) => toast(e instanceof Error ? e.message : 'Could not install update.', 'error'))}>
+        <Button
+          size="sm"
+          loading={installing}
+          onClick={async () => {
+            const running = status?.runningRuns ?? 0;
+            if (running > 0) {
+              const ok = await confirm({
+                title: `Restart to update to ${u.version}?`,
+                body: `${running === 1 ? 'The task' : `The ${running} tasks`} running on this computer will be stopped.`,
+                confirmLabel: 'Restart & update',
+              });
+              if (!ok) return;
+            }
+            setInstalling(true);
+            try {
+              const res = await d.installUpdate();
+              if (res === 'failed') toast(sentence(u.error ?? 'Could not install update.'), 'error');
+              else if (res === 'busy') toast('An update is already being installed.');
+            } catch (e) {
+              toast(e instanceof Error ? e.message : 'Could not install update.', 'error');
+            } finally {
+              setInstalling(false);
+            }
+          }}
+        >
           Restart & update
         </Button>
       ) : u?.downloading ? null : (
         <Button
           size="sm"
           variant="secondary"
+          loading={checking}
           onClick={async () => {
+            setChecking(true);
             try {
               const r = await d.checkUpdate();
               if (r?.ready) toast(`Version ${r.version} is ready to install.`, 'success');
@@ -463,6 +743,8 @@ function UpdateRow({ d, status }: { d: WrenDesktop; status: DesktopStatus | null
               else toast('Wren is up to date.');
             } catch (e) {
               toast((e as Error).message || 'Could not check for updates.', 'error');
+            } finally {
+              setChecking(false);
             }
           }}
         >
@@ -494,23 +776,27 @@ function noSubscribe() {
 }
 
 function Appearance() {
+  const d = useDesktop();
   const theme = useSyncExternalStore(subscribeTheme, readTheme, () => 'system');
-  const apply = (t: string) => {
+  const apply = (t: 'system' | 'light' | 'dark') => {
     try {
       localStorage.setItem('wren-theme', t);
     } catch {}
     const dark = t === 'dark' || (t === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
     document.documentElement.classList.toggle('dark', dark);
     window.dispatchEvent(new Event(THEME_EVENT));
+    void d?.setTheme?.(t);
   };
   return (
     <Section title="Appearance">
       <div className="grid grid-cols-3 gap-2 px-4 py-4" role="radiogroup" aria-label="Theme">
-        {[
-          { id: 'system', label: 'System', Icon: SunMoon },
-          { id: 'light', label: 'Light', Icon: Sun },
-          { id: 'dark', label: 'Dark', Icon: Moon },
-        ].map((o) => (
+        {(
+          [
+            { id: 'system', label: 'System', Icon: SunMoon },
+            { id: 'light', label: 'Light', Icon: Sun },
+            { id: 'dark', label: 'Dark', Icon: Moon },
+          ] as const
+        ).map((o) => (
           <button
             key={o.id}
             type="button"
@@ -535,6 +821,7 @@ function Account() {
   const router = useRouter();
   const toast = useToast();
   const confirm = useConfirm();
+  const d = useDesktop();
   const [deleting, setDeleting] = useState(false);
   return (
     <Section title="Account">
@@ -543,7 +830,7 @@ function Account() {
           View notes
         </Button>
       </Row>
-      <Row title="Sign out" body="Signs out of this browser.">
+      <Row title="Sign out" body={d ? 'Signs out of Wren on this computer.' : 'Signs out of this browser.'}>
         <Button
           size="sm"
           variant="secondary"

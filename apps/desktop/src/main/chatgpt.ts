@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { chatgptEfforts, type ModelInfo } from '@wren/core';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { clearSecret, installId, readJson, readSecret, readText, secretDigest, writeJson, writeSecret } from './config';
+import { netFetch } from './net-fetch';
 
 // "Sign in with ChatGPT" for open-source, locally hosted apps, following
 // developers.openai.com/siwc/token-sharing-open-source:
@@ -186,7 +187,7 @@ export function status(): ChatGPTStatus {
 let jwks: ReturnType<typeof createRemoteJWKSet> | undefined;
 async function verifyIdToken(idToken: string, clientId: string, nonce: string | null) {
   if (!jwks) {
-    const conf = (await (await fetch(`${ISSUER}/.well-known/openid-configuration`, { signal: AbortSignal.timeout(15_000) })).json()) as { jwks_uri: string };
+    const conf = (await (await netFetch(`${ISSUER}/.well-known/openid-configuration`, { signal: AbortSignal.timeout(15_000) })).json()) as { jwks_uri: string };
     jwks = createRemoteJWKSet(new URL(conf.jwks_uri));
   }
   const { payload } = await jwtVerify(idToken, jwks, { issuer: ISSUER, audience: clientId });
@@ -329,7 +330,7 @@ export async function signIn(opts: { forceConsent?: boolean } = {}): Promise<Cha
 }
 
 async function tokenRequest(form: Record<string, string>) {
-  const res = await fetch(TOKEN, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(form), signal: AbortSignal.timeout(15_000) });
+  const res = await netFetch(TOKEN, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(form), signal: AbortSignal.timeout(15_000) });
   const j = (await res.json().catch(() => ({}))) as Record<string, string>;
   if (!res.ok) {
     const e = new Error(j.error_description ?? j.error ?? `Token request failed (${res.status})`) as Error & { code?: string };
@@ -399,9 +400,9 @@ export async function signOut(): Promise<{ revoked: boolean; cleared: boolean; r
   let revoked = false;
   if (r?.refresh_token) {
     try {
-      const conf = (await (await fetch(`${ISSUER}/.well-known/openid-configuration`, { signal: AbortSignal.timeout(15_000) })).json()) as { revocation_endpoint?: string };
+      const conf = (await (await netFetch(`${ISSUER}/.well-known/openid-configuration`, { signal: AbortSignal.timeout(15_000) })).json()) as { revocation_endpoint?: string };
       if (conf.revocation_endpoint) {
-        const res = await fetch(conf.revocation_endpoint, {
+        const res = await netFetch(conf.revocation_endpoint, {
           method: 'POST',
           headers: { 'content-type': 'application/x-www-form-urlencoded' },
           body: new URLSearchParams({ token: r.refresh_token, token_type_hint: 'refresh_token', client_id: r.client_id }),
@@ -420,7 +421,7 @@ export async function signOut(): Promise<{ revoked: boolean; cleared: boolean; r
 /** The models the ChatGPT plan offers, with the reasoning levels each lists. */
 export async function models(): Promise<ModelInfo[]> {
   const token = await accessToken();
-  const res = await fetch(`${RESOURCE}/models`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15_000) });
+  const res = await netFetch(`${RESOURCE}/models`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15_000) });
   if (!res.ok) return [];
   const j = (await res.json()) as { models?: { slug: string; display_name?: string; visibility?: string; supported_reasoning_levels?: unknown }[]; data?: { id: string }[] };
   if (j.models) return j.models.filter((m) => !m.visibility || m.visibility === 'list').map((m) => ({ id: m.slug, name: m.display_name ?? m.slug, ...chatgptEfforts(m) }));

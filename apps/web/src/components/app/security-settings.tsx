@@ -1,6 +1,6 @@
 'use client';
 
-import { Copy, Download, KeyRound, Mail, Smartphone } from 'lucide-react';
+import { Copy, Download, KeyRound, Lock, Mail, Smartphone } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '@/lib/client/api';
 import { enrollFlow } from '@/lib/client/enroll';
@@ -40,6 +40,7 @@ export function SecuritySettings({ section: Section, row: Row }: { section: Reac
   const [factors, setFactors] = useState<Factor[]>([]);
   const [codesLeft, setCodesLeft] = useState<{ remaining: number; total: number } | null>(null);
   const [enrolling, setEnrolling] = useState(false);
+  const [changingPw, setChangingPw] = useState(false);
   const [codes, setCodes] = useState<string[] | null>(null);
   const [emailOn, setEmailOn] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -143,6 +144,11 @@ export function SecuritySettings({ section: Section, row: Row }: { section: Reac
 
   return (
     <Section title="Security" subtitle="Two-step sign-in asks for a code after your password. Deleting your account and linking a computer ask for it again.">
+      <Row title="Password" body="Choose a new password for your Wren account.">
+        <Button size="sm" variant="secondary" onClick={async () => (await stepUp()) && setChangingPw(true)}>
+          <Lock className="h-4 w-4" aria-hidden /> Change
+        </Button>
+      </Row>
       <Row
         title="Authenticator app"
         body={
@@ -221,10 +227,64 @@ export function SecuritySettings({ section: Section, row: Row }: { section: Reac
           }}
         />
       )}
+      {changingPw && <ChangePasswordDialog onClose={() => setChangingPw(false)} />}
       <Dialog open={!!codes} onClose={() => setCodes(null)} title="Save your recovery codes" footer={<Button onClick={() => setCodes(null)}>I’ve saved them</Button>}>
         {codes && <RecoveryCodes codes={codes} />}
       </Dialog>
     </Section>
+  );
+}
+
+function ChangePasswordDialog({ onClose }: { onClose: () => void }) {
+  const toast = useToast();
+  const [password, setPassword] = useState('');
+  const [confirmPw, setConfirmPw] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    if (password.length < 8) return setError('Use at least 8 characters.');
+    if (password !== confirmPw) return setError('The two passwords don’t match.');
+    setBusy(true);
+    setError(null);
+    try {
+      await api('/api/account/password', { body: { password } });
+      toast('Password updated.', 'success');
+      onClose();
+    } catch (err) {
+      if ((err as ApiError).code !== 'step_up_required') setError((err as Error).message || 'Could not update password.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog open busy={busy} onClose={onClose} title="Change password">
+      <form onSubmit={submit} className="space-y-4">
+        <div>
+          <Label htmlFor="pw-new">New password</Label>
+          <Input id="pw-new" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" minLength={8} maxLength={200} required />
+        </div>
+        <div>
+          <Label htmlFor="pw-confirm">Confirm new password</Label>
+          <Input id="pw-confirm" type="password" value={confirmPw} onChange={(e) => setConfirmPw(e.target.value)} autoComplete="new-password" minLength={8} maxLength={200} required />
+        </div>
+        {error && (
+          <p role="alert" className="rounded-xl bg-danger-soft px-3 py-2 text-[13px] text-danger">
+            {error}
+          </p>
+        )}
+        <div className="flex justify-end gap-2">
+          <Button type="button" variant="secondary" disabled={busy} onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" loading={busy}>
+            Save password
+          </Button>
+        </div>
+      </form>
+    </Dialog>
   );
 }
 

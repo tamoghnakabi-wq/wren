@@ -6,6 +6,7 @@ import { dataDir } from '../main/config';
 import { hasSeatbelt } from '../main/sandbox';
 import { decide, effortFlag, finishEngine, spawnEngine, startApprovalBridge, stopEngine, TimelineWriter, type EngineRun } from './common';
 import { engineProgram } from './program';
+import { mapWrenMcpTool, startWrenMcpTools, WREN_MCP_TOOL_NAMES, wrenEngineNotes, type WrenMcpTools } from './wren-mcp';
 
 // Grok Build engine: drives xAI's official `grok` CLI through its documented
 // Agent Client Protocol mode (`grok agent stdio`), authenticated with the
@@ -138,7 +139,7 @@ const GROK_EFFORTS: string[] = ['none', 'minimal', 'low', 'medium', 'high', 'xhi
 const SETUP_MS = 60_000;
 const LOAD_MS = 180_000;
 
-export async function runGrokBuild(run: EngineRun, inFolders: (p: string) => boolean, hookScript: string): Promise<LoopOutcome> {
+export async function runGrokBuild(run: EngineRun, inFolders: (p: string) => boolean, hookScript: string, approveScript?: string): Promise<LoopOutcome> {
   const found = await engineProgram('grok-build', run.folders);
   if (!found) return { kind: 'failed', error: 'Grok Build isn’t installed on this computer. Install it (docs.x.ai/build), run `grok login` with your xAI account, then try again.', code: 'engine_missing', steps: 0 };
   if ('untrusted' in found) return { kind: 'failed', error: `Wren won't start Grok Build: ${found.untrusted}. Wren starts only the program its own installer put in place (docs.x.ai/build), where no agent can change it.`, code: 'engine_untrusted', steps: 0 };
@@ -151,9 +152,19 @@ export async function runGrokBuild(run: EngineRun, inFolders: (p: string) => boo
   // Wren enforces its own approvals with a per-run plugin whose PreToolUse
   // hook asks Wren; Grok's own prompts are turned off for this process so a
   // personal "always-approve" setting can't bypass Wren's policy.
+  let wrenMcp: WrenMcpTools | null = null;
   const bridge = await startApprovalBridge(async ({ tool_name, input, tool_use_id, signal }) => {
     promptWork++; // a tool is about to run
-    const m = grokHookTool(String(tool_name), input && typeof input === 'object' ? input : {});
+    const rawName = String(tool_name);
+    // Wren's own MCP tools: open/schedule enforce decide() inside wren-mcp.ts, and the others are Wren-managed.
+    const wrenMatch = wrenMcp ? /^(?:mcp__)?wren__([a-z_]+)$/.exec(rawName) : null;
+    if (wrenMatch && WREN_MCP_TOOL_NAMES.has(wrenMatch[1]!)) {
+      if (run.signal.aborted || signal.aborted) return { allow: false, message: 'Stopped by the user.' };
+      if (wrenMatch[1] === 'ask_agent' && !run.askable?.length) return { allow: false, message: 'Asking other agents isn’t available here.' };
+      if (wrenMatch[1] === 'update_goal' && !run.goal) return { allow: false, message: 'This task isn’t for one of the user’s goals.' };
+      return { allow: true };
+    }
+    const m = grokHookTool(rawName, input && typeof input === 'object' ? input : {});
     // Grok's own bookkeeping, and a sandboxed listing with no path (its working folder), need no decision,
     // but a stopped run still gets none (W-122). Without a sandbox, pathless listings still go through decide().
     if (m.internal || (m.name === 'computer.list_files' && !m.paths.length && hasSeatbelt())) return run.signal.aborted || signal.aborted ? { allow: false, message: 'Stopped by the user.' } : { allow: true };
@@ -164,6 +175,7 @@ export async function runGrokBuild(run: EngineRun, inFolders: (p: string) => boo
   let pluginDir = '';
   let proc: Awaited<ReturnType<typeof spawnEngine>>;
   try {
+    if (approveScript) wrenMcp = await startWrenMcpTools(run, writer, inFolders);
     pluginDir = join(dataDir(), 'engines', `grok-${run.runId}`);
     mkdirSync(join(pluginDir, '.claude-plugin'), { recursive: true, mode: 0o700 });
     mkdirSync(join(pluginDir, 'hooks'), { recursive: true, mode: 0o700 });
@@ -175,10 +187,11 @@ export async function runGrokBuild(run: EngineRun, inFolders: (p: string) => boo
     const effort = run.effort && GROK_EFFORTS.includes(run.effort) && effortFlag('grok-build', cli);
     if (effort) args.push(effort, run.effort!);
     args.push('--always-approve', '--plugin-dir', pluginDir, 'stdio');
-    proc = await spawnEngine('grok-build', cli, args, run, hookScript, { ELECTRON_RUN_AS_NODE: '1', WREN_APPROVAL_URL: bridge.url, WREN_APPROVAL_TOKEN: bridge.token }, [pluginDir]);
+    proc = await spawnEngine('grok-build', cli, args, run, hookScript, { ELECTRON_RUN_AS_NODE: '1', WREN_APPROVAL_URL: bridge.url, WREN_APPROVAL_TOKEN: bridge.token }, wrenMcp ? [pluginDir, wrenMcp.privateDir] : [pluginDir]);
   } catch (e) {
     // Setup failed (a folder, a file, starting Grok): nothing is left behind (W-137).
     attempt(() => bridge.close());
+    wrenMcp?.close();
     if (pluginDir) attempt(() => rmSync(pluginDir, { recursive: true, force: true }));
     throw e;
   }
@@ -194,6 +207,7 @@ export async function runGrokBuild(run: EngineRun, inFolders: (p: string) => boo
   // until the load has answered.
   let replayingUntil: number | null = null;
   let promptWork = 0; // what the current prompt has done so far (replies, tool calls, plans, permission requests)
+  let lastAgentText = '';
   // Every request ends (W-116): with Grok's answer, or when Grok exits or can't be written to, when the
   // user stops the run, or when a setup step gets no answer in time. Otherwise a run would wait forever,
   // holding its lease and one of the computer's three run slots.
@@ -250,16 +264,31 @@ export async function runGrokBuild(run: EngineRun, inFolders: (p: string) => boo
           const kind = u.sessionUpdate as string;
           if (kind === 'agent_message_chunk') {
             const c = u.content as { type?: string; text?: string };
-            if (c?.type === 'text') await writer.textDelta(c.text ?? '');
+            if (c?.type === 'text') {
+              await writer.textDelta(c.text ?? '');
+              if (writer.currentText) lastAgentText = writer.currentText;
+            }
           } else if (kind === 'tool_call') {
             steps++;
-            const t = toolFor(u as never);
-            await writer.toolStart(String(u.toolCallId), t.name, (u.rawInput as Record<string, unknown>) ?? t.args, String(u.title ?? t.name));
+            const rawInput = (u.rawInput as Record<string, unknown>) ?? {};
+            const wrenMatch = wrenMcp ? /(?:mcp__)?wren__([a-z_]+)/.exec(String(u.title ?? '')) : null;
+            const mapped = wrenMatch ? mapWrenMcpTool(wrenMatch[1]!, rawInput) : null;
+            const t = mapped ? { name: mapped.name, args: mapped.args } : toolFor(u as never);
+            await writer.toolStart(String(u.toolCallId), t.name, mapped ? mapped.args : (u.rawInput as Record<string, unknown>) ?? t.args, mapped ? mapped.title : String(u.title ?? t.name));
             // A call can arrive already finished; without an update to follow, it would spin forever.
-            if (u.status === 'completed' || u.status === 'failed') await writer.toolEnd(String(u.toolCallId), toolOutput(u), u.status === 'failed');
+            if (u.status === 'completed' || u.status === 'failed') {
+              const out = toolOutput(u);
+              const page = u.status !== 'failed' && t.name === 'task.show_page' ? /\(page ([0-9a-f-]{36})\)/.exec(out)?.[1] : undefined;
+              await writer.toolEnd(String(u.toolCallId), out, u.status === 'failed', page && wrenMcp?.shownPages.has(page) ? { page } : undefined);
+            }
           } else if (kind === 'tool_call_update') {
             const status = u.status as string;
-            if (status === 'completed' || status === 'failed') await writer.toolEnd(String(u.toolCallId), toolOutput(u), status === 'failed');
+            if (status === 'completed' || status === 'failed') {
+              const out = toolOutput(u);
+              const id = String(u.toolCallId);
+              const page = status !== 'failed' && writer.tools?.get(id)?.data.name === 'task.show_page' ? /\(page ([0-9a-f-]{36})\)/.exec(out)?.[1] : undefined;
+              await writer.toolEnd(id, out, status === 'failed', page && wrenMcp?.shownPages.has(page) ? { page } : undefined);
+            }
           } else if (kind === 'plan') {
             const entries = (u.entries as { content: string; status: string }[]) ?? [];
             await run.store.append('plan', { items: entries.map((e) => ({ text: e.content, status: e.status === 'completed' ? 'done' : e.status === 'in_progress' ? 'in_progress' : 'pending' })) }, 'done');
@@ -283,11 +312,12 @@ export async function runGrokBuild(run: EngineRun, inFolders: (p: string) => boo
   });
 
   let sessionId = '';
+  let abortTimer: NodeJS.Timeout | undefined;
   const onAbort = () => {
     if (sessionId) send({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId } });
     // Grok normally ends the turn itself; if it doesn't (or it's still starting), stop it, and whatever
     // it was asked ends with it.
-    setTimeout(() => void stopEngine(proc).finally(() => failAll(new Error('Stopped by the user.'))), 3000);
+    abortTimer = setTimeout(() => void stopEngine(proc).finally(() => failAll(new Error('Stopped by the user.'))), 3000);
   };
   run.signal.addEventListener('abort', onAbort, { once: true });
   if (run.signal.aborted) {
@@ -301,10 +331,14 @@ export async function runGrokBuild(run: EngineRun, inFolders: (p: string) => boo
     const methods = new Set(((init.authMethods ?? []) as { id: string }[]).map((m) => m.id));
     if (!methods.has('cached_token')) throw new Error('Grok Build is not signed in. Run `grok login` in a terminal.');
     await request('authenticate', { methodId: 'cached_token', _meta: { headless: true } }, SETUP_MS);
+    const mcpServers =
+      wrenMcp && approveScript
+        ? [{ name: 'wren', command: process.execPath, args: [approveScript], env: Object.entries(wrenMcp.serverEnv).map(([name, value]) => ({ name, value })) }]
+        : [];
     if (run.resumeId) {
       try {
         // Replaying a long conversation takes longer than the other steps.
-        await request('session/load', { sessionId: run.resumeId, cwd: run.cwd, mcpServers: [] }, LOAD_MS);
+        await request('session/load', { sessionId: run.resumeId, cwd: run.cwd, mcpServers }, LOAD_MS);
         sessionId = run.resumeId;
       } catch (e) {
         if (gone) throw e; // Grok itself stopped or hung, rather than not knowing that session
@@ -312,11 +346,13 @@ export async function runGrokBuild(run: EngineRun, inFolders: (p: string) => boo
       }
     }
     if (!sessionId) {
-      const s = await request('session/new', { cwd: run.cwd, mcpServers: [] }, SETUP_MS);
+      const s = await request('session/new', { cwd: run.cwd, mcpServers }, SETUP_MS);
       sessionId = String(s.sessionId);
       await run.saveResumeId(sessionId);
     }
-    const prompt = `${run.instructions ? `Instructions from the user for you as the agent "${run.agentName}": ${run.instructions}\n\n` : ''}${run.prompt}`;
+    const extraNotes = [...(!run.allow.shell ? ['Terminal access is turned off on this computer.'] : []), ...wrenEngineNotes(run, !!wrenMcp)];
+    const header = [run.instructions ? `Instructions from the user for you as the agent "${run.agentName}": ${run.instructions}` : '', ...extraNotes].filter(Boolean).join('\n');
+    const prompt = `${header ? `${header}\n\n` : ''}${run.prompt}`;
     // Attached images as ACP image blocks. Grok 1.0.46 reads them though it reports promptCapabilities.image
     // false (checked); a version that refuses them gets the prompt again without them, and is told why.
     const images = (run.images ?? []).map((i) => ({ type: 'image', mimeType: i.mime, data: i.data }));
@@ -333,7 +369,7 @@ export async function runGrokBuild(run: EngineRun, inFolders: (p: string) => boo
     }
     await new Promise((r) => setTimeout(r, 300));
     await chain;
-    const finalText = writer.currentText;
+    const finalText = writer.currentText || lastAgentText;
     await writer.endMessage();
     if (run.signal.aborted || res.stopReason === 'cancelled') return { kind: 'cancelled', steps };
     if (res.stopReason === 'refusal') return { kind: 'completed', result: 'Grok declined to continue this task.', steps };
@@ -351,8 +387,10 @@ export async function runGrokBuild(run: EngineRun, inFolders: (p: string) => boo
     const hint = /login|auth|token|401/i.test(msg + stderr) ? ' Open a terminal and run `grok login` with your xAI account.' : '';
     return { kind: 'failed', error: `Grok Build: ${msg}${hint}`.slice(0, 1500), code: 'engine_error', steps };
   } finally {
+    if (abortTimer) clearTimeout(abortTimer);
     // Each step on its own, so one failing can't skip the others (W-137).
     attempt(() => bridge.close());
+    wrenMcp?.close();
     attempt(() => rmSync(pluginDir, { recursive: true, force: true }));
     run.signal.removeEventListener('abort', onAbort);
     attempt(() => rl.close());

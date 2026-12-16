@@ -49,6 +49,20 @@ describe('the menu bar', () => {
     expect(items(win[4])).toEqual(['Check for Updates…', 'What’s New…', 'separator', 'about']);
   });
 
+  it('adds New Task, History navigation, and Show Wren when wired', () => {
+    const onNewTask = vi.fn();
+    const onNavigate = vi.fn();
+    const onShow = vi.fn();
+    const mac = menuTemplate({ platform: 'darwin', appName: 'Wren', update: { available: false }, onUpdate: noop, onSettings: noop, onNewTask, onNavigate, onShow });
+    expect(mac.map((m) => m.label ?? m.role)).toEqual(['Wren', 'File', 'editMenu', 'viewMenu', 'History', 'Window']);
+    ((mac[1].submenu as MenuItemConstructorOptions[]).find((i) => i.id === 'new-task')!.click as () => void)();
+    ((mac[4].submenu as MenuItemConstructorOptions[]).find((i) => i.id === 'back')!.click as () => void)();
+    ((mac[5].submenu as MenuItemConstructorOptions[]).find((i) => i.id === 'show')!.click as () => void)();
+    expect(onNewTask).toHaveBeenCalledOnce();
+    expect(onNavigate).toHaveBeenCalledWith('back');
+    expect(onShow).toHaveBeenCalledOnce();
+  });
+
   it('the update item follows the update: check, downloading (can\'t be chosen), restart to update', () => {
     expect(updateMenuItem({ available: false })).toEqual({ label: 'Check for Updates…', enabled: true });
     expect(updateMenuItem({ available: false, error: 'Update check failed (503)' })).toEqual({ label: 'Check for Updates…', enabled: true });

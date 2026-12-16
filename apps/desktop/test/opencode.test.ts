@@ -181,6 +181,7 @@ describe('OpenCode engine', () => {
     expect(h.extraEnv.OPENCODE_DISABLE_AUTOUPDATE).toBe('1');
     expect(JSON.parse(h.extraEnv.OPENCODE_CONFIG_CONTENT!)).toEqual(JSON.parse(openCodeConfigContent(false)));
     expect(JSON.parse(h.extraEnv.OPENCODE_CONFIG_CONTENT!).permission).toMatchObject({ '*': 'ask', bash: 'deny', external_directory: 'deny' });
+    expect(JSON.parse(openCodeConfigContent(true, true)).permission).toMatchObject({ bash: 'ask', external_directory: 'ask' });
   });
 
   it('ignores replayed session history on session/load and falls back to session/new when missing', async () => {

@@ -76,7 +76,7 @@ export function shortcutList(mac: boolean, inApp: boolean): { group: string; key
     { group: 'Anywhere', keys: `${m}\\`, what: 'Collapse or expand the sidebar' },
     ...(inApp
       ? [
-          { group: 'Anywhere', keys: `${m}1 – ${m}9`, what: 'Open an active task (as listed in the sidebar)' },
+          { group: 'Anywhere', keys: `${m}1 – ${m}6`, what: 'Open an active task (as listed in the sidebar)' },
           { group: 'Anywhere', keys: `${m}[  ${m}]`, what: 'Back, forward' },
         ]
       : []),

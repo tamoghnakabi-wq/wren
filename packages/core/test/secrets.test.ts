@@ -61,7 +61,7 @@ describe('blanking secrets out', () => {
   });
 
   it('blocks extended loader/shell/TLS reserved names and NUL values (0.1.58)', () => {
-    for (const n of ['COMSPEC', 'NODE_TLS_REJECT_UNAUTHORIZED', 'OPENSSL_CONF', 'RIPGREP_CONFIG_PATH', 'CURL_HOME', 'PERL5OPT']) {
+    for (const n of ['COMSPEC', 'NODE_TLS_REJECT_UNAUTHORIZED', 'OPENSSL_CONF', 'RIPGREP_CONFIG_PATH', 'CURL_HOME', 'PERL5OPT', 'OPENCODE_CONFIG_CONTENT', 'OPENCODE_API_KEY']) {
       expect(secretNameProblem(n), n).toMatch(/something else/);
     }
     expect(taskSecretEnv({ GOOD_KEY: 'abc\0def', OK_KEY: 'clean' })).toEqual({ OK_KEY: 'clean' });

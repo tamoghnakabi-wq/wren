@@ -1,7 +1,7 @@
 'use client';
 
 import { usePathname, useRouter } from 'next/navigation';
-import { Archive, CalendarClock, CornerDownLeft, FolderOpen, Forward, Gauge, Home, Inbox, Keyboard, LayoutGrid, ListChecks, MessageSquare, Pause, Plug, Plus, Search, Settings, Sparkles, Square, Target, type LucideIcon } from 'lucide-react';
+import { Archive, CalendarClock, CornerDownLeft, FolderOpen, Forward, Gauge, Home, Inbox, Keyboard, LayoutGrid, ListChecks, MessageSquare, Pause, Play, Plug, Plus, Search, Settings, Sparkles, Square, Target, type LucideIcon } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AgentAvatar } from '../agent-avatar';
 import { cx, Spinner, timeAgo } from '../ui';
@@ -68,13 +68,14 @@ const PAGES: { href: string; label: string; icon: LucideIcon; words?: string }[]
 
 /** An action the palette asks the open task's page to do (it acts only on its own task). */
 export const TASK_ACTION_EVENT = 'wren:task-action';
-export type TaskAction = 'stop' | 'pause' | 'archive' | 'handoff';
+export type TaskAction = 'stop' | 'pause' | 'resume' | 'archive' | 'handoff';
 
 /** Actions for the open task (its page decides whether each applies). */
 const TASK_ACTIONS: { action: TaskAction; label: string; icon: LucideIcon; words: string }[] = [
   { action: 'stop', label: 'Stop this task', icon: Square, words: 'cancel end' },
   { action: 'pause', label: 'Pause this task', icon: Pause, words: 'hold' },
-  { action: 'archive', label: 'Archive this task', icon: Archive, words: 'hide' },
+  { action: 'resume', label: 'Resume this task', icon: Play, words: 'continue unpause start' },
+  { action: 'archive', label: 'Archive or unarchive this task', icon: Archive, words: 'hide restore unarchive' },
   { action: 'handoff', label: 'Carry on with another agent', icon: Forward, words: 'hand off switch move' },
 ];
 
@@ -188,6 +189,7 @@ function Palette({ onClose }: { onClose: () => void }) {
         a === 'archive' ||
         (a === 'stop' && taskStatus !== 'ended') ||
         (a === 'pause' && (taskStatus === 'queued' || taskStatus === 'running')) ||
+        (a === 'resume' && taskStatus === 'paused') ||
         (a === 'handoff' && taskStatus !== 'queued' && taskStatus !== 'running');
       for (const t of TASK_ACTIONS.filter((x) => fits(x.action) && (!query || matches(x.label, x.words))))
         out.push({ key: `x${t.action}`, group: 'This task', title: <Marked text={t.label} words={words} />, lead: <Icon icon={t.icon} />, run: () => window.dispatchEvent(new CustomEvent(TASK_ACTION_EVENT, { detail: { id: taskId, action: t.action } })) });

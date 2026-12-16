@@ -12,6 +12,7 @@ import { AGENT_COLORS, AgentAvatar } from '../agent-avatar';
 import { CHARACTER_KEYS, CHARACTERS, characterFor, MOOD_LABEL, type CharacterKey, type Mood } from '@/lib/characters';
 import { AgentCharacter } from '../agent-character';
 import { Badge, Card, cx, Input, Label, Select, Skeleton, Spinner, Switch, Textarea } from '../ui';
+import { AppLogo } from './app-logo';
 import { useApp } from './provider';
 
 export interface AgentDraft {
@@ -92,6 +93,7 @@ export function AgentForm({ draft, onChange, selfId }: { draft: AgentDraft; onCh
   const others = agents.filter((a) => a.id !== selfId);
   const set = <K extends keyof AgentDraft>(k: K, v: AgentDraft[K]) => onChange({ ...draft, [k]: v });
   const src = sourceInfo(draft.model.source);
+  const isEngine = src?.id === 'claude-code' || src?.id === 'codex' || src?.id === 'grok-build' || src?.id === 'opencode';
   const connections = useLive<Connection>({ table: 'connections', eq: { user_id: userId } });
   const mcp = connections.rows.filter((c) => c.provider === 'mcp');
 
@@ -154,17 +156,22 @@ export function AgentForm({ draft, onChange, selfId }: { draft: AgentDraft; onCh
 
       <section>
         <h3 className="mb-1 text-base font-semibold">Tools</h3>
-        <p className="mb-3 text-[13px] text-muted">What the agent is allowed to use.</p>
+        <p className="mb-3 text-[13px] text-muted">
+          {isEngine
+            ? `${src.label} uses its own built-in file, terminal, and web tools (controlled by This computer permissions in Settings), plus Wren’s Memory, Playbook, Pages, Secrets, and Schedules.`
+            : 'What the agent is allowed to use.'}
+        </p>
         <Card className="divide-y divide-border">
-          {TOOLS.filter((t) => !t.desktopOnly || draft.runtime === 'desktop').map((t) => (
-            <div key={t.key} className="flex items-center gap-3 px-4 py-3">
-              <div className="flex-1">
-                <p className="text-sm font-medium">{t.title}</p>
-                <p className="text-[12.5px] text-muted">{t.body}</p>
+          {!isEngine &&
+            TOOLS.filter((t) => !t.desktopOnly || draft.runtime === 'desktop').map((t) => (
+              <div key={t.key} className="flex items-center gap-3 px-4 py-3">
+                <div className="flex-1">
+                  <p className="text-sm font-medium">{t.title}</p>
+                  <p className="text-[12.5px] text-muted">{t.body}</p>
+                </div>
+                <Switch label={t.title} checked={!!draft.tools[t.key]} onChange={(v) => set('tools', { ...draft.tools, [t.key]: v })} />
               </div>
-              <Switch label={t.title} checked={!!draft.tools[t.key]} onChange={(v) => set('tools', { ...draft.tools, [t.key]: v })} />
-            </div>
-          ))}
+            ))}
           <div className="flex items-center gap-3 px-4 py-3">
             <div className="flex-1">
               <p className="text-sm font-medium">Memory</p>
@@ -172,19 +179,20 @@ export function AgentForm({ draft, onChange, selfId }: { draft: AgentDraft; onCh
             </div>
             <Switch label="Memory" checked={draft.memoryEnabled} onChange={(v) => onChange({ ...draft, memoryEnabled: v, tools: { ...draft.tools, memory: v } })} />
           </div>
-          {mcp.map((c) => (
-            <div key={c.id} className="flex items-center gap-3 px-4 py-3">
-              <div className="flex-1">
-                <p className="text-sm font-medium">{c.label}</p>
-                <p className="text-[12.5px] text-muted">Connected MCP server · {Array.isArray(c.config.tools) ? c.config.tools.length : 0} tools</p>
+          {!isEngine &&
+            mcp.map((c) => (
+              <div key={c.id} className="flex items-center gap-3 px-4 py-3">
+                <div className="flex-1">
+                  <p className="text-sm font-medium">{c.label}</p>
+                  <p className="text-[12.5px] text-muted">Connected MCP server · {Array.isArray(c.config.tools) ? c.config.tools.length : 0} tools</p>
+                </div>
+                <Switch
+                  label={c.label}
+                  checked={draft.tools.mcp.includes(c.id)}
+                  onChange={(v) => set('tools', { ...draft.tools, mcp: v ? [...draft.tools.mcp, c.id] : draft.tools.mcp.filter((x) => x !== c.id) })}
+                />
               </div>
-              <Switch
-                label={c.label}
-                checked={draft.tools.mcp.includes(c.id)}
-                onChange={(v) => set('tools', { ...draft.tools, mcp: v ? [...draft.tools.mcp, c.id] : draft.tools.mcp.filter((x) => x !== c.id) })}
-              />
-            </div>
-          ))}
+            ))}
         </Card>
       </section>
 
@@ -247,12 +255,24 @@ function engineCapOf(d: Pick<Device, 'capabilities'>, s: string) {
   return s === 'claude-code' ? d.capabilities?.claudeCode : s === 'codex' ? d.capabilities?.codex : s === 'grok-build' ? d.capabilities?.grokBuild : s === 'opencode' ? d.capabilities?.opencode : undefined;
 }
 
+function dedupeModels<T extends { id: string }>(list: T[]): T[] {
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const m of list) {
+    if (seen.has(m.id)) continue;
+    seen.add(m.id);
+    out.push(m);
+  }
+  return out;
+}
+
 function ModelPicker({ draft, onChange, connections, loadingConnections }: { draft: AgentDraft; onChange: (d: AgentDraft) => void; connections: Connection[]; loadingConnections: boolean }) {
   const { devices, desktop: desk, profile, flags } = useApp();
   const source = draft.model.source;
   const keyFor = (p: string) => connections.find((c) => c.provider === p && c.kind === 'model');
-  const chatgptModels = useMemo(() => devices.flatMap((d) => d.capabilities?.chatgpt?.models ?? []), [devices]);
-  const localModels = useMemo(() => devices.flatMap((d) => d.capabilities?.local?.models ?? []), [devices]);
+  const keysForSource = useMemo(() => connections.filter((c) => c.provider === source && c.kind === 'model' && c.status !== 'disabled'), [connections, source]);
+  const chatgptModels = useMemo(() => dedupeModels(devices.flatMap((d) => d.capabilities?.chatgpt?.models ?? [])), [devices]);
+  const localModels = useMemo(() => dedupeModels(devices.flatMap((d) => d.capabilities?.local?.models ?? [])), [devices]);
   const anyDevice = devices.length > 0;
   const engine = source === 'claude-code' || source === 'codex' || source === 'grok-build' || source === 'opencode';
   // CLI engines: the models each computer's CLI lists for the user's account.
@@ -278,7 +298,7 @@ function ModelPicker({ draft, onChange, connections, loadingConnections }: { dra
   useEffect(() => {
     if (!fetchKey) return;
     let cancel = false;
-    const params = new URLSearchParams({ source: source === 'openai' && !keyFor('openai') ? 'openai' : source });
+    const params = new URLSearchParams({ source });
     if (draft.model.connectionId) params.set('connectionId', draft.model.connectionId);
     const wantApi = source !== 'openai' || keyFor('openai');
     (wantApi ? api<{ models: ModelChoice[]; error?: string; needsConnection?: boolean }>(`/api/models?${params}`) : Promise.resolve({ models: [] as ModelChoice[], needsConnection: true, error: undefined }))
@@ -373,6 +393,7 @@ function ModelPicker({ draft, onChange, connections, loadingConnections }: { dra
                 className={cx('relative rounded-2xl border p-3.5 text-left transition', source === s.id ? 'border-text bg-surface shadow-card' : 'border-border hover:border-border-strong')}
               >
                 <span className="flex items-center gap-2">
+                  {(s.id === 'claude-code' || s.id === 'codex' || s.id === 'grok-build' || s.id === 'opencode') && <AppLogo app={s.id} className="h-4 w-4 shrink-0 text-text" />}
                   <span className="text-sm font-semibold">{s.label}</span>
                   {s.usesSubscription && <Badge tone="brand">Plan</Badge>}
                 </span>
@@ -401,8 +422,21 @@ function ModelPicker({ draft, onChange, connections, loadingConnections }: { dra
                 Current preference: <b className="text-text">{profile?.settings?.openaiAccess === 'api' ? 'API key' : 'ChatGPT plan'}</b> — <Link href="/app/settings#model-access" className="underline">change</Link>.
               </>
             )}
-            {desk && source === 'openai' && !desk.chatgpt.signedIn && ' Sign in with ChatGPT in Settings on this computer.'}
+            {desk && source === 'openai' && profile?.settings?.openaiAccess !== 'api' && !desk.chatgpt.signedIn && ' Sign in with ChatGPT in Settings on this computer.'}
           </span>
+        </div>
+      )}
+      {source && !creditsOff && keysForSource.length > 1 && (
+        <div>
+          <Label htmlFor="agent-key">API key</Label>
+          <Select id="agent-key" value={draft.model.connectionId ?? ''} onChange={(e) => onChange({ ...draft, model: { ...draft.model, connectionId: e.target.value || undefined } })}>
+            <option value="">Default ({keysForSource[0]!.label})</option>
+            {keysForSource.map((k) => (
+              <option key={k.id} value={k.id}>
+                {k.label}
+              </option>
+            ))}
+          </Select>
         </div>
       )}
       {source && !creditsOff && (

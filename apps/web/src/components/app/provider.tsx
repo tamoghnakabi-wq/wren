@@ -1,6 +1,6 @@
 'use client';
 
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useLive } from '@/lib/client/live';
 import { desktop, type DesktopStatus } from '@/lib/client/desktop';
 import { safeNext } from '@/lib/next-path';
@@ -62,6 +62,15 @@ export function AppProvider({ userId, email, children }: { userId: string; email
     fetch('/api/account/settings', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(tz && tz !== 'UTC' ? { timezone: tz, settings: { tzChecked: true } } : { settings: { tzChecked: true } }) }).catch(() => {});
   }, [prof]);
 
+  // Mark account onboarded once the user has an agent or task (fixes profiles.onboarded_at staying null).
+  const onboardMarked = useRef(false);
+  useEffect(() => {
+    if (onboardMarked.current || !prof || prof.onboarded_at) return;
+    if (!agents.rows.length && !active.rows.length) return;
+    onboardMarked.current = true;
+    fetch('/api/account/settings', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ onboarded: true }) }).catch(() => {});
+  }, [prof, agents.rows.length, active.rows.length]);
+
   useEffect(() => {
     const d = desktop();
     if (!d) return;
@@ -69,18 +78,51 @@ export function AppProvider({ userId, email, children }: { userId: string; email
     return d.onStatus(setDesk);
   }, []);
 
-  // Native notifications inside the desktop app for new in-app notifications.
+  // Native notifications inside the desktop app for every newly arrived unread notification
+  // when the window is hidden or unfocused, respecting notification preferences and deduplicating approvals.
+  const seenNotifIds = useRef<Set<string> | null>(null);
   useEffect(() => {
-    const latest = notifications.rows[0];
-    if (!latest || latest.read_at || !desktop()) return;
-    if (Date.now() - new Date(latest.created_at).getTime() > 15000) return;
-    if (typeof Notification !== 'undefined' && Notification.permission === 'granted' && document.visibilityState !== 'visible') {
-      const n = new Notification(latest.title, { body: latest.body, tag: latest.id });
-      n.onclick = () => {
-        if (latest.url) window.location.assign(safeNext(latest.url, '/app'));
-      };
+    if (notifications.loading) return;
+    if (seenNotifIds.current === null) {
+      seenNotifIds.current = new Set(notifications.rows.map((n) => n.id));
+      return;
     }
-  }, [notifications.rows]);
+    const d = desktop();
+    const settings = prof?.settings;
+    const now = Date.now();
+    for (const n of notifications.rows) {
+      if (seenNotifIds.current.has(n.id)) continue;
+      seenNotifIds.current.add(n.id);
+      if (!d || n.read_at) continue;
+      if (now - new Date(n.created_at).getTime() > 60_000) continue;
+      if (n.kind === 'run_completed' && settings?.notifyOnComplete === false) continue;
+      if (n.kind === 'approval' && settings?.notifyOnApproval === false) continue;
+      if (document.visibilityState === 'visible' && document.hasFocus()) continue;
+      const approvalId = n.kind === 'approval' && n.url ? /[?&]approval=([0-9a-f-]{36})/i.exec(n.url)?.[1] : undefined;
+      const tag = approvalId ? `approval-${approvalId}` : n.id;
+      if (d.notify) {
+        void d.notify({ title: n.title, body: n.body, url: n.url ?? undefined, tag });
+      } else if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+        const native = new Notification(n.title, { body: n.body, tag });
+        native.onclick = () => {
+          if (n.url) window.location.assign(safeNext(n.url, '/app'));
+        };
+      }
+    }
+  }, [notifications.loading, notifications.rows, prof?.settings]);
+
+  // Sync unread inbox count (approvals + unread notifications) to Dock/taskbar badge and PWA app badge.
+  const inboxCount = approvals.rows.length + notifications.rows.filter((n) => !n.read_at).length;
+  useEffect(() => {
+    const d = desktop();
+    if (d?.setBadge) {
+      void d.setBadge(inboxCount);
+      return;
+    }
+    const nav = navigator as Navigator & { setAppBadge?: (n?: number) => Promise<void>; clearAppBadge?: () => Promise<void> };
+    if (inboxCount > 0) void nav.setAppBadge?.(inboxCount).catch(() => {});
+    else void nav.clearAppBadge?.().catch(() => {});
+  }, [inboxCount]);
 
   const value = useMemo<AppState>(
     () => ({

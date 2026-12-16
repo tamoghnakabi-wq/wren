@@ -463,9 +463,9 @@ describe('narrower rules after the fix review (0.1.50)', () => {
       expect(mac(c).risk, c).toBe('critical');
     }
   });
-  it("treats a project's .vercel, .docker, .codex and .grok as settings inside the sandbox only", () => {
-    for (const c of ['cat .vercel/project.json', 'ls .docker', 'cat .codex/config.toml']) expect(['low', 'medium'], c).toContain(mac(c).risk);
-    for (const c of ['cat ~/.vercel/auth.json', 'cat $HOME/.docker/config.json', 'cat /Users/me/.codex/auth.json', 'cat .vercel/../.env']) expect(mac(c).risk, c).toBe('critical');
+  it("treats a project's .vercel, .docker, .codex, .grok and .opencode as settings inside the sandbox only", () => {
+    for (const c of ['cat .vercel/project.json', 'ls .docker', 'cat .codex/config.toml', 'cat .opencode/opencode.json']) expect(['low', 'medium'], c).toContain(mac(c).risk);
+    for (const c of ['cat ~/.vercel/auth.json', 'cat $HOME/.docker/config.json', 'cat /Users/me/.codex/auth.json', 'cat ~/.opencode/auth.json', 'cat ~/.config/opencode/opencode.json', 'cat ~/.local/share/opencode/auth.json', 'cat .vercel/../.env']) expect(mac(c).risk, c).toBe('critical');
     expect(win('cat .vercel/project.json').risk).toBe('critical');
   });
   it('reads Windows paths with backslashes, and POSIX backslashes as escapes', () => {

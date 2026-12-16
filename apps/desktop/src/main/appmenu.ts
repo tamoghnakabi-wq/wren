@@ -12,7 +12,17 @@ export function updateMenuItem(u: UpdateState): { label: string; enabled: boolea
   return { label: 'Check for Updates…', enabled: true };
 }
 
-export function menuTemplate(o: { platform: NodeJS.Platform; appName: string; update: UpdateState; onUpdate: () => void; onSettings: () => void; onWhatsNew?: () => void }): MenuItemConstructorOptions[] {
+export function menuTemplate(o: {
+  platform: NodeJS.Platform;
+  appName: string;
+  update: UpdateState;
+  onUpdate: () => void;
+  onSettings: () => void;
+  onWhatsNew?: () => void;
+  onNewTask?: () => void;
+  onNavigate?: (dir: 'back' | 'forward') => void;
+  onShow?: () => void;
+}): MenuItemConstructorOptions[] {
   // Wren updates itself on macOS and Windows only.
   const updates = o.platform === 'darwin' || o.platform === 'win32';
   const u = updateMenuItem(o.update);
@@ -20,19 +30,39 @@ export function menuTemplate(o: { platform: NodeJS.Platform; appName: string; up
   const whatsNew: MenuItemConstructorOptions[] = o.onWhatsNew ? [{ id: 'whats-new', label: 'What’s New…', click: () => o.onWhatsNew!() }] : [];
   const settings: MenuItemConstructorOptions = { id: 'settings', label: 'Settings…', accelerator: 'CmdOrCtrl+,', click: () => o.onSettings() };
   const sep: MenuItemConstructorOptions = { type: 'separator' };
+  const newTask: MenuItemConstructorOptions[] = o.onNewTask ? [{ id: 'new-task', label: 'New Task', accelerator: 'CmdOrCtrl+N', click: () => o.onNewTask!() }] : [];
+  const navMenu: MenuItemConstructorOptions[] = o.onNavigate
+    ? [
+        {
+          label: 'History',
+          submenu: [
+            { id: 'back', label: 'Back', accelerator: o.platform === 'darwin' ? 'Cmd+[' : 'Alt+Left', click: () => o.onNavigate!('back') },
+            { id: 'forward', label: 'Forward', accelerator: o.platform === 'darwin' ? 'Cmd+]' : 'Alt+Right', click: () => o.onNavigate!('forward') },
+          ],
+        },
+      ]
+    : [];
   if (o.platform === 'darwin') {
+    const fileMenu: MenuItemConstructorOptions = newTask.length
+      ? { label: 'File', submenu: [...newTask, sep, { role: 'close' }] }
+      : { role: 'fileMenu' };
+    const windowMenu: MenuItemConstructorOptions = o.onShow
+      ? { label: 'Window', role: 'windowMenu', submenu: [{ role: 'minimize' }, { role: 'zoom' }, sep, { id: 'show', label: `Show ${o.appName}`, click: () => o.onShow!() }, sep, { role: 'front' }] }
+      : { role: 'windowMenu' };
     return [
       { label: o.appName, submenu: [{ role: 'about' }, ...update, ...whatsNew, sep, settings, sep, { role: 'services' }, sep, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, sep, { role: 'quit' }] },
-      { role: 'fileMenu' },
+      fileMenu,
       { role: 'editMenu' },
       { role: 'viewMenu' },
-      { role: 'windowMenu' },
+      ...navMenu,
+      windowMenu,
     ];
   }
   return [
-    { label: 'File', submenu: [settings, sep, { role: 'quit' }] },
+    { label: 'File', submenu: [...newTask, ...(newTask.length ? [sep] : []), settings, sep, ...(o.onNewTask ? [{ role: 'close' as const }, sep] : []), { role: 'quit' }] },
     { role: 'editMenu' },
     { role: 'viewMenu' },
+    ...navMenu,
     { role: 'windowMenu' },
     { label: 'Help', submenu: [...update, ...whatsNew, ...(updates || whatsNew.length ? [sep] : []), { role: 'about' }] },
   ];

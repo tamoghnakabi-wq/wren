@@ -12,7 +12,7 @@ import { AgentAvatar } from '../agent-avatar';
 import { cx, formatBytes, useToast } from '../ui';
 import { useApp } from './provider';
 import { ChatGPTPlanBadge, useUsesChatGPTPlan } from './chatgpt-ui';
-import { ANSWER_EVENT, FILL_EVENT, type AnswerDetail } from './composer-events';
+import { ANSWER_EVENT, DROP_FILES_EVENT, FILL_EVENT, type AnswerDetail } from './composer-events';
 
 /** Sent with the text the user chose to quote from an agent's answer (the task page's composer adds it). */
 export const QUOTE_EVENT = 'wren:quote';
@@ -275,6 +275,22 @@ export function Composer({
     };
     window.addEventListener(ANSWER_EVENT, onAnswer);
     return () => window.removeEventListener(ANSWER_EVENT, onAnswer);
+  }, [sessionId, holding]);
+
+  // Files dropped anywhere on the task page are forwarded into this composer's upload queue.
+  const uploadRef = useRef<(list: File[]) => Promise<void>>(async () => {});
+  useEffect(() => {
+    uploadRef.current = upload;
+  });
+  useEffect(() => {
+    if (!sessionId) return;
+    const onDropFiles = (e: Event) => {
+      const dropped = (e as CustomEvent<File[]>).detail;
+      if (!Array.isArray(dropped) || !dropped.length || holding) return;
+      void uploadRef.current(dropped);
+    };
+    window.addEventListener(DROP_FILES_EVENT, onDropFiles);
+    return () => window.removeEventListener(DROP_FILES_EVENT, onDropFiles);
   }, [sessionId, holding]);
 
   async function send(answer?: unknown): Promise<boolean> {

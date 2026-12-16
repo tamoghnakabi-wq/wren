@@ -82,7 +82,12 @@ function sources({ home, env }: ScanInput): Source[] {
     { app: 'codex', roots: [env.CODEX_HOME?.trim() || join(home, '.codex')].flatMap((d) => [join(d, 'sessions'), join(d, 'archived_sessions')]), match: (n) => n.endsWith('.jsonl') || n.endsWith('.jsonl.zst'), kind: 'codex' },
     { app: 'grok-build', roots: [join(env.GROK_HOME?.trim() || join(home, '.grok'), 'sessions')], match: (n) => n === 'updates.jsonl', kind: 'lines' },
     { app: 'antigravity', roots: ['antigravity', 'antigravity-cli', 'antigravity-ide', 'antigravity-backup'].map((d) => join(home, '.gemini', d, 'conversations')), match: (n) => n.endsWith('.db'), kind: 'antigravity' },
-    { app: 'opencode', roots: [join(xdgData, 'opencode')], match: (n) => n === 'opencode.db', kind: 'opencode' },
+    {
+      app: 'opencode',
+      roots: [...new Set([join(xdgData, 'opencode'), ...(env.LOCALAPPDATA?.trim() ? [join(env.LOCALAPPDATA.trim(), 'opencode')] : []), ...(env.APPDATA?.trim() ? [join(env.APPDATA.trim(), 'opencode')] : [])])],
+      match: (n) => n === 'opencode.db',
+      kind: 'opencode',
+    },
   ];
 }
 
@@ -490,10 +495,18 @@ export async function scan(input: ScanInput): Promise<LocalUsageReport> {
     byApp.set(src.app, recs);
   }
   if (agNames.size) next.agNames = Object.fromEntries([...agNames.entries()].map(([k, v]) => [String(k), v]));
-  try {
-    saveCache(input.dataDir, next);
-  } catch {
-    /* the next read just starts over */
+  const prevKeys = Object.keys(cache.files);
+  const nextKeys = Object.keys(next.files);
+  const cacheDirty =
+    prevKeys.length !== nextKeys.length ||
+    nextKeys.some((k) => cache.files[k]?.stamp !== next.files[k]?.stamp) ||
+    JSON.stringify(cache.agNames ?? {}) !== JSON.stringify(next.agNames ?? {});
+  if (cacheDirty) {
+    try {
+      saveCache(input.dataDir, next);
+    } catch {
+      /* the next read just starts over */
+    }
   }
 
   // The same request seen twice (content blocks, copied history) counts once.

@@ -14,31 +14,33 @@ import { APPROVE_HELPER_MS, ASK_HELPER_MS, PAGE_HELPER_MS, postToWren, uniqueNam
 // The bridge's address and token come from Wren's private file (only this server's sandbox profile can
 // read it), never from the command line or the environment, which other processes can read (W-121).
 // Without it, every request is denied ("Wren is not reachable").
-const { url, token, askable, goal } = (() => {
+const { url, token, askable, goal, toolsOnly } = (() => {
   try {
-    return JSON.parse(readFileSync(process.env.WREN_APPROVAL_FILE ?? '', 'utf8')) as { url: string; token: string; askable?: { name: string; brain: string; about?: string }[]; goal?: boolean };
+    return JSON.parse(readFileSync(process.env.WREN_APPROVAL_FILE ?? '', 'utf8')) as { url: string; token: string; askable?: { name: string; brain: string; about?: string }[]; goal?: boolean; toolsOnly?: boolean };
   } catch {
-    return { url: '', token: '', askable: undefined, goal: false };
+    return { url: '', token: '', askable: undefined, goal: false, toolsOnly: false };
   }
 })();
 
 const server = new McpServer({ name: 'wren', version: '0.1.0' });
-server.registerTool(
-  'approve',
-  {
-    description: 'Ask Wren whether a tool call may run.',
-    inputSchema: { tool_name: z.string(), input: z.record(z.string(), z.unknown()), tool_use_id: z.string().optional() },
-  },
-  async (args, extra) => {
-    try {
-      // Claude Code taking its call back (`extra.signal`) ends the request, so Wren withdraws the approval (W-129).
-      const decision = decisionOf(await postToWren(url, token, args, { signal: extra.signal, timeoutMs: APPROVE_HELPER_MS }), args.input);
-      return { content: [{ type: 'text' as const, text: JSON.stringify(decision) }] };
-    } catch (e) {
-      return { content: [{ type: 'text' as const, text: JSON.stringify({ behavior: 'deny', message: `Wren is not reachable: ${(e as Error).message}` }) }] };
-    }
-  },
-);
+if (!toolsOnly) {
+  server.registerTool(
+    'approve',
+    {
+      description: 'Ask Wren whether a tool call may run.',
+      inputSchema: { tool_name: z.string(), input: z.record(z.string(), z.unknown()), tool_use_id: z.string().optional() },
+    },
+    async (args, extra) => {
+      try {
+        // Claude Code taking its call back (`extra.signal`) ends the request, so Wren withdraws the approval (W-129).
+        const decision = decisionOf(await postToWren(url, token, args, { signal: extra.signal, timeoutMs: APPROVE_HELPER_MS }), args.input);
+        return { content: [{ type: 'text' as const, text: JSON.stringify(decision) }] };
+      } catch (e) {
+        return { content: [{ type: 'text' as const, text: JSON.stringify({ behavior: 'deny', message: `Wren is not reachable: ${(e as Error).message}` }) }] };
+      }
+    },
+  );
+}
 
 /** Only Wren's two answers pass on to Claude Code; anything else is a refusal, never an allow. */
 function decisionOf(d: unknown, input: Record<string, unknown>): { behavior: 'allow'; updatedInput: Record<string, unknown> } | { behavior: 'deny'; message: string } {

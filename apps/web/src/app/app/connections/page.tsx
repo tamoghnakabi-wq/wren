@@ -1,12 +1,14 @@
 'use client';
 
+import Link from 'next/link';
 import { AlertCircle, CheckCircle2, Circle, Cpu, Download, ExternalLink, KeyRound, Laptop, Monitor, Plug, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { GithubMark as Github } from '@/components/brand';
+import { AppLogo } from '@/components/app/app-logo';
 import { useState } from 'react';
 import { useApp } from '@/components/app/provider';
 import { Badge, Button, ButtonLink, Card, cx, Dialog, Input, Label, PageHeader, Skeleton, timeAgo, useConfirm, useToast } from '@/components/ui';
 import { api } from '@/lib/client/api';
-import { useDesktop } from '@/lib/client/desktop';
+import { useDesktop, type LocalApp } from '@/lib/client/desktop';
 import { useLive } from '@/lib/client/live';
 import { isLiveDevice, type Connection, type Device, type ReportedEngineCaps } from '@/lib/client/types';
 
@@ -52,8 +54,11 @@ const KEY_HELP: Record<Provider, { title: string; url?: string; placeholder: str
 
 export default function ConnectionsPage() {
   const { userId, devices } = useApp();
+  const d = useDesktop();
+  const toast = useToast();
   const conns = useLive<Connection>({ table: 'connections', eq: { user_id: userId }, order: { column: 'created_at', ascending: true }, realtimeFilter: { column: 'user_id', value: userId } });
   const [adding, setAdding] = useState<Provider | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const keys = (p: string) => conns.rows.filter((c) => c.provider === p);
   const anyDevice = (pred: (d: Device) => boolean) => devices.find(pred);
 
@@ -62,7 +67,29 @@ export default function ConnectionsPage() {
       <PageHeader title="Connections" subtitle="How your agents think, what they can use, and where they can work." />
 
       <section className="mb-10">
-        <h2 className="mb-1 text-lg font-semibold">Model access</h2>
+        <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-lg font-semibold">Model access</h2>
+          {d?.refreshCapabilities && (
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={refreshing}
+              onClick={async () => {
+                setRefreshing(true);
+                try {
+                  await d.refreshCapabilities!();
+                  toast('Re-scanned installed CLIs and local models.', 'success');
+                } catch (e) {
+                  toast((e as Error).message || 'Could not re-scan.', 'error');
+                } finally {
+                  setRefreshing(false);
+                }
+              }}
+            >
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden /> Refresh detected accounts
+            </Button>
+          )}
+        </div>
         <p className="mb-4 max-w-2xl text-sm text-muted">
           Wren automatically picks up signed-in AI CLIs and local model servers already running on your computer — no extra login inside Wren. Cloud agents need an API key because no provider currently lets third-party clouds use consumer plans.
         </p>
@@ -88,6 +115,7 @@ export default function ConnectionsPage() {
                     plans={[
                       {
                         title: 'Codex',
+                        logo: 'codex',
                         sub: 'Your existing Codex CLI login, picked up automatically',
                         where: 'Automatic on your computer',
                         state: codex.state,
@@ -112,6 +140,7 @@ export default function ConnectionsPage() {
                     plans={[
                       {
                         title: 'Claude Code',
+                        logo: 'claude-code',
                         sub: 'Pro or Max, picked up automatically from Claude Code',
                         where: 'Automatic on your computer',
                         state: claude.state,
@@ -128,6 +157,7 @@ export default function ConnectionsPage() {
                     plans={[
                       {
                         title: 'Grok Build',
+                        logo: 'grok-build',
                         sub: 'SuperGrok or X Premium, picked up automatically from Grok Build',
                         where: 'Automatic on your computer',
                         state: grok.state,
@@ -144,6 +174,7 @@ export default function ConnectionsPage() {
                     plans={[
                       {
                         title: 'OpenCode',
+                        logo: 'opencode',
                         sub: 'Your existing OpenCode providers & models, picked up automatically',
                         where: 'Automatic on your computer',
                         state: opencode.state,
@@ -158,7 +189,11 @@ export default function ConnectionsPage() {
                         detail: localDev
                           ? `${localDev.capabilities?.local?.name ? `${localDev.capabilities.local.name} · ` : ''}${localDev.capabilities?.local?.models?.length ?? 0} models at ${localDev.capabilities?.local?.baseUrl}`
                           : undefined,
-                        action: null,
+                        action: d ? (
+                          <Link href="/app/settings" className="text-[12.5px] text-muted underline underline-offset-2 hover:text-text">
+                            Configure server URL in Settings
+                          </Link>
+                        ) : null,
                       },
                     ]}
                     keys={keys('gateway')}
@@ -197,6 +232,7 @@ export default function ConnectionsPage() {
 
 interface PlanRow {
   title: string;
+  logo?: LocalApp;
   sub: string;
   where: string;
   state: 'ready' | 'warn' | 'none';
@@ -220,6 +256,7 @@ function ProviderCard({ name, plans, keys, keyLabel, onAdd, reload }: { name: st
             )}
             <div className="min-w-0 flex-1">
               <p className="flex flex-wrap items-center gap-2 text-sm font-medium">
+                {plan.logo && <AppLogo app={plan.logo} className="h-4 w-4 shrink-0 text-text" />}
                 {plan.title} <Badge tone="brand">{plan.where}</Badge>
               </p>
               <p className={cx('text-[12.5px]', plan.state === 'warn' ? 'text-warning' : 'text-muted')}>{plan.detail ?? plan.sub}</p>
@@ -245,7 +282,7 @@ function ProviderCard({ name, plans, keys, keyLabel, onAdd, reload }: { name: st
   );
 }
 
-function KeyRow({ c, reload }: { c: Connection; reload: () => void }) {
+function KeyRow({ c, reload, service }: { c: Connection; reload: () => void; service?: boolean }) {
   const toast = useToast();
   const confirm = useConfirm();
   const [busy, setBusy] = useState(false);
@@ -284,7 +321,12 @@ function KeyRow({ c, reload }: { c: Connection; reload: () => void }) {
         aria-label={`Remove ${c.label}`}
         onClick={async () => {
           if (busy) return;
-          const ok = await confirm({ title: `Remove ${c.label}?`, body: 'Agents using it stop working until you add another way to reach that model.', confirmLabel: 'Remove', danger: true });
+          const ok = await confirm({
+            title: `Remove ${c.label}?`,
+            body: service ? 'Agents using this integration will lose access to it until you connect it again.' : 'Agents using it stop working until you add another way to reach that model.',
+            confirmLabel: 'Remove',
+            danger: true,
+          });
           if (!ok) return;
           setBusy(true);
           try {
@@ -314,7 +356,7 @@ function ServiceCard({ icon, title, body, items, onAdd, reload, multi }: { icon:
           <p className="text-[13px] text-muted">{body}</p>
           <div className="mt-2">
             {items.map((c) => (
-              <KeyRow key={c.id} c={c} reload={reload} />
+              <KeyRow key={c.id} c={c} reload={reload} service />
             ))}
           </div>
           {(multi || !items.length) && (
@@ -336,7 +378,17 @@ function ChatGPTAction() {
   if (!d) return <p className="text-[12.5px] text-muted">Open the Wren desktop app → Settings → Model access → <b>Continue with ChatGPT</b>.</p>;
   if (status?.chatgpt.signedIn)
     return (
-      <Button size="sm" variant="ghost" onClick={() => d.chatgptSignOut()}>
+      <Button
+        size="sm"
+        variant="ghost"
+        onClick={async () => {
+          try {
+            await d.chatgptSignOut();
+          } catch (e) {
+            toast((e as Error).message || 'Could not sign out', 'error');
+          }
+        }}
+      >
         Sign out of ChatGPT
       </Button>
     );

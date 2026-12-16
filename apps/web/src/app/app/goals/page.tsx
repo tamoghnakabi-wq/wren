@@ -1,7 +1,7 @@
 'use client';
 
 import { useRouter, useSearchParams } from 'next/navigation';
-import { CheckCircle2, MoreHorizontal, Pause, Play, RotateCcw, Target, Trash2 } from 'lucide-react';
+import { CheckCircle2, MoreHorizontal, Pause, Pencil, Play, Plus, RotateCcw, Target, Trash2, X } from 'lucide-react';
 import { Suspense, useState } from 'react';
 import { AgentAvatar } from '@/components/agent-avatar';
 import { useApp } from '@/components/app/provider';
@@ -117,6 +117,7 @@ function GoalCard({ goal: g, reload }: { goal: Goal; reload: () => void }) {
   const toast = useToast();
   const confirm = useConfirm();
   const [busy, setBusy] = useState<string | null>(null);
+  const [editing, setEditing] = useState(false);
   // Ticks show at once and stay until the live row catches up (or go back if saving fails).
   const stepsSig = JSON.stringify(g.steps);
   const [optimistic, setOptimistic] = useState<{ base: string; steps: Goal['steps'] } | null>(null);
@@ -177,12 +178,15 @@ function GoalCard({ goal: g, reload }: { goal: Goal; reload: () => void }) {
             </button>
           )}
           items={[
+            { label: 'Edit goal', icon: Pencil, onSelect: () => setEditing(true) },
             ...(g.status === 'done'
               ? [{ label: 'Reopen', icon: RotateCcw, onSelect: () => void patch({ status: 'active' }, 'status') }]
               : [
-                  g.status === 'paused'
-                    ? { label: 'Resume check-ins', icon: Play, onSelect: () => void patch({ status: 'active' }, 'status') }
-                    : { label: 'Pause check-ins', icon: Pause, onSelect: () => void patch({ status: 'paused' }, 'status') },
+                  ...(g.status === 'paused'
+                    ? [{ label: 'Resume check-ins', icon: Play, onSelect: () => void patch({ status: 'active' }, 'status') }]
+                    : g.check_in !== 'none'
+                      ? [{ label: 'Pause check-ins', icon: Pause, onSelect: () => void patch({ status: 'paused' }, 'status') }]
+                      : []),
                   { label: 'Mark done', icon: CheckCircle2, onSelect: () => void patch({ status: 'done' }, 'status') },
                 ]),
             {
@@ -259,7 +263,120 @@ function GoalCard({ goal: g, reload }: { goal: Goal; reload: () => void }) {
         )}
       </div>
       {g.last_check_in && <p className="mt-2 text-[12px] text-faint">Last check-in {timeAgo(g.last_check_in)}</p>}
+      {editing && <EditGoalDialog goal={g} onClose={() => setEditing(false)} onSaved={reload} />}
     </Card>
+  );
+}
+
+function EditGoalDialog({ goal, onClose, onSaved }: { goal: Goal; onClose: () => void; onSaved: () => void }) {
+  const toast = useToast();
+  const [title, setTitle] = useState(goal.title);
+  const [details, setDetails] = useState(goal.details ?? '');
+  const [steps, setSteps] = useState<{ text: string; done: boolean }[]>(() => goal.steps.map((s) => ({ ...s })));
+  const [newStep, setNewStep] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const addStep = () => {
+    const t = newStep.trim();
+    if (!t || steps.length >= 30) return;
+    setSteps((cur) => [...cur, { text: t.slice(0, 400), done: false }]);
+    setNewStep('');
+  };
+
+  const save = async () => {
+    if (!title.trim() || saving) return;
+    setSaving(true);
+    try {
+      const cleaned = steps.map((s) => ({ text: s.text.trim(), done: s.done })).filter((s) => s.text);
+      await api(`/api/goals/${goal.id}`, { method: 'PATCH', body: { title: title.trim(), details, steps: cleaned } });
+      toast('Goal updated.', 'success');
+      onSaved();
+      onClose();
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Dialog
+      open
+      busy={saving}
+      onClose={onClose}
+      title="Edit goal"
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose} disabled={saving}>
+            Cancel
+          </Button>
+          <Button onClick={save} loading={saving} disabled={!title.trim()}>
+            Save
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <div>
+          <Label htmlFor="eg-title">Title</Label>
+          <Input id="eg-title" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={200} />
+        </div>
+        <div>
+          <Label htmlFor="eg-details">Details</Label>
+          <Textarea id="eg-details" value={details} onChange={(e) => setDetails(e.target.value)} maxLength={4000} rows={3} />
+        </div>
+        <div>
+          <Label>Steps ({steps.length}/30)</Label>
+          <ul className="space-y-1.5">
+            {steps.map((s, i) => (
+              <li key={i} className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={s.done}
+                  onChange={(e) => setSteps((cur) => cur.map((x, j) => (j === i ? { ...x, done: e.target.checked } : x)))}
+                  aria-label={`Mark step ${i + 1} done`}
+                  className="h-4 w-4 accent-[var(--color-text)]"
+                />
+                <Input
+                  value={s.text}
+                  onChange={(e) => setSteps((cur) => cur.map((x, j) => (j === i ? { ...x, text: e.target.value } : x)))}
+                  maxLength={400}
+                  className="h-8 text-[13px]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setSteps((cur) => cur.filter((_, j) => j !== i))}
+                  aria-label={`Remove step ${i + 1}`}
+                  className="rounded p-1 text-faint hover:bg-bg-subtle hover:text-danger"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </li>
+            ))}
+          </ul>
+          {steps.length < 30 && (
+            <div className="mt-2 flex gap-2">
+              <Input
+                value={newStep}
+                onChange={(e) => setNewStep(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    addStep();
+                  }
+                }}
+                maxLength={400}
+                placeholder="Add a step…"
+                className="h-8 text-[13px]"
+              />
+              <Button type="button" size="sm" variant="secondary" disabled={!newStep.trim()} onClick={addStep}>
+                <Plus className="h-3.5 w-3.5" aria-hidden /> Add
+              </Button>
+            </div>
+          )}
+        </div>
+      </div>
+    </Dialog>
   );
 }
 

@@ -24,6 +24,18 @@ export function pushState(): PushState {
   return Notification.permission as PushState;
 }
 
+/** The active Web Push endpoint for this browser, or null when unsubscribed. */
+export async function currentPushEndpoint(): Promise<string | null> {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return null;
+  try {
+    const reg = await navigator.serviceWorker.getRegistration('/');
+    const sub = await reg?.pushManager?.getSubscription().catch(() => null);
+    return sub?.endpoint ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /** A registration still on its way, which signing out waits for (it would add the subscription back). */
 let registering: Promise<unknown> | null = null;
 

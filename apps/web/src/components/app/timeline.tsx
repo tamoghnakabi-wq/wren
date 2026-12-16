@@ -1,6 +1,6 @@
 'use client';
 
-import { AlertTriangle, ArrowDownUp, Bell, NotebookPen, Target, Brain, CalendarClock, Camera, Check, ChevronRight, CircleHelp, CircleX, Code2, Copy, Eye, EyeOff, FileText, FolderTree, Globe, Hand, Info, KeyRound, Keyboard, LayoutTemplate, ListChecks, Loader2, MessagesSquare, Monitor, MousePointerClick, Pencil, Plug, Search, Share2, Terminal, Undo2, X } from 'lucide-react';
+import { AlertTriangle, ArrowDownUp, Bell, NotebookPen, Target, Brain, CalendarClock, Camera, Check, ChevronRight, CircleHelp, CircleX, Code2, Copy, ExternalLink, Eye, EyeOff, FileText, FolderTree, Globe, Hand, Info, KeyRound, Keyboard, LayoutTemplate, ListChecks, Loader2, MessagesSquare, Monitor, MousePointerClick, Pencil, Plug, Search, Share2, Terminal, Undo2, X } from 'lucide-react';
 import Link from 'next/link';
 import { GithubMark as Github } from '../brand';
 import { createContext, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
@@ -25,6 +25,7 @@ const TOOL_ICONS: Record<string, React.ComponentType<{ className?: string }>> = 
   'computer.edit_file': Pencil,
   'computer.list_files': FolderTree,
   'computer.share_file': Share2,
+  'computer.open': ExternalLink,
   'browser.navigate': Globe,
   'browser.snapshot': Monitor,
   'browser.click': MousePointerClick,
@@ -86,6 +87,7 @@ const itemRuns = (it: Item): (string | null | undefined)[] =>
  * spinning forever, and "Stopping…" while the run's commands aren't confirmed stopped (W-119).
  */
 const EndedRuns = createContext<Map<string, 'ended' | 'stopping'>>(new Map());
+const EngineLabel = createContext<string>('the CLI');
 
 function markStopped(items: Item[], stopped: Set<string>): Item[] {
   if (!stopped.size) return items;
@@ -134,7 +136,7 @@ function group(events: EventRow[]): Item[] {
   return items;
 }
 
-export function Timeline({ events, agent, approvals, working, waitingFor, stoppedRuns, endedRuns, cleaningRuns }: { events: EventRow[]; agent?: { name: string; icon: string; color: string }; approvals: Approval[]; working: boolean; /** The (offline) computer a queued task waits for. */ waitingFor?: string; stoppedRuns?: string[]; endedRuns?: string[]; /** Ended runs whose commands aren't confirmed stopped yet. */ cleaningRuns?: string[] }) {
+export function Timeline({ events, agent, engineLabel, approvals, working, waitingFor, stoppedRuns, endedRuns, cleaningRuns }: { events: EventRow[]; agent?: { name: string; icon: string; color: string }; engineLabel?: string; approvals: Approval[]; working: boolean; /** The (offline) computer a queued task waits for. */ waitingFor?: string; stoppedRuns?: string[]; endedRuns?: string[]; /** Ended runs whose commands aren't confirmed stopped yet. */ cleaningRuns?: string[] }) {
   const stoppedKey = (stoppedRuns ?? []).join(',');
   const endedKey = (endedRuns ?? []).join(',');
   const cleaningKey = (cleaningRuns ?? []).join(',');
@@ -151,6 +153,7 @@ export function Timeline({ events, agent, approvals, working, waitingFor, stoppe
   const asking = askingStep ? String((askingStep.data as unknown as ToolData).ask?.agent || askingStep.data.args && (askingStep.data.args as Record<string, unknown>).agent || 'another agent') : undefined;
   const toolRunning = !!asking || events.some((e) => e.type === 'tool' && e.status === 'running' && !(e.run_id && ended.has(e.run_id)));
   return (
+    <EngineLabel.Provider value={engineLabel || 'the CLI'}>
     <EndedRuns.Provider value={ended}>
     <div className="space-y-5">
       {items.map((it, i) => {
@@ -195,6 +198,7 @@ export function Timeline({ events, agent, approvals, working, waitingFor, stoppe
       )}
     </div>
     </EndedRuns.Provider>
+    </EngineLabel.Provider>
   );
 }
 
@@ -475,9 +479,9 @@ function SecretCard({ ev, d }: { ev: EventRow; d: ToolData }) {
   const answered = (d as ToolData & { secretAnswer?: string }).secretAnswer;
   const [localAnswer, setLocalAnswer] = useState<'saved' | 'declined' | null>(null);
   const resolved = answered ?? localAnswer;
-  // A step an engine CLI made (only Claude Code can ask): its commands get the value as a file, and the CLI sees
-  // what they print.
-  const engine = (d as ToolData & { engine?: unknown }).engine ? 'Claude Code' : null;
+  const engineName = useContext(EngineLabel);
+  // A step an engine CLI made: its commands get the value as a file, and the CLI sees what they print.
+  const engine = (d as ToolData & { engine?: unknown }).engine ? engineName : null;
   const [value, setValue] = useState('');
   const [show, setShow] = useState(false);
   const [busy, setBusy] = useState<'save' | 'decline' | null>(null);

@@ -30,6 +30,8 @@ export interface ModelAccess {
 export interface UserSettings {
   openaiAccess: OpenAIAccess;
   openaiAllowFallback: boolean;
+  notifyOnComplete: boolean;
+  notifyOnApproval: boolean;
   timezone: string;
 }
 
@@ -39,6 +41,8 @@ export async function userSettings(userId: string): Promise<UserSettings> {
   return {
     openaiAccess: s.openaiAccess === 'api' ? 'api' : 'chatgpt',
     openaiAllowFallback: s.openaiAllowFallback !== false,
+    notifyOnComplete: s.notifyOnComplete !== false,
+    notifyOnApproval: s.notifyOnApproval !== false,
     timezone: String(p?.timezone ?? 'UTC'),
   };
 }

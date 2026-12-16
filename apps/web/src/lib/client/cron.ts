@@ -42,3 +42,31 @@ export function presetToCron(p: Preset, time: string, weekday: number, dayOfMont
       return custom;
   }
 }
+
+/** Recognize standard presets from a saved 5-field cron expression when editing a schedule. */
+export function cronToPreset(cron: string | null | undefined): { preset: Preset; time: string; weekday: number; dom: number } {
+  const fallback = { preset: 'custom' as Preset, time: '08:00', weekday: 1, dom: 1 };
+  if (!cron) return { preset: 'weekdays', time: '08:00', weekday: 1, dom: 1 };
+  const parts = cron.trim().split(/\s+/);
+  if (parts.length !== 5) return fallback;
+  const [m, h, dom, mon, dow] = parts;
+  if (m === '0' && h === '*' && dom === '*' && mon === '*' && dow === '*') return { ...fallback, preset: 'hourly' };
+  if (m === '0' && h === '*/6' && dom === '*' && mon === '*' && dow === '*') return { ...fallback, preset: 'every-6h' };
+  if (/^\d{1,2}$/.test(m) && /^\d{1,2}$/.test(h)) {
+    const mm = Number(m);
+    const hh = Number(h);
+    if (mm < 60 && hh < 24) {
+      const time = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+      if (dom === '*' && mon === '*') {
+        if (dow === '*') return { preset: 'daily', time, weekday: 1, dom: 1 };
+        if (dow === '1-5') return { preset: 'weekdays', time, weekday: 1, dom: 1 };
+        if (/^[0-7]$/.test(dow)) return { preset: 'weekly', time, weekday: Number(dow) % 7, dom: 1 };
+      }
+      if (/^\d{1,2}$/.test(dom) && mon === '*' && dow === '*') {
+        const d = Number(dom);
+        if (d >= 1 && d <= 28) return { preset: 'monthly', time, weekday: 1, dom: d };
+      }
+    }
+  }
+  return fallback;
+}

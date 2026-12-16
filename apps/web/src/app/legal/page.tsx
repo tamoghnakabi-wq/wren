@@ -14,7 +14,7 @@ export default function LegalPage() {
           <li>Your agents, tasks, task history, files and settings are stored in this instance’s database and private file storage so you can see them on every device.</li>
           <li>Task content is sent to the model provider you choose for each agent (OpenAI, Anthropic, xAI, Vercel AI Gateway, or a local model on your computer) to do the work.</li>
           <li>API keys you add are encrypted at rest and only used to call that provider for your agents.</li>
-          <li>ChatGPT, Claude Code and Grok Build sign-ins happen on your own computer through those providers’ official flows. Their credentials stay on your computer; Wren’s servers never receive them.</li>
+          <li>ChatGPT, Claude Code, Codex, Grok Build and OpenCode sign-ins happen on your own computer through those providers’ official flows. Their credentials stay on your computer; Wren’s servers never receive them.</li>
           <li>Push notification subscriptions are stored so we can notify you; you can turn them off in Settings.</li>
           <li>Visits to the public pages (home, download and this page) are counted with Vercel Web Analytics, which uses no cookies: the page without anything after its address, where the visitor came from, and their browser, device type and country. Sign-in, the app itself and the desktop app aren’t counted.</li>
           <li>Deleting your account removes your agents, tasks, files, connections and linked devices.</li>

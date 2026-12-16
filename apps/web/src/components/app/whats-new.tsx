@@ -89,22 +89,23 @@ function formatDate(iso?: string): string | null {
 
 /** Whether there is an unseen update for the signed-in user (for subtle sidebar badge). */
 export function useHasWhatsNew(): boolean {
-  const { desktop: deskStatus, profile } = useApp();
+  const { desktop: deskStatus, profile, agents, agentsLoading } = useApp();
   const deskBridge = useDesktop();
   const { loaded, releases, localSeen } = useReleaseStore();
   return useMemo(() => {
-    if (!loaded || !profile) return false;
+    if (!loaded || !profile || agentsLoading) return false;
     if (deskBridge && !deskStatus) return false;
     const seen = highestVersion(localSeen, profile.settings?.seenVersion);
-    return partitionReleases({ releases, installedVersion: deskStatus?.version, seenVersion: seen, onboarded: !!profile.onboarded_at }).hasUnread;
-  }, [loaded, releases, localSeen, deskBridge, deskStatus, profile]);
+    const onboarded = !!profile.onboarded_at || agents.length > 0;
+    return partitionReleases({ releases, installedVersion: deskStatus?.version, seenVersion: seen, onboarded }).hasUnread;
+  }, [loaded, releases, localSeen, deskBridge, deskStatus, profile, agents.length, agentsLoading]);
 }
 
 /**
  * Automatic "What's new" dialog after each update, plus manual trigger via `openWhatsNew()` or `?whats-new=1`.
  */
 export function WhatsNew() {
-  const { desktop: deskStatus, profile } = useApp();
+  const { desktop: deskStatus, profile, agents, agentsLoading } = useApp();
   const deskBridge = useDesktop();
   const { loaded, loading, releases, localSeen } = useReleaseStore();
   const [manualOpen, setManualOpen] = useState(false);
@@ -137,6 +138,7 @@ export function WhatsNew() {
   const seen = highestVersion(localSeen, profile?.settings?.seenVersion, dismissedVersion);
   const waitingForDesktop = !!deskBridge && !deskStatus;
   const chatgptWelcomeOpen = !!deskStatus?.chatgpt.signedIn && !!deskStatus.chatgpt.planUsage && !!profile && !profile.settings?.chatgptWelcomed;
+  const isOnboarded = !!profile?.onboarded_at || agents.length > 0;
 
   const part = useMemo(
     () =>
@@ -144,19 +146,19 @@ export function WhatsNew() {
         releases,
         installedVersion: deskStatus?.version,
         seenVersion: seen,
-        onboarded: !!profile?.onboarded_at,
+        onboarded: isOnboarded,
       }),
-    [releases, deskStatus?.version, seen, profile?.onboarded_at],
+    [releases, deskStatus?.version, seen, isOnboarded],
   );
 
   // For brand-new accounts during onboarding, quietly baseline `seenVersion` so the first update after signup pops up.
   useEffect(() => {
-    if (!loaded || waitingForDesktop || !profile || profile.onboarded_at || seen || !part.currentVersion) return;
+    if (!loaded || waitingForDesktop || agentsLoading || !profile || isOnboarded || seen || !part.currentVersion) return;
     recordLocalSeen(part.currentVersion);
     api('/api/account/settings', { body: { settings: { seenVersion: part.currentVersion } } }).catch(() => {});
-  }, [loaded, waitingForDesktop, profile, seen, part.currentVersion]);
+  }, [loaded, waitingForDesktop, agentsLoading, profile, isOnboarded, seen, part.currentVersion]);
 
-  const autoOpen = loaded && !waitingForDesktop && !chatgptWelcomeOpen && !!profile && part.shouldAutoOpen;
+  const autoOpen = loaded && !waitingForDesktop && !agentsLoading && !chatgptWelcomeOpen && !!profile && part.shouldAutoOpen;
   const open = manualOpen || autoOpen;
 
   const markSeen = useCallback(

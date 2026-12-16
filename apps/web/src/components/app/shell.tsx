@@ -2,12 +2,13 @@
 
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { Bell, CalendarClock, FolderOpen, Gauge, Home, Inbox, LayoutGrid, LogOut, Menu, Monitor, PanelLeftClose, PanelLeftOpen, Plug, Plus, Search, Settings, Sparkles, Target, X } from 'lucide-react';
+import { ArrowDownToLine, Bell, CalendarClock, FolderOpen, Gauge, Home, Inbox, LayoutGrid, LogOut, Menu, Monitor, PanelLeftClose, PanelLeftOpen, Plug, Plus, Search, Settings, Sparkles, Target, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Logo, WrenMark } from '../brand';
 import { AgentAvatar } from '../agent-avatar';
 import { cx, Dialog } from '../ui';
 import { useApp } from './provider';
+import { safeNext } from '@/lib/next-path';
 import { supabase } from '@/lib/client/supabase';
 import { isLiveDevice } from '@/lib/client/types';
 import { paneShortcut, togglePane, usePaneCollapsed } from '@/lib/client/layout';
@@ -62,6 +63,7 @@ function orderActive(active: Session[], approvals: Approval[]): { s: Session; st
 
 export function Shell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
+  const router = useRouter();
   const [drawer, setDrawer] = useState(false);
   const [drawerFor, setDrawerFor] = useState(pathname);
   // Navigating closes the menu (adjusted during render rather than in an effect).
@@ -79,13 +81,44 @@ export function Shell({ children }: { children: ReactNode }) {
     window.addEventListener(SHORTCUTS_EVENT, showShortcuts);
     return () => window.removeEventListener(SHORTCUTS_EVENT, showShortcuts);
   }, [showShortcuts]);
-  const { active, approvals } = useApp();
+  const { active, approvals, agents } = useApp();
+  const inbox = useInboxCount();
   const activeIds = useMemo(() => orderActive(active, approvals).map((x) => x.s.id), [active, approvals]);
   useShortcuts(activeIds, showShortcuts);
   usePaletteRequests(() => {
     setDrawer(false);
     setPalette(true);
   });
+
+  // SPA navigation triggered by the desktop main process (notification clicks, tray items, deep links, ⌘N).
+  useEffect(() => {
+    const onNav = (e: Event) => {
+      const target = (e as CustomEvent<unknown>).detail;
+      if (typeof target === 'string') router.push(safeNext(target, '/app'));
+    };
+    window.addEventListener('wren:navigate', onNav);
+    return () => window.removeEventListener('wren:navigate', onNav);
+  }, [router]);
+
+  // Dynamic browser tab / window title with unread prefix and current page or task name.
+  useEffect(() => {
+    const prefix = inbox > 0 ? `(${inbox > 99 ? '99+' : inbox}) ` : '';
+    let label = '';
+    if (pathname.startsWith('/app/s/')) {
+      const sid = pathname.slice('/app/s/'.length).split('/')[0];
+      const match = active.find((s) => s.id === sid);
+      label = match?.title || 'Task';
+    } else if (pathname.startsWith('/app/agents/')) {
+      const aid = pathname.slice('/app/agents/'.length).split('/')[0];
+      label = aid === 'new' ? 'New agent' : agents.find((a) => a.id === aid)?.name || 'Agent';
+    } else if (pathname.startsWith('/app/tasks')) {
+      label = 'Tasks';
+    } else {
+      const nav = NAV.find((n) => (n.exact ? pathname === n.href : pathname.startsWith(n.href)));
+      label = nav && nav.href !== '/app' ? nav.label : '';
+    }
+    document.title = label ? `${prefix}${label} · Wren` : `${prefix}Wren`;
+  }, [pathname, inbox, active, agents]);
 
   // ⌘\ / Ctrl+\ collapses the sidebar; ⇧ also: the task details.
   useEffect(() => {
@@ -325,7 +358,7 @@ function SearchButton() {
 function SidebarContent({ collapsible = false }: { collapsible?: boolean }) {
   const pathname = usePathname();
   const router = useRouter();
-  const { agents, agentsLoading, active, approvals, devices, email, profile } = useApp();
+  const { agents, agentsLoading, active, approvals, devices, desktop: deskStatus, email, profile } = useApp();
   const inbox = useInboxCount();
   const hasWhatsNew = useHasWhatsNew();
   const asked = new Set(approvals.map((a) => a.session_id));
@@ -404,6 +437,16 @@ function SidebarContent({ collapsible = false }: { collapsible?: boolean }) {
         {!agents.length && !agentsLoading && <p className="px-3 py-1 text-[13px] text-faint rail:sr-only">No agents yet.</p>}
       </div>
       <div className="border-t border-border p-3 rail:px-2.5">
+        {deskStatus?.update?.ready && (
+          <Link
+            href="/app/settings#updates"
+            className="group relative mb-1.5 flex w-full items-center gap-2 rounded-lg bg-brand-soft/80 px-2.5 py-1.5 text-[13px] font-medium text-brand transition-colors hover:bg-brand-soft rail:justify-center rail:px-0"
+          >
+            <ArrowDownToLine className="h-4 w-4 shrink-0" aria-hidden />
+            <span className="flex-1 truncate text-left rail:sr-only">Update {deskStatus.update.version} ready</span>
+            <RailTip>Update {deskStatus.update.version} ready</RailTip>
+          </Link>
+        )}
         <button
           type="button"
           onClick={openWhatsNew}

@@ -2,12 +2,13 @@
 
 import Link from 'next/link';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
-import { ArrowLeft, Archive, Clock, Cloud, Download, FileText, Forward, Laptop, LayoutTemplate, Maximize2, MoreHorizontal, PanelRightClose, PanelRightOpen, Pause, Play, Quote, Square, Trash2 } from 'lucide-react';
+import { ArrowLeft, Archive, Check, Clock, Cloud, Copy, Download, FileText, Forward, Laptop, LayoutTemplate, Maximize2, MoreHorizontal, PanelRightClose, PanelRightOpen, Pause, Pencil, Play, Quote, RotateCcw, Square, Trash2, Upload, X } from 'lucide-react';
 import { Suspense, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { flushSync } from 'react-dom';
 import { AgentAvatar } from '@/components/agent-avatar';
 import type { Mood } from '@/lib/characters';
 import { Composer, QUOTE_EVENT } from '@/components/app/composer';
+import { DROP_FILES_EVENT } from '@/components/app/composer-events';
 import { TASK_ACTION_EVENT, type TaskAction } from '@/components/app/command-palette';
 import { useApp } from '@/components/app/provider';
 import { StatusPill } from '@/components/app/status';
@@ -16,12 +17,12 @@ import { togglePane, usePaneCollapsed } from '@/lib/client/layout';
 import { PlanCard, Timeline, whenLabel } from '@/components/app/timeline';
 import { SessionSkeleton, TimelineSkeleton } from '@/components/app/task-skeleton';
 import { AgentCharacter } from '@/components/agent-character';
-import { Button, ButtonLink, cx, Dialog, EmptyState, formatBytes, formatTokens, Menu, timeAgo, useConfirm, useToast } from '@/components/ui';
+import { Button, ButtonLink, cx, Dialog, EmptyState, formatBytes, formatTokens, Input, Menu, timeAgo, useConfirm, useToast } from '@/components/ui';
 import { api } from '@/lib/client/api';
 import { useLive } from '@/lib/client/live';
 import { TASK_EVENTS_PAGE, taskQueries } from '@/lib/client/task-queries';
 import { supabase } from '@/lib/client/supabase';
-import { modelLabel } from '@/lib/client/sources';
+import { modelLabel, sourceInfo } from '@/lib/client/sources';
 import { isLiveDevice, type Artifact, type EventRow, type PlanItem, type Run, type RunLive, type Session } from '@/lib/client/types';
 
 /** Events per page of task history. */
@@ -146,6 +147,12 @@ function SessionView() {
   const files = useLive<Artifact>(q.files);
   const [panel, setPanel] = useState<'activity' | 'screen' | 'files'>('activity');
   const [handing, setHanding] = useState(false);
+  const [renaming, setRenaming] = useState(false);
+  const [draftTitle, setDraftTitle] = useState('');
+  const [savingTitle, setSavingTitle] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+  const [droppingFiles, setDroppingFiles] = useState(false);
+  const dragDepth = useRef(0);
   // Pause, Resume or Stop pressed and not answered yet: its button spins meanwhile.
   const [acting, setActing] = useState<string | null>(null);
   const confirm = useConfirm();
@@ -175,6 +182,9 @@ function SessionView() {
   const shareable = files.rows.filter((f) => f.kind !== 'screenshot');
   const usage = runs.rows.reduce((n, r) => n + (r.usage?.input_tokens ?? 0) + (r.usage?.output_tokens ?? 0), 0);
   const askingQuestion = !!run && run.status === 'waiting' && events.rows.some((e) => e.type === 'tool' && e.run_id === run.id && e.status === 'awaiting_input');
+  const askingSecret = !!run && events.rows.some((e) => e.type === 'tool' && e.run_id === run.id && e.status === 'awaiting_secret');
+  const canDelete = !(run && ['queued', 'running', 'waiting', 'paused'].includes(run.status));
+  const canRetry = !working && !!agent && (run?.status === 'failed' || run?.status === 'cancelled');
   // Paused by a plan's usage limit (not by the user): the newest limit line of the run says so, and the run
   // says whether it carries on by itself (wake_at) or waits for the user.
   const limitLine = run?.status === 'paused' && !run.pause_requested ? events.rows.findLast((e) => e.run_id === run.id && e.type === 'status' && e.data.code === 'usage_limit') : undefined;
@@ -250,6 +260,76 @@ function SessionView() {
     }
   };
 
+  const startRename = () => {
+    if (!s) return;
+    setDraftTitle(s.title);
+    setRenaming(true);
+  };
+  const saveRename = async () => {
+    const next = draftTitle.trim();
+    if (!s || !next || next === s.title) {
+      setRenaming(false);
+      return;
+    }
+    setSavingTitle(true);
+    try {
+      await api(`/api/sessions/${id}`, { method: 'PATCH', body: { title: next } });
+      setRenaming(false);
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    } finally {
+      setSavingTitle(false);
+    }
+  };
+  const retryTask = async () => {
+    if (!agent || retrying) return;
+    setRetrying(true);
+    try {
+      await api('/api/tasks', { body: { agentId: agent.id, sessionId: id, text: 'Please try again.' } });
+      stick.current = true;
+      toast('Retrying task…');
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    } finally {
+      setRetrying(false);
+    }
+  };
+  const buildTranscript = () => {
+    const title = s?.title ?? 'Task';
+    const agentName = agent?.name ?? 'Agent';
+    const parts: string[] = [`# ${title}`, ''];
+    for (const e of events.rows) {
+      if (e.type !== 'message') continue;
+      const role = e.data.role === 'user' ? 'You' : agentName;
+      const text = String(e.data.text ?? '').trim();
+      if (!text) continue;
+      parts.push(`## ${role}`, '', text, '');
+    }
+    return parts.join('\n').trim() + '\n';
+  };
+  const copyTranscript = async () => {
+    try {
+      await navigator.clipboard.writeText(buildTranscript());
+      toast('Markdown transcript copied.', 'success');
+    } catch {
+      toast('Could not copy to clipboard.', 'error');
+    }
+  };
+  const downloadTranscript = () => {
+    const md = buildTranscript();
+    const slug = (s?.title ?? 'task')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 60) || 'task';
+    const url = URL.createObjectURL(new Blob([md], { type: 'text/markdown;charset=utf-8' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${slug}.md`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  };
+
   // The palette's actions for this task (⌘K → "This task").
   const paletteAction = useRef<(a: TaskAction) => void>(() => {});
   useEffect(() => {
@@ -264,6 +344,9 @@ function SessionView() {
       } else if (a === 'pause') {
         if (run && ['queued', 'running'].includes(run.status)) void act('pause');
         else toast(run?.status === 'paused' ? 'It’s already paused.' : 'This task isn’t running.');
+      } else if (a === 'resume') {
+        if (run?.status === 'paused') void act('resume');
+        else toast('This task isn’t paused.');
       }
     };
   });
@@ -299,6 +382,33 @@ function SessionView() {
     );
 
 
+  const filesCard = shareable.length > 0 ? (
+    <div className="rounded-2xl border border-border bg-surface p-4 shadow-card">
+      <h3 className="mb-2 text-sm font-semibold">Files</h3>
+      <ul className="space-y-1">
+        {shareable.map((f) => (
+          <li key={f.id}>
+            {f.kind === 'page' ? (
+              <Link href={`/app/page/${f.id}`} className="flex items-center gap-2.5 rounded-lg px-2 py-1.5 text-[13.5px] hover:bg-bg-subtle">
+                <LayoutTemplate className="h-4 w-4 shrink-0 text-faint" />
+                <span className="min-w-0 flex-1 truncate">{f.name.replace(/\.html$/, '')}</span>
+                <span className="text-[11.5px] text-faint">Page</span>
+                <Maximize2 className="h-3.5 w-3.5 text-faint" />
+              </Link>
+            ) : (
+              <a href={`/api/files/${f.id}?download`} className="flex items-center gap-2.5 rounded-lg px-2 py-1.5 text-[13.5px] hover:bg-bg-subtle">
+                <FileText className="h-4 w-4 shrink-0 text-faint" />
+                <span className="min-w-0 flex-1 truncate">{f.name}</span>
+                <span className="text-[11.5px] text-faint">{formatBytes(f.size)}</span>
+                <Download className="h-3.5 w-3.5 text-faint" />
+              </a>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
+  ) : null;
+
   const sidePanel = (
     <div className="space-y-4">
       {liveShot?.image && (
@@ -317,32 +427,7 @@ function SessionView() {
         </div>
       )}
       {plan && plan.length > 0 && <PlanCard items={plan} />}
-      {shareable.length > 0 && (
-        <div className="rounded-2xl border border-border bg-surface p-4 shadow-card">
-          <h3 className="mb-2 text-sm font-semibold">Files</h3>
-          <ul className="space-y-1">
-            {shareable.map((f) => (
-              <li key={f.id}>
-                {f.kind === 'page' ? (
-                  <Link href={`/app/page/${f.id}`} className="flex items-center gap-2.5 rounded-lg px-2 py-1.5 text-[13.5px] hover:bg-bg-subtle">
-                    <LayoutTemplate className="h-4 w-4 shrink-0 text-faint" />
-                    <span className="min-w-0 flex-1 truncate">{f.name.replace(/\.html$/, '')}</span>
-                    <span className="text-[11.5px] text-faint">Page</span>
-                    <Maximize2 className="h-3.5 w-3.5 text-faint" />
-                  </Link>
-                ) : (
-                  <a href={`/api/files/${f.id}?download`} className="flex items-center gap-2.5 rounded-lg px-2 py-1.5 text-[13.5px] hover:bg-bg-subtle">
-                    <FileText className="h-4 w-4 shrink-0 text-faint" />
-                    <span className="min-w-0 flex-1 truncate">{f.name}</span>
-                    <span className="text-[11.5px] text-faint">{formatBytes(f.size)}</span>
-                    <Download className="h-3.5 w-3.5 text-faint" />
-                  </a>
-                )}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
+      {filesCard}
       <div className="rounded-2xl border border-border p-4 text-[12.5px] text-muted">
         <div className="flex justify-between py-0.5">
           <span>Model</span>
@@ -366,7 +451,37 @@ function SessionView() {
 
   return (
     // Exactly the window, never more: the page itself must not scroll (only the panes inside do).
-    <div className="relative flex h-dvh flex-col overflow-hidden">
+    <div
+      className="relative flex h-dvh flex-col overflow-hidden"
+      onDragEnter={(e) => {
+        if (!agent || !e.dataTransfer.types.includes('Files')) return;
+        dragDepth.current++;
+        setDroppingFiles(true);
+      }}
+      onDragOver={(e) => {
+        if (!agent || !e.dataTransfer.types.includes('Files')) return;
+        e.preventDefault();
+      }}
+      onDragLeave={() => {
+        dragDepth.current = Math.max(0, dragDepth.current - 1);
+        if (dragDepth.current === 0) setDroppingFiles(false);
+      }}
+      onDrop={(e) => {
+        if (!agent || !e.dataTransfer.files?.length) return;
+        e.preventDefault();
+        dragDepth.current = 0;
+        setDroppingFiles(false);
+        window.dispatchEvent(new CustomEvent(DROP_FILES_EVENT, { detail: Array.from(e.dataTransfer.files) }));
+      }}
+    >
+      {droppingFiles && (
+        <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-bg/70 backdrop-blur-xs">
+          <div className="flex items-center gap-3 rounded-2xl border-2 border-dashed border-brand bg-surface px-6 py-4 text-sm font-medium shadow-pop">
+            <Upload className="h-5 w-5 text-brand" aria-hidden />
+            Drop files to attach to your message
+          </div>
+        </div>
+      )}
       <header className="relative z-30 flex items-center gap-2 border-b border-border bg-bg/90 px-3 py-2.5 backdrop-blur-md sm:px-5" style={{ paddingTop: 'calc(max(env(safe-area-inset-top), 10px) + var(--wren-titlebar))' }}>
         <button onClick={() => (history.length > 1 ? router.back() : router.push('/app'))} className="rounded-lg p-1.5 text-muted hover:bg-bg-subtle" aria-label="Back">
           <ArrowLeft className="h-5 w-5" />
@@ -375,7 +490,44 @@ function SessionView() {
           <AgentAvatar icon={agent?.icon} color={agent?.color} size={38} mood={mood} seed={agent?.id} />
         </Link>
         <div className="min-w-0 flex-1">
-          <p className="truncate text-[15px] font-semibold">{s.title}</p>
+          {renaming ? (
+            <form
+              className="flex items-center gap-1.5"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void saveRename();
+              }}
+            >
+              <Input
+                autoFocus
+                value={draftTitle}
+                onChange={(e) => setDraftTitle(e.target.value)}
+                onKeyDown={(e) => e.key === 'Escape' && setRenaming(false)}
+                maxLength={120}
+                aria-label="Task title"
+                className="h-8 py-1 text-[14px]"
+              />
+              <Button size="sm" type="submit" loading={savingTitle} disabled={!draftTitle.trim()} aria-label="Save title">
+                <Check className="h-3.5 w-3.5" aria-hidden />
+              </Button>
+              <Button size="sm" type="button" variant="ghost" disabled={savingTitle} onClick={() => setRenaming(false)} aria-label="Cancel rename">
+                <X className="h-3.5 w-3.5" aria-hidden />
+              </Button>
+            </form>
+          ) : (
+            <div className="group/title flex items-center gap-1">
+              <p className="truncate text-[15px] font-semibold">{s.title}</p>
+              <button
+                type="button"
+                onClick={startRename}
+                aria-label="Rename task"
+                title="Rename task"
+                className="shrink-0 rounded p-1 text-faint opacity-0 transition-opacity group-hover/title:opacity-100 focus:opacity-100 hover:bg-bg-subtle hover:text-text"
+              >
+                <Pencil className="h-3.5 w-3.5" aria-hidden />
+              </button>
+            </div>
+          )}
           <p className="flex items-center gap-1.5 truncate text-[12px] text-faint">
             {agent?.name}
             <span>·</span>
@@ -384,6 +536,12 @@ function SessionView() {
           </p>
         </div>
         <StatusPill status={s.status} computerOffline={waitingForComputer} className="hidden sm:inline-flex" />
+        {canRetry && (
+          <Button size="sm" variant="secondary" onClick={retryTask} loading={retrying} title="Retry task">
+            <RotateCcw className="h-3.5 w-3.5" aria-hidden />
+            <span className="hidden sm:inline">Retry</span>
+          </Button>
+        )}
         {run && ['queued', 'running'].includes(run.status) && (
           <Button size="sm" variant="secondary" onClick={() => act('pause')} loading={acting === 'pause'} disabled={!!acting} title="Pause">
             <Pause className="h-4 w-4" />
@@ -410,6 +568,21 @@ function SessionView() {
             </button>
           )}
           items={[
+            {
+              label: 'Rename',
+              icon: Pencil,
+              onSelect: startRename,
+            },
+            {
+              label: 'Copy Markdown',
+              icon: Copy,
+              onSelect: copyTranscript,
+            },
+            {
+              label: 'Export Markdown',
+              icon: Download,
+              onSelect: downloadTranscript,
+            },
             ...(working
               ? []
               : [
@@ -424,22 +597,26 @@ function SessionView() {
               icon: Archive,
               onSelect: archive,
             },
-            {
-              label: 'Delete',
-              icon: Trash2,
-              danger: true,
-              onSelect: async () => {
-                const ok = await confirm({ title: 'Delete this task?', body: 'Its whole history goes too. Files it shared stay in Files.', confirmLabel: 'Delete task', danger: true });
-                if (!ok) return;
-                try {
-                  await api(`/api/sessions/${id}`, { method: 'DELETE' });
-                  toast('Task deleted', 'success');
-                  router.replace('/app');
-                } catch (e) {
-                  toast((e as Error).message, 'error');
-                }
-              },
-            },
+            ...(canDelete
+              ? [
+                  {
+                    label: 'Delete',
+                    icon: Trash2,
+                    danger: true,
+                    onSelect: async () => {
+                      const ok = await confirm({ title: 'Delete this task?', body: 'Its whole history goes too. Files it shared stay in Files.', confirmLabel: 'Delete task', danger: true });
+                      if (!ok) return;
+                      try {
+                        await api(`/api/sessions/${id}`, { method: 'DELETE' });
+                        toast('Task deleted', 'success');
+                        router.replace('/app');
+                      } catch (e) {
+                        toast((e as Error).message, 'error');
+                      }
+                    },
+                  },
+                ]
+              : []),
           ]}
         />
       </header>
@@ -515,7 +692,7 @@ function SessionView() {
               {events.loading ? (
                 <TimelineSkeleton />
               ) : (
-                <Timeline events={events.rows} agent={agent} approvals={sessionApprovals} working={working} waitingFor={waitingForComputer ? (device?.name ?? 'your computer') : undefined} stoppedRuns={runs.rows.filter((r) => r.status === 'cancelled').map((r) => r.id)} endedRuns={runs.rows.filter((r) => ['completed', 'failed', 'cancelled'].includes(r.status)).map((r) => r.id)} cleaningRuns={runs.rows.filter((r) => r.cleanup_pending).map((r) => r.id)} />
+                <Timeline events={events.rows} agent={agent} engineLabel={sourceInfo(run?.model?.source ?? agent?.model?.source)?.label} approvals={sessionApprovals} working={working} waitingFor={waitingForComputer ? (device?.name ?? 'your computer') : undefined} stoppedRuns={runs.rows.filter((r) => r.status === 'cancelled').map((r) => r.id)} endedRuns={runs.rows.filter((r) => ['completed', 'failed', 'cancelled'].includes(r.status)).map((r) => r.id)} cleaningRuns={runs.rows.filter((r) => r.cleanup_pending).map((r) => r.id)} />
               )}
               {run?.status === 'failed' && run.error && !events.rows.some((e) => e.type === 'status' && e.data.text === run.error) && <p className="mt-4 text-center text-sm text-danger">{run.error}</p>}
             </div>
@@ -553,7 +730,7 @@ function SessionView() {
                   sessionId={id}
                   recall={lastAsked}
                   compact
-                  placeholder={askingQuestion ? 'Answer the question…' : waitingForComputer ? 'Add to the task before it starts…' : working ? 'Add guidance while it works…' : 'Follow up or give a new instruction…'}
+                  placeholder={askingSecret ? 'Fill in the secret card above to continue…' : askingQuestion ? 'Answer the question…' : waitingForComputer ? 'Add to the task before it starts…' : working ? 'Add guidance while it works…' : 'Follow up or give a new instruction…'}
                   onSent={() => {
                     stick.current = true;
                   }}
@@ -566,9 +743,7 @@ function SessionView() {
         </div>
         <aside id="task-details" aria-label="Task details" className={cx('relative w-full shrink-0 overflow-y-auto overscroll-contain border-l border-border p-4 scrollbar-thin lg:block lg:w-[360px] xl:w-[400px] details-off:lg:hidden', panel === 'activity' ? 'hidden' : 'block')}>
           {panel === 'files' ? (
-            shareable.length ? (
-              sidePanel
-            ) : (
+            filesCard ?? (
               <EmptyState icon={<FileText className="h-6 w-6" />} title="No files yet">
                 Reports, exports and other files the agent shares will appear here.
               </EmptyState>

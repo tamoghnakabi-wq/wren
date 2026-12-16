@@ -17,7 +17,7 @@ vi.mock('@/components/app/provider', () => ({
 }));
 vi.mock('@/components/app/security-settings', () => ({ SecuritySettings: () => null }));
 vi.mock('@/components/app/permissions-settings', () => ({ PermissionsSettings: () => null }));
-vi.mock('@/components/app/push', () => ({ enablePush: async () => {}, forgetPushHere: async () => {}, pushState: () => 'default' }));
+vi.mock('@/components/app/push', () => ({ currentPushEndpoint: async () => null, enablePush: async () => {}, forgetPushHere: async () => {}, pushState: () => 'default' }));
 vi.mock('@/components/app/whats-new', () => ({ openWhatsNew: () => {} }));
 vi.mock('@/lib/client/api', () => ({ api: async () => ({}) }));
 vi.mock('@/lib/client/supabase', () => ({ supabase: () => ({ auth: {} }) }));

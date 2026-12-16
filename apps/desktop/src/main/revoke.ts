@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { APP_URL, dataDir, writeSecret } from './config';
+import { netFetch } from './net-fetch';
 
 // Device tokens this computer gave back (Unlink, or a link declined or superseded here). Each is kept,
 // encrypted, until the server confirms it no longer accepts it, and retried until then: a failure is
@@ -67,7 +68,7 @@ function drop(name: string, token: string) {
  */
 export async function revokeToken(token: string, appUrl = APP_URL): Promise<boolean> {
   try {
-    const res = await fetch(`${appUrl}/api/device/unlink`, { method: 'POST', headers: { authorization: `Device ${token}` }, redirect: 'error', signal: AbortSignal.timeout(10_000) });
+    const res = await netFetch(`${appUrl}/api/device/unlink`, { method: 'POST', headers: { authorization: `Device ${token}` }, redirect: 'error', signal: AbortSignal.timeout(10_000) });
     const body = (await res.json().catch(() => null)) as { ok?: unknown; code?: unknown } | null;
     return (res.ok && body?.ok === true) || (res.status === 401 && body?.code === 'device_revoked');
   } catch {

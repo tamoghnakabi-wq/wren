@@ -58,7 +58,7 @@ function Hero() {
               <StartFree />
               <DownloadButtons tone="night" />
             </div>
-            <p className="mt-3 text-[13px] text-night-muted">Runs on your ChatGPT, Claude or Grok plan, or an API key.</p>
+            <p className="mt-3 text-[13px] text-night-muted">Runs on your ChatGPT, Claude, Codex, Grok, OpenCode or local models — or an API key.</p>
           </div>
         </div>
         <div className="mt-14 lg:mt-16">
@@ -88,7 +88,7 @@ function Computers() {
               <p className="truncate text-night-text">github.com/you/site/pull/42</p>
             </div>
           </Strip>
-          <Strip icon={Laptop} title="Your Mac or PC, on your terms" body="Agents use your own apps and your ChatGPT, Claude or Grok plan. They only see the folders you allow, and turning anything on asks on that computer.">
+          <Strip icon={Laptop} title="Your Mac or PC, on your terms" body="Agents use your own apps and pick up your ChatGPT, Claude, Codex, Grok, OpenCode or local models automatically. They only see the folders you allow, and turning anything on asks on that computer.">
             <ul className="divide-y divide-border rounded-[12px] border border-border bg-bg text-[13px]">
               {[
                 ['~/Projects/site', 'Allowed', 'text-brand-ink'],
@@ -273,10 +273,10 @@ function Wire({ crew, size, sag }: { crew: typeof CREW; size: number; sag: numbe
 // ------------------------------------------------------------------ plans
 
 const PLANS: { name: string; how: string; where: string }[] = [
-  { name: 'ChatGPT Plus or Pro', how: 'The official Sign in with ChatGPT, in the desktop app', where: 'Your computer' },
-  { name: 'Claude Pro or Max', how: 'Anthropic’s own Claude Code, signed in by you', where: 'Your computer' },
-  { name: 'SuperGrok or X Premium', how: 'xAI’s official Grok Build, signed in by you', where: 'Your computer' },
-  { name: 'Local models', how: 'LM Studio, Ollama or any OpenAI-compatible server', where: 'Your computer' },
+  { name: 'ChatGPT Plus or Pro', how: 'Official Sign in with ChatGPT or your existing Codex CLI login, picked up automatically', where: 'Your computer' },
+  { name: 'Claude Pro or Max', how: 'Anthropic’s own Claude Code, picked up automatically once signed in', where: 'Your computer' },
+  { name: 'SuperGrok or X Premium', how: 'xAI’s official Grok Build, picked up automatically once signed in', where: 'Your computer' },
+  { name: 'OpenCode & local models', how: 'OpenCode providers, LM Studio, Ollama, or any OpenAI-compatible server', where: 'Your computer' },
   { name: 'API keys', how: 'OpenAI, Anthropic, xAI or Vercel AI Gateway, encrypted and used only by Wren’s servers', where: 'Cloud and computer' },
 ];
 
@@ -329,7 +329,7 @@ function AskEachOther() {
             </div>
           ))}
         </dl>
-        <p className="mt-10 text-[13px] text-faint">Agents on ChatGPT, Claude Code, an API key or a local model can ask. Grok Build agents can be asked, but can’t ask others yet.</p>
+        <p className="mt-10 text-[13px] text-faint">Works across ChatGPT, Claude Code, Codex, Grok Build, OpenCode, API keys, and local models.</p>
       </div>
     </section>
   );

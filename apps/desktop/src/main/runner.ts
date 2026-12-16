@@ -61,9 +61,17 @@ interface Claim {
 interface Heartbeat {
   account?: { email?: string; name?: string };
   device: { id: string; name: string };
-  settings: { openaiAccess: 'chatgpt' | 'api'; openaiAllowFallback: boolean; openaiKey?: boolean };
+  settings: { openaiAccess: 'chatgpt' | 'api'; openaiAllowFallback: boolean; openaiKey?: boolean; notifyOnApproval?: boolean };
   /** `asked`: another agent asked this task and waits for its answer. */
   work: { id: string; status: string; cancel: boolean; pause: boolean; leased: boolean; asked?: boolean }[];
+}
+
+export interface DesktopNotification {
+  title: string;
+  body?: string;
+  url?: string;
+  urgency?: 'normal' | 'critical' | 'low';
+  tag?: string;
 }
 
 export interface RunnerState {
@@ -101,6 +109,8 @@ export class DeviceRunner {
   private checks = new Map<string, () => void>();
   /** Runs the heartbeat found stopped by the user, so they end cancelled whatever the cut-short call reports. */
   private userStops = new Set<string>();
+  /** Engine runs the heartbeat or control check found paused by the user. */
+  private userPauses = new Set<string>();
   private ticking = false;
   private again = false;
   /** Set while an update is being installed: no new work is picked up. */
@@ -110,7 +120,17 @@ export class DeviceRunner {
   constructor(
     private readonly onChange: () => void,
     private readonly onOpenTask: (sessionId: string) => void,
+    private readonly onNotify?: (n: DesktopNotification) => void,
   ) {}
+
+  /** Re-detect installed CLIs and local model servers (works even before linking). */
+  async refreshCapabilities(): Promise<Capabilities> {
+    const caps = await detect(loadPolicy());
+    this.state.capabilities = caps;
+    this.onChange();
+    if (loadDevice() && !this.suspended) void this.tick();
+    return caps;
+  }
 
   start() {
     const d = loadDevice();
@@ -163,7 +183,9 @@ export class DeviceRunner {
     this.stop();
     this.abortAll();
     saveDevice(null);
-    if (Notification.isSupported()) new Notification({ title: 'Wren', body: 'This computer was removed from your Wren account, so Wren is stopping its tasks here. Link it again to use it.' }).show();
+    const body = 'This computer was removed from your Wren account, so Wren is stopping its tasks here. Link it again to use it.';
+    if (this.onNotify) this.onNotify({ title: 'Wren', body, url: '/app/settings' });
+    else if (Notification.isSupported()) new Notification({ title: 'Wren', body }).show();
   }
 
   /**
@@ -215,6 +237,9 @@ export class DeviceRunner {
         if (running && w.cancel) {
           this.userStops.add(w.id);
           running.abort();
+        } else if (running && w.pause && this.engineRuns.has(w.id)) {
+          this.userPauses.add(w.id);
+          running.abort();
         }
         // A task another agent asked gets a place even when three tasks are running: its asker may be one of
         // them, waiting for it (the server lets only three such tasks run at once).
@@ -246,8 +271,9 @@ export class DeviceRunner {
     let outcome: LoopOutcome = { kind: 'failed', error: 'The run could not start on this computer.', steps: 0 };
     let lease = '';
     let keepalive: ReturnType<typeof setInterval> | undefined;
-    // The user pressed Stop (seen by the keepalive), as opposed to a lost lease or an unlink.
+    // The user pressed Stop or Pause (seen by the keepalive), as opposed to a lost lease or an unlink.
     let userStopped = false;
+    let userPaused = false;
     try {
       const c = await deviceJson<Claim>(`/api/device/runs/${runId}/claim`, {});
       if (!c.claimed) return;
@@ -255,22 +281,26 @@ export class DeviceRunner {
       const policy = loadPolicy();
       const store = new RemoteStore(runId, lease);
       // Keep the lease while long actions run (shell commands, model calls) and
-      // notice Stop/lease loss promptly; the loop also checks between actions.
+      // notice Stop/Pause/lease loss promptly; the loop also checks between actions.
       // A wake runs the same check at once (checkRuns); the keepalive is the fallback.
       const check = () => {
         store
           .control()
           .then((ctl) => {
-            if (!ctl.cancel) return;
-            userStopped = true;
-            abort.abort();
+            if (ctl.cancel) {
+              userStopped = true;
+              abort.abort();
+            } else if (ctl.pause && this.engineRuns.has(runId)) {
+              userPaused = true;
+              abort.abort();
+            }
           })
           .catch((e: { status?: number; code?: string }) => (e?.status === 409 || (e?.status === 401 && e.code === 'device_revoked')) && abort.abort());
       };
       this.checks.set(runId, check);
       keepalive = setInterval(check, 45_000);
       store.localOnlyApprovals = () => !loadPolicy().remoteApprovals;
-      store.onApproval = (id, req) => this.approvalPrompt(id, req, c, abort.signal);
+      store.onApproval = (id, req) => this.approvalPrompt(id, req, c, abort.signal, settings.notifyOnApproval !== false);
       const model = c.run.model;
       if (ENGINE_SOURCES.includes(model.source)) {
         this.engineRuns.add(runId);
@@ -289,8 +319,10 @@ export class DeviceRunner {
       // Stop ends what was under way through the signal, and a model call cut short comes back as a failure (or
       // a retry as a hand-off): the run ends cancelled, as the user asked, like a cloud run (round 29).
       else if ((userStopped || this.userStops.has(runId)) && outcome.kind !== 'completed' && outcome.kind !== 'cancelled') outcome = { kind: 'cancelled', steps: outcome.steps };
+      else if ((userPaused || this.userPauses.has(runId)) && outcome.kind !== 'completed' && outcome.kind !== 'paused') outcome = { kind: 'paused', steps: outcome.steps };
       this.stopReasons.delete(runId);
       this.userStops.delete(runId);
+      this.userPauses.delete(runId);
       this.engineRuns.delete(runId);
       // A finished run's commands (background ones included) end with it; a paused run also drops its broker and secrets.
       if (outcome.kind === 'completed' || outcome.kind === 'failed' || outcome.kind === 'cancelled') {
@@ -387,11 +419,11 @@ export class DeviceRunner {
         },
       },
       resumeId: resume?.data.resumeId,
-      // Claude Code can ask the user's other agents through Wren's MCP helper; Grok Build can't yet.
-      askable: engine === 'claude-code' ? c.askable : undefined,
+      // All CLI engines can use Wren's MCP helper tools (ask_agent, show_page, schedule, request_secret, etc.).
+      askable: c.askable,
       goal: c.goal === true,
-      // The secrets the user saved for this task (task.request_secret): Claude Code's commands get them as variables.
-      secrets: engine === 'claude-code' ? await Promise.resolve().then(() => store.secrets()).catch(() => []) : undefined,
+      // The secrets the user saved for this task (task.request_secret), passed as environment variables.
+      secrets: await Promise.resolve().then(() => store.secrets()).catch(() => []),
       // The first message of this turn: the same when a crash makes it run again, new for a follow-up.
       // A turn carried on after a usage limit keeps its number, so a question it asks again is the same ask.
       turn: asks[0]?.seq ?? (interrupted && typeof cut?.turn === 'number' ? cut.turn : 0),
@@ -407,10 +439,10 @@ export class DeviceRunner {
       engine === 'claude-code'
         ? await runClaudeCode(run, inFolders, approveScript())
         : engine === 'codex'
-          ? await runCodex(run, inFolders)
+          ? await runCodex(run, inFolders, approveScript())
           : engine === 'opencode'
-            ? await runOpenCode(run, inFolders)
-            : await runGrokBuild(run, inFolders, approveScript().replace(/mcp-approve\.mjs$/, 'grok-hook.mjs'));
+            ? await runOpenCode(run, inFolders, approveScript())
+            : await runGrokBuild(run, inFolders, approveScript().replace(/mcp-approve\.mjs$/, 'grok-hook.mjs'), approveScript());
     if (out.kind === 'paused' && out.limit?.midTurn) await store.append('reasoning', { engine, consumedSeq: seenSeq, interrupted: true, turn: run.turn }, 'done');
     if (out.kind !== 'completed') return out;
     // Everything up to seenSeq was given to the engine and answered: the next turn starts after it
@@ -514,11 +546,17 @@ export class DeviceRunner {
   }
 
   /** Show approvals on this computer too; with remote approvals off, only a local answer counts. */
-  private approvalPrompt(id: string, req: ApprovalRequest, c: Claim, signal: AbortSignal) {
-    if (Notification.isSupported()) {
-      const n = new Notification({ title: `${c.agent.name} needs your approval`, body: `${req.title}${req.reason ? ` — ${req.reason}` : ''}`, urgency: 'critical' });
-      n.on('click', () => this.onOpenTask(c.run.sessionId));
-      n.show();
+  private approvalPrompt(id: string, req: ApprovalRequest, c: Claim, signal: AbortSignal, notifyBanner = true) {
+    if (notifyBanner) {
+      const title = `${c.agent.name} needs your approval`;
+      const body = `${req.title}${req.reason ? ` — ${req.reason}` : ''}`;
+      if (this.onNotify) {
+        this.onNotify({ title, body, url: `/app/s/${c.run.sessionId}?approval=${id}`, urgency: 'critical', tag: `approval-${id}` });
+      } else if (Notification.isSupported()) {
+        const n = new Notification({ title, body, urgency: 'critical' });
+        n.on('click', () => this.onOpenTask(c.run.sessionId));
+        n.show();
+      }
     }
     if (loadPolicy().remoteApprovals) return;
     void dialog

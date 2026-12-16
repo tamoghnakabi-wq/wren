@@ -17,7 +17,7 @@ export default async function DownloadPage() {
         <div className="mx-auto max-w-5xl px-4 pt-32 pb-16 sm:px-6 lg:pt-40 lg:pb-20">
           <h1 className="font-display text-[clamp(44px,7vw,84px)] leading-[0.92] font-[760]">Wren for your computer.</h1>
           <p className="mt-6 max-w-[58ch] text-[17px] leading-relaxed text-night-muted">
-            The desktop app lets agents work on your own Mac or PC with your permission and use your ChatGPT plan, Claude Code, Grok Build or local models. It keeps running your tasks while you follow them from your phone, and it updates itself.
+            The desktop app lets agents work on your own Mac or PC with your permission and use your ChatGPT plan, Claude Code, Codex, Grok Build, OpenCode, or local models (LM Studio and Ollama). It keeps running your tasks while you follow them from your phone, and it updates itself.
           </p>
           {r && (
             <p className="mt-6 text-[14px] text-night-muted">
@@ -46,7 +46,7 @@ export default async function DownloadPage() {
           {[
             ['Sign in', 'Open Wren and sign in with your Wren account. The computer links itself once you approve it.'],
             ['Choose folders', 'Pick which folders agents may use. Everything else is off-limits, and risky actions ask first.'],
-            ['Bring your plan', 'Continue with ChatGPT, sign in to Claude Code or Grok Build, or point Wren at LM Studio.'],
+            ['Bring your plan', 'Wren picks up signed-in Claude Code, Codex, Grok Build, OpenCode, LM Studio or Ollama automatically — or continue with ChatGPT.'],
           ].map(([t, b], i) => (
             <li key={t} className="border-t-2 border-text pt-4">
               <p className="font-display text-[28px] leading-none font-bold tabular-nums">{i + 1}</p>

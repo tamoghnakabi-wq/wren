@@ -1,4 +1,5 @@
 import { APP_URL, loadDevice } from './config';
+import { netFetch } from './net-fetch';
 
 // Authenticated calls to the Wren API as this device.
 
@@ -19,7 +20,7 @@ export async function deviceFetch(path: string, init: RequestInit & { lease?: st
   headers.set('authorization', `Device ${d.token}`);
   if (init.lease) headers.set('x-wren-lease', init.lease);
   if (init.body && !(init.body instanceof FormData) && !headers.has('content-type')) headers.set('content-type', 'application/json');
-  return fetch(`${d.appUrl ?? APP_URL}${path}`, { redirect: 'error', ...init, headers }); // Wren's API never redirects
+  return netFetch(`${d.appUrl ?? APP_URL}${path}`, { redirect: 'error', ...init, headers }); // Wren's API never redirects
 }
 
 export async function deviceJson<T>(path: string, body?: unknown, opts: { lease?: string; method?: string; signal?: AbortSignal } = {}): Promise<T> {
@@ -39,6 +40,6 @@ export async function deviceJson<T>(path: string, body?: unknown, opts: { lease?
 }
 
 export async function publicJson<T>(path: string, body: unknown): Promise<{ status: number; data: T }> {
-  const res = await fetch(`${APP_URL}${path}`, { method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(20_000) });
+  const res = await netFetch(`${APP_URL}${path}`, { method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(20_000) });
   return { status: res.status, data: (await res.json().catch(() => ({}))) as T };
 }

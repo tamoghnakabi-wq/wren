@@ -4,7 +4,6 @@ import { attachmentLoader } from '../attachments';
 import { readArtifactBytes } from '../blob';
 import { db } from '../db';
 import { resolveCloudModel, connectionSecret } from '../models';
-import { notifyUser } from '../notify';
 import { goalForSession } from '../goals';
 import { askableAgents, finishRun, kickTick, stricter } from '../runs';
 import { loadTaskSecrets } from '../task-secrets';
@@ -244,5 +243,3 @@ async function stopComputersIfIdle(agentId: string, host: SandboxHost) {
     for (const r of waiting) await kickTick(r.id).catch(() => {});
   }
 }
-
-export { notifyUser };

@@ -123,8 +123,19 @@ export function engineEnv(engine: Engine): NodeJS.ProcessEnv {
  */
 export async function spawnEngine(engine: Engine, cli: string, args: string[], run: EngineRun, helper: string, extraEnv: NodeJS.ProcessEnv = {}, privateRead: string[] = []): Promise<ChildProcessWithoutNullStreams> {
   const env = { ...engineEnv(engine), ...extraEnv };
-  if (!hasSeatbelt()) return track(spawn(cli, args, { cwd: run.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32' }));
+  const mergeSecrets = () => {
+    if (!run.secrets?.length) return;
+    const existing = new Set(Object.keys(env).map((k) => k.toLowerCase()));
+    for (const [k, v] of Object.entries(taskSecretEnv(Object.fromEntries(run.secrets.map((x) => [x.name, x.value]))))) {
+      if (!existing.has(k.toLowerCase())) env[k] = v;
+    }
+  };
+  if (!hasSeatbelt()) {
+    mergeSecrets();
+    return track(spawn(cli, args, { cwd: run.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32' }));
+  }
   Object.assign(env, await toolEnv(), await runTemp(run.runId));
+  mergeSecrets();
   const profile = engineProfile(engine, allowedRoots(run.folders), dataDir(), helper ? appPaths(helper) : [], undefined, privateRead, run.runId);
   return track(spawn('/usr/bin/sandbox-exec', ['-p', profile, cli, ...args], { cwd: run.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: true }));
 }

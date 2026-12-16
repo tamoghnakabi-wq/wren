@@ -226,6 +226,35 @@ export function parseGrokModels(out: string): ModelChoice[] {
   return models.slice(0, 40);
 }
 
+const PROVIDER_NAMES: Record<string, string> = {
+  openai: 'OpenAI',
+  anthropic: 'Anthropic',
+  google: 'Google',
+  xai: 'xAI',
+  openrouter: 'OpenRouter',
+  groq: 'Groq',
+  deepseek: 'DeepSeek',
+  mistral: 'Mistral',
+  'github-copilot': 'GitHub Copilot',
+  bedrock: 'Bedrock',
+  vertex: 'Vertex',
+};
+
+function openCodePlanLabel(models: ModelChoice[]): string | undefined {
+  if (!models.length) return undefined;
+  const external = [...new Set(models.map((m) => m.id.split('/')[0]?.toLowerCase() ?? '').filter((p) => p && p !== 'opencode'))];
+  if (!external.length) return 'Built-in models';
+  const pretty = external.slice(0, 3).map((p) => PROVIDER_NAMES[p] ?? p.replace(/^./, (c) => c.toUpperCase()));
+  return external.length > 3 ? `${pretty.join(', ')} +${external.length - 3}` : pretty.join(', ');
+}
+
+function sortOpenCodeModels(models: ModelChoice[]): ModelChoice[] {
+  // Put connected external provider models first so they are never truncated behind built-in opencode/* entries.
+  const ext = models.filter((m) => !m.id.startsWith('opencode/'));
+  const builtin = models.filter((m) => m.id.startsWith('opencode/'));
+  return [...ext, ...builtin].slice(0, 40);
+}
+
 /** OpenCode's models from `opencode acp` `session/new` (id=2 `configOptions`) with plain `opencode models` fallback. */
 export function parseOpenCodeProbe(out: string): ProbeResult {
   const models: ModelChoice[] = [];
@@ -249,9 +278,8 @@ export function parseOpenCodeProbe(out: string): ProbeResult {
       }
     }
   }
-  const hasExternal = models.some((m) => !m.id.startsWith('opencode/'));
-  const plan = models.length ? (hasExternal ? 'Connected providers' : 'Built-in models') : undefined;
-  return { loggedIn: models.length > 0, ...(plan ? { plan } : {}), models: models.slice(0, 40) };
+  const plan = openCodePlanLabel(models);
+  return { loggedIn: models.length > 0, ...(plan ? { plan } : {}), models: sortOpenCodeModels(models) };
 }
 
 /** Plain `opencode models` fallback (one `provider/model` id per line). */
@@ -264,7 +292,7 @@ export function parseOpenCodeModels(out: string): ModelChoice[] {
     seen.add(id);
     models.push({ id, name: id });
   }
-  return models.slice(0, 40);
+  return sortOpenCodeModels(models);
 }
 
 /** Runs the CLI (never in a shell) and gives back what it printed, stopping it once `done` says so or time is up. */
@@ -341,8 +369,8 @@ async function probeEngine(engine: Engine, program: string): Promise<ProbeResult
     const parsed = parseOpenCodeProbe(out);
     if (parsed.models.length) return parsed;
     const plain = parseOpenCodeModels(await cliOutput('opencode', program, ['models'], { timeoutMs: 15_000, extraEnv }));
-    const hasExternal = plain.some((m) => !m.id.startsWith('opencode/'));
-    return { loggedIn: plain.length > 0, ...(plain.length ? { plan: hasExternal ? 'Connected providers' : 'Built-in models' } : {}), models: plain };
+    const plan = openCodePlanLabel(plain);
+    return { loggedIn: plain.length > 0, ...(plan ? { plan } : {}), models: sortOpenCodeModels(plain) };
   }
   const out = await cliOutput(engine, program, ['--no-auto-update', 'models'], { timeoutMs: 15_000 });
   const models = parseGrokModels(out);
@@ -358,7 +386,8 @@ const asking = new Map<string, Promise<ProbeResult>>();
  */
 async function engineProbe(engine: Engine, program: string, version: string | undefined): Promise<ProbeResult> {
   const cached = probeCache.get(program);
-  const fresh = cached && cached.version === version && Date.now() - cached.at < (cached.result.loggedIn ? 30 : 2) * 60_000;
+  const ttlMin = cached?.result.loggedIn ? (cached.result.plan === 'Built-in models' ? 5 : 30) : 2;
+  const fresh = cached && cached.version === version && Date.now() - cached.at < ttlMin * 60_000;
   if (fresh) return cached.result;
   let pending = asking.get(program);
   if (!pending) {
@@ -424,6 +453,13 @@ export async function probeLocalServer(configuredUrl: string): Promise<Capabilit
 }
 
 let chatgptModels: { at: number; list: ModelChoice[] } = { at: 0, list: [] };
+
+/** Clear cached CLI versions, login/model probes, and ChatGPT models so the next `detect()` re-probes immediately. */
+export function clearCapabilitiesCache() {
+  versionCache.clear();
+  probeCache.clear();
+  chatgptModels = { at: 0, list: [] };
+}
 
 export async function detect(policy: Policy): Promise<Capabilities> {
   const st = chatgpt.status();

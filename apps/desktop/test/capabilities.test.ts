@@ -167,15 +167,15 @@ describe("the engines' model lists", () => {
       }) + '\n';
     expect(parseOpenCodeProbe(out)).toEqual({
       loggedIn: true,
-      plan: 'Connected providers',
+      plan: 'OpenAI',
       models: [
-        { id: 'opencode/big-pickle', name: 'Big Pickle' },
         { id: 'openai/gpt-5.4', name: 'GPT-5.4' },
+        { id: 'opencode/big-pickle', name: 'Big Pickle' },
       ],
     });
     expect(parseOpenCodeModels('opencode/big-pickle\nopenai/gpt-5.4\nnot-a-model\n')).toEqual([
-      { id: 'opencode/big-pickle', name: 'opencode/big-pickle' },
       { id: 'openai/gpt-5.4', name: 'openai/gpt-5.4' },
+      { id: 'opencode/big-pickle', name: 'opencode/big-pickle' },
     ]);
     expect(parseOpenCodeProbe(JSON.stringify({ jsonrpc: '2.0', id: 2, result: { sessionId: 'ses_1', configOptions: [] } }) + '\n')).toEqual({ loggedIn: false, models: [] });
   });

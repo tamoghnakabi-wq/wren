@@ -1,10 +1,12 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, powerSaveBlocker, session, shell, Tray, type IpcMainInvokeEvent } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerSaveBlocker, screen, session, shell, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron';
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { deviceJson, publicJson } from './api';
 import { menuTemplate, updateMenuItem, updatePrompts, type Prompt } from './appmenu';
+import { clearCapabilitiesCache } from './capabilities';
+import { clampWindowBounds, loadWindowState, parseDeepLink, safeAppPath, saveWindowState, windowBackground, type ThemeChoice } from './desktop-ux';
 import { guardWindow } from './window-guard';
 import * as chatgpt from './chatgpt';
 import { APP_ORIGIN, changedPolicy, dataDir, APP_URL, loadDevice, loadPolicy, permissionsReduced, readPolicy, saveDevice, savePolicy, type Policy } from './config';
@@ -253,11 +255,66 @@ async function procTreeSelfTest(): Promise<Record<string, unknown> & { ok: boole
 }
 
 app.setName('Wren');
+if (process.platform === 'win32') app.setAppUserModelId('app.wren.desktop');
 if (process.env.WREN_DATA_DIR) app.setPath('userData', process.env.WREN_DATA_DIR);
+if (!process.argv.includes('--selftest')) {
+  if (process.defaultApp && process.argv.length >= 2) {
+    app.setAsDefaultProtocolClient('wren', process.execPath, [resolve(process.argv[1])]);
+  } else {
+    app.setAsDefaultProtocolClient('wren');
+  }
+}
 
 let win: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let quitting = false;
+let badgeCount = 0;
+let pendingDeepLink: string | null = process.argv.map(parseDeepLink).find(Boolean) ?? null;
+
+// Retain active native Notification instances so V8 GC cannot drop their click handlers before click.
+const activeNotifications = new Set<Notification>();
+const recentNotifTags = new Map<string, number>();
+
+function showNativeNotification(opts: { title: string; body?: string; url?: string; urgency?: 'normal' | 'critical' | 'low'; tag?: string }): boolean {
+  if (!Notification.isSupported()) return false;
+  const now = Date.now();
+  if (opts.tag) {
+    const prev = recentNotifTags.get(opts.tag);
+    if (prev && now - prev < 15_000) return false;
+    recentNotifTags.set(opts.tag, now);
+    if (recentNotifTags.size > 100) {
+      for (const [k, ts] of recentNotifTags) if (now - ts >= 15_000) recentNotifTags.delete(k);
+    }
+  }
+  const n = new Notification({
+    title: opts.title.slice(0, 200),
+    body: (opts.body ?? '').slice(0, 1000),
+    ...(process.platform === 'linux' && opts.urgency ? { urgency: opts.urgency } : {}),
+  });
+  activeNotifications.add(n);
+  const drop = () => activeNotifications.delete(n);
+  n.once('close', drop);
+  n.once('failed', drop);
+  n.once('click', () => {
+    drop();
+    showWindow(opts.url ? safeAppPath(opts.url) : undefined);
+  });
+  n.show();
+  return true;
+}
+
+function setBadge(count: number) {
+  const next = Number.isFinite(count) && count > 0 ? Math.min(999, Math.floor(count)) : 0;
+  if (next === badgeCount) return;
+  badgeCount = next;
+  if (process.platform === 'darwin') {
+    app.dock?.setBadge(next ? String(next) : '');
+    tray?.setTitle(next ? String(next) : '');
+  } else if (process.platform === 'linux') {
+    app.setBadgeCount(next);
+  }
+  updateTray();
+}
 
 // The computer stays awake while agents work on it (Settings: "Stay awake while agents work").
 const keepAwake = new KeepAwake(powerSaveBlocker);
@@ -267,6 +324,7 @@ const runner: DeviceRunner = new DeviceRunner(
     pushStatus();
   },
   (sessionId) => showWindow(`/app/s/${sessionId}`),
+  (n) => void showNativeNotification(n),
 );
 const updater = new Updater(() => pushStatus());
 // Check for Updates… in the menu bar and the tray: each choice gets an answer in a dialog.
@@ -283,7 +341,17 @@ const primary = process.argv.includes('--selftest') || app.requestSingleInstance
 if (!primary) {
   app.quit();
 } else {
-  app.on('second-instance', () => showWindow());
+  app.on('second-instance', (_e, argv) => {
+    const link = argv.map(parseDeepLink).find(Boolean) ?? undefined;
+    showWindow(link);
+  });
+  app.on('open-url', (e, url) => {
+    e.preventDefault();
+    const link = parseDeepLink(url);
+    if (!link) return;
+    if (app.isReady()) showWindow(link);
+    else pendingDeepLink = link;
+  });
 }
 
 function computerName(): string {
@@ -342,15 +410,29 @@ async function askUser(p: Prompt): Promise<number> {
 // ------------------------------------------------------------------ window
 
 function showWindow(path?: string) {
-  if (!win || win.isDestroyed()) createWindow(path);
-  else {
-    if (path) void win.loadURL(`${APP_URL}${path}`);
-    win.show();
-    win.focus();
-    // Come back the way it was closed.
-    if (restoreFullScreen) {
-      restoreFullScreen = false;
-      win.setFullScreen(true);
+  const target = path ? safeAppPath(path) : undefined;
+  if (!win || win.isDestroyed()) {
+    createWindow(target ?? '/app');
+    return;
+  }
+  if (win.isMinimized()) win.restore();
+  win.show();
+  if (process.platform === 'darwin') app.focus({ steal: true });
+  win.focus();
+  // Come back the way it was closed.
+  if (restoreFullScreen) {
+    restoreFullScreen = false;
+    win.setFullScreen(true);
+  }
+  if (target) {
+    const now = win.webContents.getURL();
+    const inApp = URL.canParse(now) && new URL(now).origin === APP_ORIGIN && new URL(now).pathname.startsWith('/app');
+    if (inApp) {
+      void win.webContents
+        .executeJavaScript(`window.dispatchEvent(new CustomEvent('wren:navigate', { detail: ${JSON.stringify(target)} }))`)
+        .catch(() => void win?.loadURL(`${APP_URL}${target}`));
+    } else {
+      void win.loadURL(`${APP_URL}${target}`);
     }
   }
 }
@@ -372,13 +454,20 @@ function hideWindow() {
 }
 
 function createWindow(path = '/app') {
+  const saved = loadWindowState(dataDir());
+  if (saved.theme) nativeTheme.themeSource = saved.theme;
+  const bounds = clampWindowBounds(
+    saved.bounds,
+    screen.getAllDisplays().map((d) => d.workArea),
+  );
   win = new BrowserWindow({
-    width: 1280,
-    height: 840,
+    ...(bounds.x !== undefined && bounds.y !== undefined ? { x: bounds.x, y: bounds.y } : {}),
+    width: bounds.width,
+    height: bounds.height,
     minWidth: 380,
     minHeight: 560,
     title: 'Wren',
-    backgroundColor: '#000000',
+    backgroundColor: windowBackground(saved.theme, nativeTheme.shouldUseDarkColors),
     // macOS: no grey title bar; the page runs to the top edge with the window buttons over it (the web app leaves
     // room for them and a strip to drag the window by when the bridge says `titleBar: 'hidden'`).
     ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset' as const } : {}),
@@ -388,13 +477,85 @@ function createWindow(path = '/app') {
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
+      backgroundThrottling: false,
       partition: 'persist:wren',
       spellcheck: true,
       additionalArguments: [`--wren-origin=${APP_ORIGIN}`, ...(process.platform === 'darwin' ? ['--wren-titlebar=hidden'] : [])],
     },
   });
-  win.once('ready-to-show', () => win?.show());
-  void win.loadURL(`${APP_URL}${path}`);
+  win.once('ready-to-show', () => {
+    if (!win || win.isDestroyed()) return;
+    if (bounds.maximized) win.maximize();
+    win.show();
+  });
+  void win.loadURL(`${APP_URL}${safeAppPath(path)}`);
+
+  let boundsTimer: NodeJS.Timeout | undefined;
+  const persistBounds = () => {
+    clearTimeout(boundsTimer);
+    boundsTimer = setTimeout(() => {
+      if (!win || win.isDestroyed() || win.isFullScreen()) return;
+      const b = win.isMaximized() ? win.getNormalBounds() : win.getBounds();
+      saveWindowState(dataDir(), { bounds: { x: b.x, y: b.y, width: b.width, height: b.height, maximized: win.isMaximized() } });
+    }, 300);
+  };
+  win.on('resize', persistBounds);
+  win.on('move', persistBounds);
+  win.on('maximize', persistBounds);
+  win.on('unmaximize', persistBounds);
+  win.on('closed', () => clearTimeout(boundsTimer));
+
+  // Native right-click menu: spellcheck, clipboard, links, and dev inspection.
+  win.webContents.on('context-menu', (_e, params) => {
+    const items: MenuItemConstructorOptions[] = [];
+    if (params.misspelledWord) {
+      for (const s of params.dictionarySuggestions.slice(0, 5)) {
+        items.push({ label: s, click: () => win?.webContents.replaceMisspelling(s) });
+      }
+      if (params.dictionarySuggestions.length) items.push({ type: 'separator' });
+      items.push({ label: 'Add to Dictionary', click: () => win?.webContents.session.addWordToSpellCheckerDictionary(params.misspelledWord) });
+      items.push({ type: 'separator' });
+    }
+    if (params.linkURL && /^https?:\/\//i.test(params.linkURL)) {
+      items.push(
+        { label: 'Open Link in Browser', click: () => void shell.openExternal(params.linkURL) },
+        { label: 'Copy Link Address', click: () => clipboard.writeText(params.linkURL) },
+        { type: 'separator' },
+      );
+    }
+    if (params.isEditable) {
+      items.push(
+        { role: 'undo', enabled: params.editFlags.canUndo },
+        { role: 'redo', enabled: params.editFlags.canRedo },
+        { type: 'separator' },
+        { role: 'cut', enabled: params.editFlags.canCut },
+        { role: 'copy', enabled: params.editFlags.canCopy },
+        { role: 'paste', enabled: params.editFlags.canPaste },
+        { role: 'selectAll', enabled: params.editFlags.canSelectAll },
+      );
+    } else if (params.selectionText) {
+      items.push({ role: 'copy' });
+    }
+    if (!app.isPackaged) {
+      if (items.length) items.push({ type: 'separator' });
+      items.push({ label: 'Inspect Element', click: () => win?.webContents.inspectElement(params.x, params.y) });
+    }
+    // Trim trailing separator if nothing followed it.
+    while (items.length && items[items.length - 1]?.type === 'separator') items.pop();
+    if (items.length && win && !win.isDestroyed()) Menu.buildFromTemplate(items).popup({ window: win });
+  });
+
+  // Trackpad swipe (macOS) and mouse side buttons (Windows/Linux) navigate Back/Forward.
+  win.on('swipe', (_e, dir) => {
+    if (!win || win.isDestroyed()) return;
+    if (dir === 'left' && win.webContents.navigationHistory.canGoBack()) win.webContents.navigationHistory.goBack();
+    else if (dir === 'right' && win.webContents.navigationHistory.canGoForward()) win.webContents.navigationHistory.goForward();
+  });
+  win.on('app-command', (_e, cmd) => {
+    if (!win || win.isDestroyed()) return;
+    if (cmd === 'browser-backward' && win.webContents.navigationHistory.canGoBack()) win.webContents.navigationHistory.goBack();
+    else if (cmd === 'browser-forward' && win.webContents.navigationHistory.canGoForward()) win.webContents.navigationHistory.goForward();
+  });
 
   // Only our own origin may load in the window (also through a redirect); everything else opens in the browser.
   guardWindow(win.webContents, {
@@ -406,9 +567,9 @@ function createWindow(path = '/app') {
     if (!quitting) {
       e.preventDefault();
       hideWindow();
-      if (process.platform === 'win32' && Notification.isSupported() && !trayHintShown) {
+      if (process.platform === 'win32' && !trayHintShown) {
         trayHintShown = true;
-        new Notification({ title: 'Wren is still running', body: 'Agents keep working in the background. Use the tray icon to open or quit Wren.' }).show();
+        showNativeNotification({ title: 'Wren is still running', body: 'Agents keep working in the background. Use the tray icon to open or quit Wren.' });
       }
     }
   });
@@ -467,7 +628,23 @@ function updateAppMenu() {
   if (key === appMenuKey) return;
   appMenuKey = key;
   Menu.setApplicationMenu(
-    Menu.buildFromTemplate(menuTemplate({ platform: process.platform, appName: app.name, update: updater.state, onUpdate: () => void updates.choose(), onSettings: () => openSettings(), onWhatsNew: () => openWhatsNew() })),
+    Menu.buildFromTemplate(
+      menuTemplate({
+        platform: process.platform,
+        appName: app.name,
+        update: updater.state,
+        onUpdate: () => void updates.choose(),
+        onSettings: () => openSettings(),
+        onWhatsNew: () => openWhatsNew(),
+        onNewTask: () => showWindow('/app?compose=1'),
+        onNavigate: (dir) => {
+          if (!win || win.isDestroyed()) return;
+          if (dir === 'back' && win.webContents.navigationHistory.canGoBack()) win.webContents.navigationHistory.goBack();
+          else if (dir === 'forward' && win.webContents.navigationHistory.canGoForward()) win.webContents.navigationHistory.goForward();
+        },
+        onShow: () => showWindow(),
+      }),
+    ),
   );
 }
 
@@ -488,15 +665,19 @@ function updateTray() {
   const lines = [s.linked ? (s.connected ? `Connected as ${s.account?.email ?? 'you'}` : 'Connecting…') : 'Not linked yet', s.runningRuns ? `${s.runningRuns} task${s.runningRuns > 1 ? 's' : ''} running here` : 'No tasks running here'];
   const updateLabel = u.ready ? `Restart to update to ${u.version}` : u.downloading ? `Downloading update ${u.version}…` : 'Check for updates…';
   // Status is pushed every second while an update downloads; rebuild the menu only when it changes.
-  const key = JSON.stringify([lines, updateLabel]);
+  const key = JSON.stringify([lines, updateLabel, badgeCount]);
   if (key === trayKey) return;
   trayKey = key;
-  tray.setToolTip(`Wren — ${lines.join(' · ')}`);
+  tray.setToolTip(`Wren${badgeCount ? ` (${badgeCount} unread)` : ''} — ${lines.join(' · ')}`);
   tray.setContextMenu(
     Menu.buildFromTemplate([
       ...lines.map((l) => ({ label: l, enabled: false })),
       { type: 'separator' },
       { label: 'Open Wren', click: () => showWindow() },
+      { label: 'New task', click: () => showWindow('/app?compose=1') },
+      { label: badgeCount ? `Inbox (${badgeCount})` : 'Inbox', click: () => showWindow('/app/inbox') },
+      { label: 'Settings…', click: () => openSettings() },
+      { type: 'separator' },
       { label: updateLabel, enabled: !u.downloading, click: () => void updates.choose() },
       { type: 'separator' },
       { label: 'Stop all tasks on this computer', enabled: s.runningRuns > 0, click: () => runner.abortAll() },
@@ -669,12 +850,12 @@ function registerIpc() {
     saveDevice(null);
     pushStatus();
     const result = await back;
-    if (result !== 'confirmed' && Notification.isSupported()) {
+    if (result !== 'confirmed') {
       const body =
         result === 'pending'
           ? 'Wren couldn’t reach its server to cancel this computer’s sign-in yet. It will keep trying; you can also remove the computer in Settings on the web.'
           : 'Wren couldn’t cancel this computer’s sign-in. Remove the computer in Settings on the web.';
-      new Notification({ title: 'Unlinked on this computer', body }).show();
+      showNativeNotification({ title: 'Unlinked on this computer', body, url: '/app/settings' });
     }
   });
   handle('getPolicy', () => loadPolicy());
@@ -698,11 +879,32 @@ function registerIpc() {
     }
     return cur;
   });
+  // Dragging a folder onto Settings -> Folders: still asks natively before granting access (W-142).
+  handle('addDroppedFolder', async (rawPath) => {
+    const cur = loadPolicy();
+    if (typeof rawPath !== 'string' || !rawPath.trim()) return cur;
+    const p = resolve(rawPath.trim());
+    let isDir = false;
+    try {
+      isDir = existsSync(p) && statSync(p).isDirectory();
+    } catch {
+      isDir = false;
+    }
+    if (!isDir) throw new Error('Drop a folder, not a file.');
+    if (cur.folders.includes(p)) return cur;
+    if (!(await confirmGrants([`Use the folder ${p}`]))) return cur;
+    cur.folders.push(p);
+    savePolicy(cur);
+    void runner.tick();
+    return cur;
+  });
   handle('chatgptSignIn', async () => {
     try {
       const s = await chatgpt.signIn();
-      void runner.tick();
+      clearCapabilitiesCache();
+      void runner.refreshCapabilities();
       pushStatus();
+      showWindow();
       return { ok: true, ...s };
     } catch (e) {
       return { ok: false, error: (e as Error).message };
@@ -710,7 +912,8 @@ function registerIpc() {
   });
   handle('chatgptSignOut', async () => {
     const r = await chatgpt.signOut();
-    void runner.tick();
+    clearCapabilitiesCache();
+    void runner.refreshCapabilities();
     pushStatus();
     // Everything that went wrong is said, not just the first (W-185).
     const remote = 'Remote revocation wasn’t confirmed. You can also disconnect Wren in ChatGPT Settings → Apps.';
@@ -718,12 +921,44 @@ function registerIpc() {
     if (!r.cleared && r.recorded) note = { title: 'Signed out of ChatGPT, but its sign-in is still stored', body: `Wren won’t use it, also after a restart, and removes it as soon as it can write to its data folder.${r.revoked ? '' : ` ${remote}`}` };
     else if (!r.cleared) note = { title: 'Signed out of ChatGPT in this session only', body: `Wren couldn’t remove its stored sign-in or record the sign-out, so after Wren restarts it may be used again.${r.revoked ? '' : ' Remote revocation wasn’t confirmed either.'} Disconnect Wren in ChatGPT Settings → Apps, and check that Wren’s data folder can be written.` };
     else if (!r.revoked) note = { title: 'Signed out of ChatGPT on this computer', body: remote };
-    if (note && Notification.isSupported()) new Notification(note).show();
+    if (note) showNativeNotification({ ...note, url: '/app/connections' });
     return r;
   });
   handle('openEngineLogin', (engine) => {
     const valid: LoginEngine = engine === 'codex' || engine === 'grok-build' || engine === 'opencode' ? engine : 'claude-code';
     return openEngineLogin(valid);
+  });
+  handle('refreshCapabilities', async () => {
+    clearCapabilitiesCache();
+    await runner.refreshCapabilities();
+    return status();
+  });
+  handle('notify', (raw) => {
+    if (!raw || typeof raw !== 'object') return false;
+    const n = raw as { title?: unknown; body?: unknown; url?: unknown; tag?: unknown };
+    if (typeof n.title !== 'string' || !n.title.trim()) return false;
+    return showNativeNotification({
+      title: n.title.trim(),
+      body: typeof n.body === 'string' ? n.body : undefined,
+      url: typeof n.url === 'string' ? n.url : undefined,
+      tag: typeof n.tag === 'string' ? n.tag : undefined,
+    });
+  });
+  handle('testNotification', () => ({
+    ok: showNativeNotification({
+      title: 'Notifications are on',
+      body: 'Wren will tell you when agents finish, ask a question, or need approval.',
+      url: '/app/settings',
+    }),
+  }));
+  handle('setBadge', (count) => {
+    setBadge(typeof count === 'number' ? count : 0);
+  });
+  handle('setTheme', (theme) => {
+    const next: ThemeChoice = theme === 'light' || theme === 'dark' ? theme : 'system';
+    nativeTheme.themeSource = next;
+    saveWindowState(dataDir(), { theme: next });
+    if (win && !win.isDestroyed()) win.setBackgroundColor(windowBackground(next, nativeTheme.shouldUseDarkColors));
   });
   handle('checkUpdate', () => updater.check());
   handle('installUpdate', () => installUpdate());
@@ -767,7 +1002,7 @@ async function openEngineLogin(engine: LoginEngine): Promise<{ error?: string }>
   const names: Record<LoginEngine, string> = { 'claude-code': 'Claude Code', codex: 'Codex', 'grok-build': 'Grok Build', opencode: 'OpenCode' };
   const name = names[engine];
   const refuse = (error: string) => {
-    if (Notification.isSupported()) new Notification({ title: `Couldn’t sign in to ${name}`, body: error }).show();
+    showNativeNotification({ title: `Couldn’t sign in to ${name}`, body: error, url: '/app/connections' });
     return { error };
   };
   const found = await engineProgram(engine, loadPolicy().folders);
@@ -782,7 +1017,7 @@ async function openEngineLogin(engine: LoginEngine): Promise<{ error?: string }>
       .openPath(file)
       .then((err) => err, (e: Error) => e.message)
       .then((err) => {
-        if (err && Notification.isSupported()) new Notification({ title: 'Couldn’t open Terminal to sign in', body: err }).show();
+        if (err) showNativeNotification({ title: 'Couldn’t open Terminal to sign in', body: err, url: '/app/connections' });
       });
     setTimeout(() => {
       try {
@@ -810,17 +1045,13 @@ function reportUnconfirmedQuit() {
     return; // never in the way of starting
   }
   console.warn('[wren] the last quit could not confirm that every agent process stopped');
-  if (Notification.isSupported()) {
-    new Notification({ title: 'Wren', body: 'When Wren last quit, it couldn’t confirm that every agent command had stopped. If something is still running, you can end it in Activity Monitor (Task Manager on Windows).' }).show();
-  }
+  showNativeNotification({ title: 'Wren', body: 'When Wren last quit, it couldn’t confirm that every agent command had stopped. If something is still running, you can end it in Activity Monitor (Task Manager on Windows).' });
 }
 
 /** The saved permissions couldn't be read, so agents here get none until the user turns them on again (W-201): say so once. */
 function reportUnreadablePolicy() {
   console.warn('[wren] policy.json could not be read; agents get no permissions until they are turned on again');
-  if (Notification.isSupported()) {
-    new Notification({ title: 'Wren couldn’t read this computer’s settings', body: 'Agents on this computer can’t use the terminal, the browser, the screen, remote approvals or any folders until you turn them on again in Settings.' }).show();
-  }
+  showNativeNotification({ title: 'Wren couldn’t read this computer’s settings', body: 'Agents on this computer can’t use the terminal, the browser, the screen, remote approvals or any folders until you turn them on again in Settings.', url: '/app/settings' });
 }
 
 /** No installer from an earlier Wren is at work, or it finished within `ms`. */
@@ -839,7 +1070,7 @@ if (!process.argv.includes('--selftest')) app.whenReady().then(async () => {
   // the installer finish; it opens the new version itself (W-96). Opening that new version is the
   // installer's last step, so one that is just finishing gets a few seconds to exit first.
   if (!(await installerFinished(8000))) {
-    if (Notification.isSupported()) new Notification({ title: 'Wren is updating', body: 'It opens again by itself in a moment.' }).show();
+    showNativeNotification({ title: 'Wren is updating', body: 'It opens again by itself in a moment.' });
     setTimeout(() => app.exit(0), 1500);
     return;
   }
@@ -879,14 +1110,20 @@ if (!process.argv.includes('--selftest')) app.whenReady().then(async () => {
   updateAppMenu();
   // The login shell's PATH, read once now: its folders are among what agents may not change.
   void import('./shellenv').then((m) => m.toolEnv()).catch(() => {});
-  createWindow();
+  const initialPath = pendingDeepLink ?? '/app';
+  pendingDeepLink = null;
+  createWindow(initialPath);
   tray = new Tray(trayIcon());
   tray.on('click', () => showWindow());
   updateTray();
   if (loadDevice()) runner.start();
-  else if (autopair()) {
-    // Development/test aid: print a pairing code to approve from a signed-in session.
-    pairing.start().then((p) => console.log(`WREN_PAIR_CODE=${p.userCode}`), (e) => console.error('pairing failed', e));
+  else {
+    // Still detect installed CLIs and local models so Settings/Connections show them even before linking.
+    void runner.refreshCapabilities().catch(() => {});
+    if (autopair()) {
+      // Development/test aid: print a pairing code to approve from a signed-in session.
+      pairing.start().then((p) => console.log(`WREN_PAIR_CODE=${p.userCode}`), (e) => console.error('pairing failed', e));
+    }
   }
   const { policy, state } = readPolicy();
   if (state === 'unreadable') reportUnreadablePolicy();

@@ -296,14 +296,6 @@ export function checkEngineProgram(engine: Engine, path: string, roots: string[]
   return checkInstalledProgram(ENGINE_INSTALLS[engine], ENGINE_NAMES[engine], path, roots, dataDir, home);
 }
 
-/**
- * Codex, which Wren runs only to ask its plan's limits (Usage → This Mac): its standalone installer's native
- * program, or Homebrew's cask, checked as an engine's is (it runs outside any sandbox too).
- */
-export function checkCodexProgram(path: string, roots: string[], dataDir: string, home = homedir()): { program: string } | { why: string } {
-  return checkEngineProgram('codex', path, roots, dataDir, home);
-}
-
 function checkInstalledProgram(where: { home: string[]; system: string[] }, label: string, path: string, roots: string[], dataDir: string, home: string): { program: string } | { why: string } {
   let real: string;
   try {

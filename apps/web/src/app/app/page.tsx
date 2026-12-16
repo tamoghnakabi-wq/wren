@@ -156,9 +156,30 @@ function Suggestions({ agent, github }: { agent: Agent; github: boolean }) {
     });
   }, []);
   const hidden = useSyncExternalStore(subscribeHide, readHidden, () => true);
+  const mounted = useSyncExternalStore(subscribeHide, () => true, () => false);
   const memories = useLive<{ id: string }>({ table: 'agent_memories', select: 'id', eq: { agent_id: agent.id, user_id: userId }, limit: 1, enabled: !hidden });
   const goals = useLive<{ id: string }>({ table: 'goals', select: 'id', eq: { user_id: userId }, limit: 1, enabled: !hidden });
-  if (hidden || memories.loading || goals.loading) return null;
+  if (!mounted) return null;
+  if (hidden) {
+    return (
+      <div className="mt-2.5 flex justify-end">
+        <button
+          type="button"
+          onClick={() => {
+            hiddenHere = false;
+            try {
+              localStorage.removeItem(HIDE_KEY);
+            } catch {}
+            hideListeners.forEach((l) => l());
+          }}
+          className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[12px] text-faint transition-colors hover:bg-surface hover:text-muted"
+        >
+          <Sparkles className="h-3 w-3" aria-hidden /> Show suggestions
+        </button>
+      </div>
+    );
+  }
+  if (memories.loading || goals.loading) return null;
   const list = suggestionsFor({
     agentId: agent.id,
     agentName: agent.name,
@@ -231,7 +252,7 @@ function SectionTitle({ children, action }: { children: React.ReactNode; action?
 
 function SetupChecklist({ hasModel, hasDevice }: { hasModel: boolean; hasDevice: boolean }) {
   const items = [
-    { done: hasModel, icon: KeyRound, title: 'Choose how your agents think', body: 'Use your ChatGPT, Claude or Grok plan on your computer, or add an API key for cloud agents.', href: '/app/connections' },
+    { done: hasModel, icon: KeyRound, title: 'Choose how your agents think', body: 'Use your ChatGPT, Claude, Codex, Grok, OpenCode or local models on your computer, or add an API key for cloud agents.', href: '/app/connections' },
     { done: hasDevice, icon: Laptop, title: 'Install Wren on your Mac or PC', body: 'Lets agents work on your own computer and use your subscriptions.', href: '/download' },
   ];
   return (
