@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
-import { ArrowLeft, Archive, Check, Clock, Cloud, Copy, Download, FileText, Forward, Laptop, LayoutTemplate, Maximize2, MoreHorizontal, PanelRightClose, PanelRightOpen, Pause, Pencil, Play, Quote, RotateCcw, Square, Trash2, Upload, X } from 'lucide-react';
+import { ArrowDown, ArrowLeft, Archive, Check, Clock, Cloud, Copy, Download, FileText, Forward, Laptop, LayoutTemplate, Maximize2, MoreHorizontal, PanelRightClose, PanelRightOpen, Pause, Pencil, Play, Quote, RotateCcw, Square, Trash2, Upload, X } from 'lucide-react';
 import { Suspense, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { flushSync } from 'react-dom';
 import { AgentAvatar } from '@/components/agent-avatar';
@@ -60,6 +60,7 @@ function SessionView() {
   // the live part and the older pages loaded below.
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  const [awayFromBottom, setAwayFromBottom] = useState(false);
   const eventsLive = useLive<EventRow>(q.events);
   const [older, setOlder] = useState<{ session: string; rows: EventRow[]; more: boolean }>({ session: id, rows: [], more: true });
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -641,17 +642,20 @@ function SessionView() {
 
       <div className="flex min-h-0 flex-1">
         <div className={cx('flex min-w-0 flex-1 flex-col', panel !== 'activity' && 'hidden lg:flex')}>
-          <div
-            ref={scroller}
-            onScroll={(e) => {
-              const el = e.currentTarget;
-              stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
-            }}
-            // relative: absolutely positioned bits inside (sr-only labels) stay in this pane instead of
-            // stretching the page below the window; overscroll-contain: scrolling past the end of the
-            // chat doesn't carry on to the page.
-            className="relative flex-1 overflow-y-auto overscroll-contain px-3 py-6 scrollbar-thin sm:px-6"
-          >
+          <div className="relative flex min-h-0 flex-1 flex-col">
+            <div
+              ref={scroller}
+              onScroll={(e) => {
+                const el = e.currentTarget;
+                const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
+                stick.current = gap < 120;
+                setAwayFromBottom(gap > 220);
+              }}
+              // relative: absolutely positioned bits inside (sr-only labels) stay in this pane instead of
+              // stretching the page below the window; overscroll-contain: scrolling past the end of the
+              // chat doesn't carry on to the page.
+              className="relative flex-1 overflow-y-auto overscroll-contain px-3 py-6 scrollbar-thin sm:px-6"
+            >
             <div className="mx-auto max-w-3xl lg:details-off:max-w-4xl">
               {hasOlder && (
                 <div className="mb-6 text-center">
@@ -697,6 +701,25 @@ function SessionView() {
               {run?.status === 'failed' && run.error && !events.rows.some((e) => e.type === 'status' && e.data.text === run.error) && <p className="mt-4 text-center text-sm text-danger">{run.error}</p>}
             </div>
             {agent && <QuoteSelection container={scroller} />}
+            </div>
+            {awayFromBottom && (
+              <button
+                type="button"
+                onClick={() => {
+                  const el = scroller.current;
+                  if (!el) return;
+                  stick.current = true;
+                  setAwayFromBottom(false);
+                  el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+                }}
+                aria-label="Jump to latest"
+                className="pop-in absolute bottom-3 left-1/2 z-10 inline-flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-border-strong bg-surface/95 px-3 py-1.5 text-[12.5px] font-medium text-text shadow-pop backdrop-blur transition-colors hover:bg-surface-2"
+              >
+                {working && <span className="h-1.5 w-1.5 rounded-full bg-success animate-wren-pulse" aria-hidden />}
+                <ArrowDown className="h-3.5 w-3.5" aria-hidden />
+                <span>Jump to latest</span>
+              </button>
+            )}
           </div>
           <div className="border-t border-border bg-bg px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] kb-open:pb-3 sm:px-6">
             <div className="mx-auto max-w-3xl lg:details-off:max-w-4xl">

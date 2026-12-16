@@ -126,7 +126,7 @@ export function Switch({ checked, onChange, disabled, label }: { checked: boolea
       }}
       className={cx('relative inline-flex h-6 w-10 shrink-0 items-center rounded-full transition-colors duration-200 disabled:cursor-not-allowed disabled:opacity-50', on ? 'bg-brand' : 'bg-border-strong')}
     >
-      <span className={cx('inline-block h-5 w-5 rounded-full bg-white shadow transition-transform duration-200 ease-out', on ? 'translate-x-[18px]' : 'translate-x-0.5')} />
+      <span className={cx('inline-block h-5 w-5 rounded-full shadow transition-[transform,background-color] duration-200 ease-out', on ? 'translate-x-[18px] bg-brand-fg' : 'translate-x-0.5 bg-white')} />
     </button>
   );
 }
