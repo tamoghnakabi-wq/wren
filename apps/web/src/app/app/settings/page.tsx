@@ -32,7 +32,7 @@ import { openShortcuts } from '@/components/app/shortcuts';
 import { openWhatsNew } from '@/components/app/whats-new';
 import { PermissionsSettings } from '@/components/app/permissions-settings';
 import { SecuritySettings } from '@/components/app/security-settings';
-import { Badge, Button, buttonClass, Card, cx, Input, Label, Select, Switch, useConfirm, useToast } from '@/components/ui';
+import { Badge, Button, buttonClass, Card, cx, Input, Label, Select, Skeleton, Switch, useConfirm, useToast } from '@/components/ui';
 import { api } from '@/lib/client/api';
 import { useDesktop, type DesktopPolicy, type DesktopStatus, type WrenDesktop } from '@/lib/client/desktop';
 import { resolveSettingsTarget, searchSettings, SETTINGS_LOC_EVENT, SETTINGS_TABS, visibleTabs, type SettingsSearchItem, type SettingsTab } from '@/lib/client/settings-sections';
@@ -137,6 +137,15 @@ export default function SettingsPage() {
     return counts;
   }, [results]);
 
+  // Reserve the scrollbar gutter while Settings is open so switching between tall and short tabs never shifts horizontally.
+  useEffect(() => {
+    const prev = document.documentElement.style.scrollbarGutter;
+    document.documentElement.style.scrollbarGutter = 'stable';
+    return () => {
+      document.documentElement.style.scrollbarGutter = prev;
+    };
+  }, []);
+
   // Scroll to and pulse-highlight targeted deep-link sections (#updates, #model-access, #local-model, etc.).
   useEffect(() => {
     if (!target.sectionId || trimmedQuery) return;
@@ -149,7 +158,7 @@ export default function SettingsPage() {
     setQuery('');
     setActiveMatch(0);
     setSettingsUrl(tab, null);
-    if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (typeof window !== 'undefined') window.scrollTo(0, 0);
   };
 
   const openSearchResult = (item: SettingsSearchItem) => {
@@ -163,7 +172,7 @@ export default function SettingsPage() {
   const displayName = profile?.display_name?.trim() || email?.split('@')[0] || 'Account';
 
   return (
-    <div className="mx-auto max-w-5xl">
+    <div className="mx-auto w-full max-w-[932px] lg:pt-2">
       <div className="flex flex-col gap-6 md:flex-row md:items-start md:gap-8">
         {/* Mobile header + search + horizontal category strip */}
         <div className="space-y-3 md:hidden">
@@ -202,8 +211,9 @@ export default function SettingsPage() {
           </nav>
         </div>
 
-        {/* Desktop left Settings rail */}
-        <aside className="hidden w-[228px] shrink-0 flex-col md:sticky md:top-[calc(var(--wren-titlebar)+2rem)] md:flex">
+        {/* Desktop left Settings rail: lg:top-12 (48px) matches main's lg:pt-10 (40px) + wrapper's lg:pt-2 (8px),
+            so sticky never pushes the rail downward on tall tabs or snaps upward on short tabs. */}
+        <aside className="hidden w-[228px] shrink-0 flex-col md:sticky md:top-6 md:flex lg:top-12">
           <SearchBox
             inputRef={searchInputRef}
             value={query}
@@ -277,10 +287,10 @@ export default function SettingsPage() {
         </aside>
 
         {/* Right detail pane */}
-        <div className="min-w-0 flex-1 md:max-w-2xl">
+        <div className="w-full min-w-0 flex-1">
           {trimmedQuery ? (
             <div>
-              <div className="mb-5">
+              <div className="mb-6">
                 <h1 className="font-display text-xl font-bold tracking-tight sm:text-2xl">Search results</h1>
                 <p className="mt-0.5 text-sm text-muted">
                   {results.length
@@ -354,8 +364,17 @@ export default function SettingsPage() {
                   <>
                     <ModelAccess />
                     <UsageLimits />
-                    {d && desktopPolicy.policy && (
-                      <LocalModelServer d={d} policy={desktopPolicy.policy} update={desktopPolicy.update} />
+                    {d && (
+                      desktopPolicy.policy ? (
+                        <LocalModelServer d={d} policy={desktopPolicy.policy} update={desktopPolicy.update} />
+                      ) : (
+                        <Section id="local-model" title="Local model server" subtitle="Stored on this computer. LM Studio (127.0.0.1:1234/v1) and Ollama (127.0.0.1:11434/v1) are detected automatically at the default URL.">
+                          <div className="space-y-2 px-4 py-4">
+                            <Skeleton className="h-4 w-24" />
+                            <Skeleton className="h-9 w-full" />
+                          </div>
+                        </Section>
+                      )
                     )}
                   </>
                 )}
@@ -978,7 +997,25 @@ function ThisComputer({
   const toast = useToast();
   const [dropping, setDropping] = useState(false);
 
-  if (!policy) return null;
+  if (!policy) {
+    return (
+      <>
+        <p className="rounded-xl border border-border bg-bg-subtle/60 px-3.5 py-2.5 text-[12.5px] text-muted">
+          These permissions are stored on this computer and can only be changed here — not from the web or your phone.
+        </p>
+        <Section id="computer" title="Device & updates">
+          <div className="space-y-3 px-4 py-4">
+            <Skeleton className="h-4 w-48" />
+            <Skeleton className="h-3.5 w-64" />
+          </div>
+          <div className="space-y-3 px-4 py-4">
+            <Skeleton className="h-4 w-32" />
+            <Skeleton className="h-3.5 w-52" />
+          </div>
+        </Section>
+      </>
+    );
+  }
   return (
     <>
       <p className="rounded-xl border border-border bg-bg-subtle/60 px-3.5 py-2.5 text-[12.5px] text-muted">

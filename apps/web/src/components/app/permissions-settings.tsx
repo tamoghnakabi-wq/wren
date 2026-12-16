@@ -30,7 +30,7 @@ export function PermissionsSettings({ section: Section }: { section: SectionComp
   const [removing, setRemoving] = useState<string | null>(null);
   const rules = useLive<Rule>({ table: 'approval_rules', eq: { user_id: userId }, order: { column: 'created_at', ascending: false }, realtimeFilter: { column: 'user_id', value: userId } });
   return (
-    <Section id="permissions" title="Permissions" subtitle="What you chose to always allow from an approval card. Agents still ask about everything else, and always about anything critical.">
+    <Section id="permissions" title="Always-allowed actions" subtitle="Agents still ask about everything else, and always about anything critical.">
       {rules.loading && !rules.rows.length ? (
         <div className="space-y-2 px-4 py-3.5">
           <Skeleton className="h-4 w-2/3" />

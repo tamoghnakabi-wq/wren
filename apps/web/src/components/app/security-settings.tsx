@@ -6,7 +6,7 @@ import { api, ApiError } from '@/lib/client/api';
 import { enrollFlow } from '@/lib/client/enroll';
 import { formatRecoveryCode, mfaError, mfaInfo, sendEmailCode, verifyEmailCode, type MfaInfo } from '@/lib/client/mfa';
 import { supabase } from '@/lib/client/supabase';
-import { Badge, Button, Dialog, Input, Label, useConfirm, useToast } from '../ui';
+import { Badge, Button, Dialog, Input, Label, Skeleton, useConfirm, useToast } from '../ui';
 import { useStepUp } from './step-up';
 
 // Settings → Security: two-step sign-in. Authenticator apps and recovery codes are Supabase Auth
@@ -61,7 +61,24 @@ export function SecuritySettings({ section: Section, row: Row }: { section: Reac
     };
   }, [nonce]);
 
-  if (!info) return null;
+  if (!info) {
+    return (
+      <Section title="Security" subtitle="Two-step sign-in asks for a code after your password. Deleting your account and linking a computer ask for it again.">
+        <div className="space-y-2 px-4 py-3.5">
+          <Skeleton className="h-4 w-36" />
+          <Skeleton className="h-3.5 w-64" />
+        </div>
+        <div className="space-y-2 px-4 py-3.5">
+          <Skeleton className="h-4 w-44" />
+          <Skeleton className="h-3.5 w-56" />
+        </div>
+        <div className="space-y-2 px-4 py-3.5">
+          <Skeleton className="h-4 w-32" />
+          <Skeleton className="h-3.5 w-60" />
+        </div>
+      </Section>
+    );
+  }
   const hasApp = factors.length > 0;
 
   async function removeFactor(f: Factor) {
