@@ -20,6 +20,7 @@ import { CommandPalette, openPalette, usePaletteRequests } from './command-palet
 import { SHORTCUTS_EVENT, shortcutList, useShortcuts } from './shortcuts';
 import { preloadTask } from '@/lib/client/task-queries';
 import { desktop } from '@/lib/client/desktop';
+import { notifySettingsLocation } from '@/lib/client/settings-sections';
 import type { Approval, Session } from '@/lib/client/types';
 
 const NAV = [
@@ -94,7 +95,11 @@ export function Shell({ children }: { children: ReactNode }) {
   useEffect(() => {
     const onNav = (e: Event) => {
       const target = (e as CustomEvent<unknown>).detail;
-      if (typeof target === 'string') router.push(safeNext(target, '/app'));
+      if (typeof target === 'string') {
+        const safe = safeNext(target, '/app');
+        router.push(safe);
+        if (safe.startsWith('/app/settings')) notifySettingsLocation();
+      }
     };
     window.addEventListener('wren:navigate', onNav);
     return () => window.removeEventListener('wren:navigate', onNav);
@@ -440,6 +445,7 @@ function SidebarContent({ collapsible = false }: { collapsible?: boolean }) {
         {deskStatus?.update?.ready && (
           <Link
             href="/app/settings#updates"
+            onClick={notifySettingsLocation}
             className="group relative mb-1.5 flex w-full items-center gap-2 rounded-lg bg-brand-soft/80 px-2.5 py-1.5 text-[13px] font-medium text-brand transition-colors hover:bg-brand-soft rail:justify-center rail:px-0"
           >
             <ArrowDownToLine className="h-4 w-4 shrink-0" aria-hidden />

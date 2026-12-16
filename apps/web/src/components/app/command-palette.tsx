@@ -63,7 +63,7 @@ const PAGES: { href: string; label: string; icon: LucideIcon; words?: string }[]
   { href: '/app/schedules', label: 'Schedules', icon: CalendarClock, words: 'cron recurring' },
   { href: '/app/connections', label: 'Connections', icon: Plug, words: 'models keys github computers devices mcp' },
   { href: '/app/usage', label: 'Usage', icon: Gauge, words: 'tokens' },
-  { href: '/app/settings', label: 'Settings', icon: Settings, words: 'profile security notifications' },
+  { href: '/app/settings', label: 'Settings', icon: Settings, words: 'profile theme dark light security password notifications updates folders local models permissions' },
 ];
 
 /** An action the palette asks the open task's page to do (it acts only on its own task). */

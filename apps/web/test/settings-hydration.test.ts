@@ -18,10 +18,12 @@ vi.mock('@/components/app/provider', () => ({
 vi.mock('@/components/app/security-settings', () => ({ SecuritySettings: () => null }));
 vi.mock('@/components/app/permissions-settings', () => ({ PermissionsSettings: () => null }));
 vi.mock('@/components/app/push', () => ({ currentPushEndpoint: async () => null, enablePush: async () => {}, forgetPushHere: async () => {}, pushState: () => 'default' }));
+vi.mock('@/components/app/shortcuts', () => ({ openShortcuts: () => {} }));
 vi.mock('@/components/app/whats-new', () => ({ openWhatsNew: () => {} }));
 vi.mock('@/lib/client/api', () => ({ api: async () => ({}) }));
 vi.mock('@/lib/client/supabase', () => ({ supabase: () => ({ auth: {} }) }));
 vi.mock('@/lib/client/desktop', () => import('../src/lib/client/desktop'));
+vi.mock('@/lib/client/settings-sections', () => import('../src/lib/client/settings-sections'));
 vi.mock('@/components/ui', () => import('../src/components/ui'));
 vi.mock('@/lib/cx', () => import('../src/lib/cx'));
 

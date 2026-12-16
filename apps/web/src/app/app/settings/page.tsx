@@ -1,34 +1,438 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
-import { BellRing, Check, ExternalLink, FolderPlus, Laptop, Moon, RefreshCw, Sun, SunMoon, Trash2, Unlink, X } from 'lucide-react';
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import {
+  Bell,
+  BellRing,
+  Check,
+  ChevronRight,
+  Cpu,
+  ExternalLink,
+  FolderPlus,
+  Keyboard,
+  Laptop,
+  Lock,
+  Moon,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  SlidersHorizontal,
+  Sparkles,
+  Sun,
+  SunMoon,
+  Trash2,
+  Unlink,
+  X,
+  type LucideIcon,
+} from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { currentPushEndpoint, enablePush, forgetPushHere, pushState, type PushState } from '@/components/app/push';
 import { useApp } from '@/components/app/provider';
+import { openShortcuts } from '@/components/app/shortcuts';
 import { openWhatsNew } from '@/components/app/whats-new';
 import { PermissionsSettings } from '@/components/app/permissions-settings';
 import { SecuritySettings } from '@/components/app/security-settings';
-import { Badge, Button, buttonClass, Card, cx, Input, Label, PageHeader, Select, Switch, useConfirm, useToast } from '@/components/ui';
+import { Badge, Button, buttonClass, Card, cx, Input, Label, Select, Switch, useConfirm, useToast } from '@/components/ui';
 import { api } from '@/lib/client/api';
 import { useDesktop, type DesktopPolicy, type DesktopStatus, type WrenDesktop } from '@/lib/client/desktop';
+import { resolveSettingsTarget, searchSettings, SETTINGS_LOC_EVENT, SETTINGS_TABS, visibleTabs, type SettingsSearchItem, type SettingsTab } from '@/lib/client/settings-sections';
 import { supabase } from '@/lib/client/supabase';
+
+const TAB_ICONS: Record<SettingsTab, LucideIcon> = {
+  general: SlidersHorizontal,
+  models: Cpu,
+  notifications: Bell,
+  computer: Laptop,
+  permissions: ShieldCheck,
+  security: Lock,
+};
+
+const readLocationKey = () => `${window.location.hash}|${window.location.search}`;
+const subscribeLocation = (cb: () => void) => {
+  window.addEventListener('hashchange', cb);
+  window.addEventListener('popstate', cb);
+  window.addEventListener(SETTINGS_LOC_EVENT, cb);
+  return () => {
+    window.removeEventListener('hashchange', cb);
+    window.removeEventListener('popstate', cb);
+    window.removeEventListener(SETTINGS_LOC_EVENT, cb);
+  };
+};
+
+function setSettingsUrl(tab: SettingsTab, sectionId?: string | null) {
+  if (typeof window === 'undefined') return;
+  const query = tab === 'general' ? '' : `?tab=${tab}`;
+  const hash = sectionId ? `#${sectionId}` : '';
+  const next = `/app/settings${query}${hash}`;
+  if (`${window.location.pathname}${window.location.search}${window.location.hash}` !== next) {
+    window.history.replaceState(null, '', next);
+  }
+  window.dispatchEvent(new Event(SETTINGS_LOC_EVENT));
+}
+
+function flashSection(sectionId: string) {
+  const el = document.getElementById(sectionId);
+  if (!el) return;
+  el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  el.classList.remove('search-hit');
+  void el.offsetWidth;
+  el.classList.add('search-hit');
+}
+
+function useDesktopPolicy(d: WrenDesktop | null | undefined) {
+  const toast = useToast();
+  const [policy, setPolicy] = useState<DesktopPolicy | null>(null);
+  useEffect(() => {
+    if (!d) return;
+    let cancelled = false;
+    d.getPolicy()
+      .then((p) => {
+        if (!cancelled) setPolicy(p);
+      })
+      .catch((e: unknown) => {
+        if (!cancelled) toast(e instanceof Error ? e.message : 'Could not read desktop settings.', 'error');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [d, toast]);
+  const update = useCallback(
+    async (patch: Partial<DesktopPolicy>) => {
+      if (!d) return null;
+      try {
+        const next = await d.setPolicy(patch);
+        setPolicy(next);
+        return next;
+      } catch (e) {
+        toast((e as Error).message || 'Could not save desktop setting.', 'error');
+        throw e;
+      }
+    },
+    [d, toast],
+  );
+  return { policy, setPolicy, update };
+}
 
 export default function SettingsPage() {
   const d = useDesktop();
+  const { profile, email, desktop: status } = useApp();
+  const locKey = useSyncExternalStore(subscribeLocation, readLocationKey, () => '|');
+  const [hash, search] = locKey.split('|');
+  const target = resolveSettingsTarget(hash ?? '', search ?? '', !!d);
+  const activeTab = target.tab;
+  const tabs = visibleTabs(!!d);
+  const currentMeta = tabs.find((t) => t.id === activeTab) ?? tabs[0];
+
+  const [query, setQuery] = useState('');
+  const [activeMatch, setActiveMatch] = useState(0);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const desktopPolicy = useDesktopPolicy(d);
+  const updateReady = !!status?.update?.ready;
+
+  const trimmedQuery = query.trim();
+  const results = useMemo(() => searchSettings(trimmedQuery, !!d), [trimmedQuery, d]);
+  const matchCountByTab = useMemo(() => {
+    const counts = new Map<SettingsTab, number>();
+    for (const r of results) counts.set(r.tab, (counts.get(r.tab) ?? 0) + 1);
+    return counts;
+  }, [results]);
+
+  // Scroll to and pulse-highlight targeted deep-link sections (#updates, #model-access, #local-model, etc.).
+  useEffect(() => {
+    if (!target.sectionId || trimmedQuery) return;
+    const id = target.sectionId;
+    const frame = requestAnimationFrame(() => flashSection(id));
+    return () => cancelAnimationFrame(frame);
+  }, [target.sectionId, activeTab, trimmedQuery, desktopPolicy.policy]);
+
+  const selectTab = (tab: SettingsTab) => {
+    setQuery('');
+    setActiveMatch(0);
+    setSettingsUrl(tab, null);
+    if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const openSearchResult = (item: SettingsSearchItem) => {
+    setQuery('');
+    setActiveMatch(0);
+    setSettingsUrl(item.tab, item.sectionId);
+    requestAnimationFrame(() => flashSection(item.sectionId));
+  };
+
+  const tabLabelById = useMemo(() => new Map(SETTINGS_TABS.map((t) => [t.id, t.label])), []);
+  const displayName = profile?.display_name?.trim() || email?.split('@')[0] || 'Account';
+
   return (
-    <div className="mx-auto max-w-2xl">
-      <PageHeader title="Settings" />
-      <div className="space-y-8">
-        <Profile />
-        <ModelAccess />
-        <UsageLimits />
-        <Notifications />
-        {d && <ThisComputer d={d} />}
-        <PermissionsSettings section={Section} />
-        <Appearance />
-        <SecuritySettings section={Section} row={Row} />
-        <Account />
+    <div className="mx-auto max-w-5xl">
+      <div className="flex flex-col gap-6 md:flex-row md:items-start md:gap-8">
+        {/* Mobile header + search + horizontal category strip */}
+        <div className="space-y-3 md:hidden">
+          <h1 className="font-display text-2xl font-bold tracking-tight">Settings</h1>
+          <SearchBox
+            value={query}
+            onChange={(v) => {
+              setQuery(v);
+              setActiveMatch(0);
+            }}
+            onSubmit={() => results[0] && openSearchResult(results[0])}
+          />
+          <nav aria-label="Settings sections" className="scrollbar-thin -mx-1 flex gap-1.5 overflow-x-auto px-1 pb-1">
+            {tabs.map((t) => {
+              const Icon = TAB_ICONS[t.id];
+              const on = !trimmedQuery && activeTab === t.id;
+              const hits = trimmedQuery ? matchCountByTab.get(t.id) ?? 0 : 0;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  aria-current={on ? 'page' : undefined}
+                  onClick={() => selectTab(t.id)}
+                  className={cx(
+                    'flex shrink-0 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[13px] transition-colors',
+                    on ? 'border-border-strong bg-surface font-medium text-text shadow-sm' : 'border-transparent bg-bg-subtle/70 text-muted hover:text-text',
+                  )}
+                >
+                  <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                  <span>{t.label}</span>
+                  {t.id === 'computer' && updateReady && <span className="h-1.5 w-1.5 rounded-full bg-lamp" aria-label="Update ready" />}
+                  {hits > 0 && <span className="rounded-full bg-bg-subtle px-1.5 text-[11px] font-medium text-text">{hits}</span>}
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        {/* Desktop left Settings rail */}
+        <aside className="hidden w-[228px] shrink-0 flex-col md:sticky md:top-[calc(var(--wren-titlebar)+2rem)] md:flex">
+          <SearchBox
+            inputRef={searchInputRef}
+            value={query}
+            onChange={(v) => {
+              setQuery(v);
+              setActiveMatch(0);
+            }}
+            onKeyDown={(e) => {
+              if (!results.length) return;
+              if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                setActiveMatch((i) => (i + 1) % results.length);
+              } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                setActiveMatch((i) => (i - 1 + results.length) % results.length);
+              } else if (e.key === 'Enter') {
+                e.preventDefault();
+                const picked = results[Math.min(activeMatch, results.length - 1)];
+                if (picked) openSearchResult(picked);
+              }
+            }}
+          />
+          <p className="mt-4 mb-1.5 px-2.5 text-[11.5px] font-medium text-faint">Settings</p>
+          <nav aria-label="Settings sections" className="space-y-0.5">
+            {tabs.map((t) => {
+              const Icon = TAB_ICONS[t.id];
+              const on = !trimmedQuery && activeTab === t.id;
+              const hits = trimmedQuery ? matchCountByTab.get(t.id) ?? 0 : 0;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  aria-current={on ? 'page' : undefined}
+                  onClick={() => selectTab(t.id)}
+                  className={cx(
+                    'flex w-full items-center gap-2.5 rounded-lg border px-2.5 py-2 text-left text-[13.5px] transition-colors',
+                    on
+                      ? 'border-border bg-surface font-medium text-text shadow-sm'
+                      : 'border-transparent text-muted hover:bg-surface/60 hover:text-text',
+                    trimmedQuery && hits === 0 && 'opacity-50',
+                  )}
+                >
+                  <Icon className="h-4 w-4 shrink-0" aria-hidden />
+                  <span className="min-w-0 flex-1 truncate">{t.label}</span>
+                  {t.id === 'computer' && updateReady && !trimmedQuery && (
+                    <span className="h-2 w-2 shrink-0 rounded-full bg-lamp" title="Update ready" aria-label="Update ready" />
+                  )}
+                  {hits > 0 && (
+                    <span className="rounded-full bg-bg-subtle px-1.5 py-0.5 text-[11px] font-medium text-muted">{hits}</span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+
+          {email && (
+            <button
+              type="button"
+              onClick={() => selectTab('security')}
+              className="mt-6 flex items-center gap-2.5 rounded-xl border border-border/70 bg-surface/60 px-2.5 py-2 text-left transition-colors hover:border-border-strong hover:bg-surface"
+            >
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary text-[12px] font-semibold text-primary-fg">
+                {displayName.slice(0, 1).toUpperCase()}
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-[12.5px] font-medium text-text">{displayName}</span>
+                <span className="block truncate text-[11.5px] text-faint">{email}</span>
+              </span>
+            </button>
+          )}
+        </aside>
+
+        {/* Right detail pane */}
+        <div className="min-w-0 flex-1 md:max-w-2xl">
+          {trimmedQuery ? (
+            <div>
+              <div className="mb-5">
+                <h1 className="font-display text-xl font-bold tracking-tight sm:text-2xl">Search results</h1>
+                <p className="mt-0.5 text-sm text-muted">
+                  {results.length
+                    ? `${results.length} setting${results.length === 1 ? '' : 's'} matching “${trimmedQuery}”.`
+                    : `No settings match “${trimmedQuery}”.`}
+                </p>
+              </div>
+              {results.length > 0 ? (
+                <Card className="divide-y divide-border overflow-hidden">
+                  {results.map((item, idx) => {
+                    const Icon = TAB_ICONS[item.tab];
+                    const selected = idx === Math.min(activeMatch, results.length - 1);
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onMouseEnter={() => setActiveMatch(idx)}
+                        onClick={() => openSearchResult(item)}
+                        className={cx(
+                          'flex w-full items-center gap-3 px-4 py-3.5 text-left transition-colors hover:bg-bg-subtle/70',
+                          selected && 'bg-bg-subtle/60',
+                        )}
+                      >
+                        <Icon className="h-4 w-4 shrink-0 text-muted" aria-hidden />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-medium text-text">{item.title}</span>
+                            <Badge tone="neutral">{tabLabelById.get(item.tab)}</Badge>
+                          </div>
+                          <p className="mt-0.5 text-[12.5px] text-muted">{item.description}</p>
+                        </div>
+                        <ChevronRight className="h-4 w-4 shrink-0 text-faint" aria-hidden />
+                      </button>
+                    );
+                  })}
+                </Card>
+              ) : (
+                <Card className="px-5 py-8 text-center">
+                  <p className="text-sm text-muted">Try searching for theme, updates, folders, Ollama, notifications, or password.</p>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    className="mt-3"
+                    onClick={() => {
+                      setQuery('');
+                      searchInputRef.current?.focus();
+                    }}
+                  >
+                    Clear search
+                  </Button>
+                </Card>
+              )}
+            </div>
+          ) : (
+            <div>
+              <div className="mb-6">
+                <h1 className="font-display text-xl font-bold tracking-tight sm:text-2xl">{currentMeta.label}</h1>
+                <p className="mt-0.5 text-sm text-muted">{currentMeta.subtitle}</p>
+              </div>
+
+              <div className="space-y-7">
+                {activeTab === 'general' && (
+                  <>
+                    <Profile />
+                    <Appearance />
+                    <AboutWren />
+                  </>
+                )}
+
+                {activeTab === 'models' && (
+                  <>
+                    <ModelAccess />
+                    <UsageLimits />
+                    {d && desktopPolicy.policy && (
+                      <LocalModelServer d={d} policy={desktopPolicy.policy} update={desktopPolicy.update} />
+                    )}
+                  </>
+                )}
+
+                {activeTab === 'notifications' && <Notifications />}
+
+                {activeTab === 'computer' && d && (
+                  <ThisComputer d={d} policy={desktopPolicy.policy} setPolicy={desktopPolicy.setPolicy} update={desktopPolicy.update} />
+                )}
+
+                {activeTab === 'permissions' && <PermissionsSettings section={Section} />}
+
+                {activeTab === 'security' && (
+                  <>
+                    <div id="security" className="scroll-mt-24">
+                      <SecuritySettings section={Section} row={Row} />
+                    </div>
+                    <Account />
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
       </div>
+    </div>
+  );
+}
+
+function SearchBox({
+  value,
+  onChange,
+  onSubmit,
+  onKeyDown,
+  inputRef,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  onSubmit?: () => void;
+  onKeyDown?: (e: React.KeyboardEvent<HTMLInputElement>) => void;
+  inputRef?: React.RefObject<HTMLInputElement | null>;
+}) {
+  return (
+    <div className="relative">
+      <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-faint" aria-hidden />
+      <input
+        ref={inputRef}
+        type="search"
+        value={value}
+        aria-label="Search settings"
+        placeholder="Search settings"
+        onChange={(e) => onChange(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape' && value) {
+            e.preventDefault();
+            onChange('');
+            return;
+          }
+          if (e.key === 'Enter' && onSubmit) {
+            e.preventDefault();
+            onSubmit();
+            return;
+          }
+          onKeyDown?.(e);
+        }}
+        className="w-full rounded-xl border border-border bg-surface py-1.5 pr-7 pl-8 text-[13px] text-text placeholder:text-faint transition-colors focus:border-border-strong focus:outline-none [&::-webkit-search-cancel-button]:hidden"
+      />
+      {value && (
+        <button
+          type="button"
+          onClick={() => onChange('')}
+          aria-label="Clear search"
+          className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-faint hover:text-text"
+        >
+          <X className="h-3.5 w-3.5" aria-hidden />
+        </button>
+      )}
     </div>
   );
 }
@@ -36,9 +440,9 @@ export default function SettingsPage() {
 function Section({ id, title, subtitle, children }: { id?: string; title: string; subtitle?: string; children: React.ReactNode }) {
   return (
     <section id={id} className="scroll-mt-24">
-      <h2 className="text-lg font-semibold">{title}</h2>
-      {subtitle && <p className="mt-0.5 mb-3 text-sm text-muted">{subtitle}</p>}
-      <Card className="mt-3 divide-y divide-border">{children}</Card>
+      <h2 className="text-[14px] font-semibold text-text">{title}</h2>
+      {subtitle && <p className="mt-0.5 text-[13px] text-muted">{subtitle}</p>}
+      <Card className="mt-2.5 divide-y divide-border">{children}</Card>
     </section>
   );
 }
@@ -89,7 +493,7 @@ function Profile() {
     }
   };
   return (
-    <Section title="Profile">
+    <Section id="profile" title="Profile">
       <div className="space-y-4 px-4 py-4">
         <div>
           <Label htmlFor="s-name">Name</Label>
@@ -121,6 +525,23 @@ function Profile() {
           </div>
         </div>
       </div>
+    </Section>
+  );
+}
+
+function AboutWren() {
+  return (
+    <Section id="about" title="About Wren">
+      <Row title="What’s new" body="See recent features, improvements and bug fixes in Wren.">
+        <Button size="sm" variant="secondary" onClick={openWhatsNew}>
+          <Sparkles className="h-3.5 w-3.5" aria-hidden /> View notes
+        </Button>
+      </Row>
+      <Row title="Keyboard shortcuts" body="See shortcuts for switching tasks, navigation, and quick search.">
+        <Button size="sm" variant="secondary" onClick={openShortcuts}>
+          <Keyboard className="h-3.5 w-3.5" aria-hidden /> View shortcuts
+        </Button>
+      </Row>
     </Section>
   );
 }
@@ -235,7 +656,7 @@ function UsageLimits() {
   const toast = useToast();
   const on = profile?.settings?.resumeAfterLimits !== false;
   return (
-    <Section title="Usage limits" subtitle="When a task stops because your ChatGPT, Claude, Codex, Grok or OpenCode plan reached its usage limit.">
+    <Section id="usage-limits" title="Usage limits" subtitle="When a task stops because your ChatGPT, Claude, Codex, Grok or OpenCode plan reached its usage limit.">
       <Row title="Carry on when the limit resets" body="The task waits, then carries on by itself a minute after the reset. Limits that reset more than a day later, like weekly ones, wait for you to resume.">
         <Switch
           label="Carry on when the limit resets"
@@ -250,6 +671,76 @@ function UsageLimits() {
           }}
         />
       </Row>
+    </Section>
+  );
+}
+
+function LocalModelServer({
+  d,
+  policy,
+  update,
+}: {
+  d: WrenDesktop;
+  policy: DesktopPolicy;
+  update: (p: Partial<DesktopPolicy>) => Promise<DesktopPolicy | null>;
+}) {
+  const { desktop: status } = useApp();
+  const toast = useToast();
+  const [localUrl, setLocalUrl] = useState(policy.localModelUrl);
+  const [shownUrl, setShownUrl] = useState(policy.localModelUrl);
+  if (shownUrl !== policy.localModelUrl) {
+    setShownUrl(policy.localModelUrl);
+    setLocalUrl(policy.localModelUrl);
+  }
+  const [refreshingCaps, setRefreshingCaps] = useState(false);
+
+  return (
+    <Section id="local-model" title="Local model server" subtitle="Stored on this computer. LM Studio (127.0.0.1:1234/v1) and Ollama (127.0.0.1:11434/v1) are detected automatically at the default URL.">
+      <div className="px-4 py-4">
+        <Label htmlFor="s-local">Server URL</Label>
+        <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
+          <Input
+            id="s-local"
+            value={localUrl}
+            onChange={(e) => setLocalUrl(e.target.value)}
+            onBlur={() => {
+              if (localUrl !== policy.localModelUrl) {
+                void update({ localModelUrl: localUrl }).catch(() => setLocalUrl(policy.localModelUrl));
+              }
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && localUrl !== policy.localModelUrl) {
+                e.currentTarget.blur();
+              }
+            }}
+          />
+          <Badge tone={status?.local.reachable ? 'success' : 'neutral'}>
+            {status?.local.reachable ? `${status.local.name ? `${status.local.name} · ` : ''}${status.local.models.length} models` : 'Not reachable'}
+          </Badge>
+          {d.refreshCapabilities && (
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={refreshingCaps}
+              aria-label="Refresh local models and installed CLIs"
+              title="Re-scan local models and installed CLIs"
+              onClick={async () => {
+                setRefreshingCaps(true);
+                try {
+                  await d.refreshCapabilities!();
+                  toast('Re-scanned local models and CLIs.');
+                } catch (e) {
+                  toast((e as Error).message || 'Could not refresh.', 'error');
+                } finally {
+                  setRefreshingCaps(false);
+                }
+              }}
+            >
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden /> Re-scan
+            </Button>
+          )}
+        </div>
+      </div>
     </Section>
   );
 }
@@ -313,7 +804,7 @@ function Notifications() {
   const browserSubscribed = state === 'granted' && !!localEndpoint;
 
   return (
-    <Section title="Notifications" subtitle="Get told when agents finish, ask a question, or need approval.">
+    <Section id="notifications" title="Delivery & triggers" subtitle="Get told when agents finish, ask a question, or need approval.">
       {d ? (
         <Row title={`Desktop notifications on this ${machine}`} body="Native alerts from the Wren app when the window is in the background.">
           <Button
@@ -472,175 +963,135 @@ function Notifications() {
   );
 }
 
-function ThisComputer({ d }: { d: WrenDesktop }) {
+function ThisComputer({
+  d,
+  policy,
+  setPolicy,
+  update,
+}: {
+  d: WrenDesktop;
+  policy: DesktopPolicy | null;
+  setPolicy: (p: DesktopPolicy) => void;
+  update: (p: Partial<DesktopPolicy>) => Promise<DesktopPolicy | null>;
+}) {
   const { desktop: status } = useApp();
   const toast = useToast();
-  const [policy, setPolicy] = useState<DesktopPolicy | null>(null);
-  const [localUrl, setLocalUrl] = useState('');
   const [dropping, setDropping] = useState(false);
-  const [refreshingCaps, setRefreshingCaps] = useState(false);
-  useEffect(() => {
-    d.getPolicy()
-      .then((p) => {
-        setPolicy(p);
-        setLocalUrl(p.localModelUrl);
-      })
-      .catch((e: unknown) => toast(e instanceof Error ? e.message : 'Could not read desktop settings.', 'error'));
-  }, [d, toast]);
-  const update = async (p: Partial<DesktopPolicy>) => {
-    try {
-      const next = await d.setPolicy(p);
-      setPolicy(next);
-      setLocalUrl(next.localModelUrl);
-    } catch (e) {
-      if (policy) setLocalUrl(policy.localModelUrl);
-      toast((e as Error).message || 'Could not save desktop setting.', 'error');
-      throw e;
-    }
-  };
+
   if (!policy) return null;
   return (
-    <Section title="This computer" subtitle="These permissions are stored on this computer and can only be changed here — not from the web or your phone.">
-      <Row title={status?.deviceName ?? 'This computer'} body={status?.linked ? `Linked to ${status.account?.email ?? 'your account'} · Wren ${status.version}` : 'Not linked'}>
-        <div className="flex items-center gap-2">
-          {status?.linked && (
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => void d.unlink().catch((e: unknown) => toast(e instanceof Error ? e.message : 'Could not unlink computer.', 'error'))}
-            >
-              <Unlink className="h-3.5 w-3.5" aria-hidden /> Unlink
-            </Button>
-          )}
-          <Laptop className="h-5 w-5 text-faint" />
+    <>
+      <p className="rounded-xl border border-border bg-bg-subtle/60 px-3.5 py-2.5 text-[12.5px] text-muted">
+        These permissions are stored on this computer and can only be changed here — not from the web or your phone.
+      </p>
+
+      <Section id="computer" title="Device & updates">
+        <Row title={status?.deviceName ?? 'This computer'} body={status?.linked ? `Linked to ${status.account?.email ?? 'your account'} · Wren ${status.version}` : 'Not linked'}>
+          <div className="flex items-center gap-2">
+            {status?.linked && (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => void d.unlink().catch((e: unknown) => toast(e instanceof Error ? e.message : 'Could not unlink computer.', 'error'))}
+              >
+                <Unlink className="h-3.5 w-3.5" aria-hidden /> Unlink
+              </Button>
+            )}
+            <Laptop className="h-5 w-5 text-faint" />
+          </div>
+        </Row>
+        <div id="updates" className="scroll-mt-24">
+          <UpdateRow d={d} status={status} />
         </div>
-      </Row>
-      <div
-        className={cx('px-4 py-3.5 transition-colors', dropping && 'bg-brand-soft/40')}
-        onDragOver={(e) => {
-          if (!d.addDroppedFolder) return;
-          e.preventDefault();
-          setDropping(true);
-        }}
-        onDragLeave={() => setDropping(false)}
-        onDrop={async (e) => {
-          if (!d.addDroppedFolder) return;
-          e.preventDefault();
-          setDropping(false);
-          const files = Array.from(e.dataTransfer.files ?? []);
-          if (!files.length) return;
-          for (const f of files) {
-            try {
-              const next = await d.addDroppedFolder(f);
-              setPolicy(next);
-            } catch (err) {
-              toast((err as Error).message || 'Drop a folder, not a file.', 'error');
-            }
-          }
-        }}
-      >
-        <p className="text-sm font-medium">Folders agents may use</p>
-        <p className="text-[12.5px] text-muted">
-          {status?.platform === 'win32'
-            ? 'Agents’ file tools work only inside these folders. Windows has no sandbox for terminal commands: anything that can change files asks you first, but read-only commands can still see other files.'
-            : 'Agents’ file tools work only inside these folders. Terminal commands run in a macOS sandbox: they can’t change anything outside these folders or read the rest of your home folder (developer tool settings and caches excepted).'}
-        </p>
-        <ul className="mt-2 space-y-1">
-          {policy.folders.map((f) => (
-            <li key={f} className="flex items-center gap-2 rounded-lg bg-bg-subtle px-3 py-1.5 font-mono text-[12.5px]">
-              <span className="min-w-0 flex-1 truncate">{f}</span>
-              <button onClick={() => void update({ folders: policy.folders.filter((x) => x !== f) }).catch(() => {})} className="text-faint hover:text-danger" aria-label={`Remove ${f}`}>
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </li>
-          ))}
-        </ul>
-        <div className="mt-2 flex flex-wrap items-center gap-2">
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={async () => {
+      </Section>
+
+      <Section id="folders" title="Folders & capabilities" subtitle="Choose which folders and tools agents may access on this computer.">
+        <div
+          className={cx('px-4 py-3.5 transition-colors', dropping && 'bg-brand-soft/40')}
+          onDragOver={(e) => {
+            if (!d.addDroppedFolder) return;
+            e.preventDefault();
+            setDropping(true);
+          }}
+          onDragLeave={() => setDropping(false)}
+          onDrop={async (e) => {
+            if (!d.addDroppedFolder) return;
+            e.preventDefault();
+            setDropping(false);
+            const files = Array.from(e.dataTransfer.files ?? []);
+            if (!files.length) return;
+            for (const f of files) {
               try {
-                setPolicy(await d.addFolder());
-              } catch (e) {
-                toast((e as Error).message || 'Could not add folder.', 'error');
+                const next = await d.addDroppedFolder(f);
+                setPolicy(next);
+              } catch (err) {
+                toast((err as Error).message || 'Drop a folder, not a file.', 'error');
               }
-            }}
-          >
-            <FolderPlus className="h-4 w-4" /> Add folder
-          </Button>
-          {d.addDroppedFolder && <span className="text-[12px] text-faint">or drag a folder here</span>}
-        </div>
-      </div>
-      <Row title="Terminal commands" body="Run commands in allowed folders. Risky commands still ask first.">
-        <Switch label="Terminal" checked={policy.shell} onChange={(v) => update({ shell: v })} />
-      </Row>
-      <Row title="Browser" body="Let agents drive a separate Chrome window (your normal profile is never used).">
-        <Switch label="Browser" checked={policy.browser} onChange={(v) => update({ browser: v })} />
-      </Row>
-      <Row title="Screen capture" body="Allow agents to request screenshots of your screen (always asks).">
-        <Switch label="Screen" checked={policy.screen} onChange={(v) => update({ screen: v })} />
-      </Row>
-      <Row title="Approve from other devices" body="Let approvals from your phone or the web unlock actions on this computer. Off means only this computer can approve.">
-        <Switch label="Remote approvals" checked={policy.remoteApprovals} onChange={(v) => update({ remoteApprovals: v })} />
-      </Row>
-      {typeof policy.keepAwake === 'boolean' && (
-        <Row title="Stay awake while agents work" body="Stops this computer going to sleep while a task runs on it, and for a minute after. The screen can still turn off, and closing a laptop's lid can still put it to sleep.">
-          <Switch label="Stay awake" checked={policy.keepAwake} onChange={(v) => update({ keepAwake: v })} />
-        </Row>
-      )}
-      {typeof policy.launchAtLogin === 'boolean' && (
-        <Row title="Start when you log in" body="Open Wren automatically when you sign in to this computer so your local agents stay online.">
-          <Switch label="Start when you log in" checked={policy.launchAtLogin} onChange={(v) => update({ launchAtLogin: v })} />
-        </Row>
-      )}
-      <div className="px-4 py-3.5">
-        <Label htmlFor="s-local" hint="LM Studio (127.0.0.1:1234/v1) and Ollama (127.0.0.1:11434/v1) are detected automatically when left at the default.">
-          Local model server
-        </Label>
-        <div className="flex items-center gap-2">
-          <Input
-            id="s-local"
-            value={localUrl}
-            onChange={(e) => setLocalUrl(e.target.value)}
-            onBlur={() => localUrl !== policy.localModelUrl && void update({ localModelUrl: localUrl }).catch(() => {})}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && localUrl !== policy.localModelUrl) {
-                e.currentTarget.blur();
-              }
-            }}
-          />
-          <Badge tone={status?.local.reachable ? 'success' : 'neutral'}>
-            {status?.local.reachable ? `${status.local.name ? `${status.local.name} · ` : ''}${status.local.models.length} models` : 'Not reachable'}
-          </Badge>
-          {d.refreshCapabilities && (
+            }
+          }}
+        >
+          <p className="text-sm font-medium">Folders agents may use</p>
+          <p className="mt-0.5 text-[12.5px] text-muted">
+            {status?.platform === 'win32'
+              ? 'Agents’ file tools work only inside these folders. Windows has no sandbox for terminal commands: anything that can change files asks you first, but read-only commands can still see other files.'
+              : 'Agents’ file tools work only inside these folders. Terminal commands run in a macOS sandbox: they can’t change anything outside these folders or read the rest of your home folder (developer tool settings and caches excepted).'}
+          </p>
+          <ul className="mt-2.5 space-y-1">
+            {policy.folders.map((f) => (
+              <li key={f} className="flex items-center gap-2 rounded-lg bg-bg-subtle px-3 py-1.5 font-mono text-[12.5px]">
+                <span className="min-w-0 flex-1 truncate">{f}</span>
+                <button onClick={() => void update({ folders: policy.folders.filter((x) => x !== f) }).catch(() => {})} className="text-faint hover:text-danger" aria-label={`Remove ${f}`}>
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </li>
+            ))}
+          </ul>
+          <div className="mt-2.5 flex flex-wrap items-center gap-2">
             <Button
               size="sm"
-              variant="ghost"
-              loading={refreshingCaps}
-              aria-label="Refresh local models and installed CLIs"
-              title="Re-scan local models and installed CLIs"
+              variant="secondary"
               onClick={async () => {
-                setRefreshingCaps(true);
                 try {
-                  await d.refreshCapabilities!();
-                  toast('Re-scanned local models and CLIs.');
+                  setPolicy(await d.addFolder());
                 } catch (e) {
-                  toast((e as Error).message || 'Could not refresh.', 'error');
-                } finally {
-                  setRefreshingCaps(false);
+                  toast((e as Error).message || 'Could not add folder.', 'error');
                 }
               }}
             >
-              <RefreshCw className="h-3.5 w-3.5" aria-hidden />
+              <FolderPlus className="h-4 w-4" /> Add folder
             </Button>
-          )}
+            {d.addDroppedFolder && <span className="text-[12px] text-faint">or drag a folder here</span>}
+          </div>
         </div>
-      </div>
-      <div id="updates" className="scroll-mt-24">
-        <UpdateRow d={d} status={status} />
-      </div>
-    </Section>
+        <Row title="Terminal commands" body="Run commands in allowed folders. Risky commands still ask first.">
+          <Switch label="Terminal" checked={policy.shell} onChange={(v) => update({ shell: v }).then(() => {})} />
+        </Row>
+        <Row title="Browser" body="Let agents drive a separate Chrome window (your normal profile is never used).">
+          <Switch label="Browser" checked={policy.browser} onChange={(v) => update({ browser: v }).then(() => {})} />
+        </Row>
+        <Row title="Screen capture" body="Allow agents to request screenshots of your screen (always asks).">
+          <Switch label="Screen" checked={policy.screen} onChange={(v) => update({ screen: v }).then(() => {})} />
+        </Row>
+        <Row title="Approve from other devices" body="Let approvals from your phone or the web unlock actions on this computer. Off means only this computer can approve.">
+          <Switch label="Remote approvals" checked={policy.remoteApprovals} onChange={(v) => update({ remoteApprovals: v }).then(() => {})} />
+        </Row>
+      </Section>
+
+      {(typeof policy.keepAwake === 'boolean' || typeof policy.launchAtLogin === 'boolean') && (
+        <Section id="system" title="System behavior">
+          {typeof policy.keepAwake === 'boolean' && (
+            <Row title="Stay awake while agents work" body="Stops this computer going to sleep while a task runs on it, and for a minute after. The screen can still turn off, and closing a laptop's lid can still put it to sleep.">
+              <Switch label="Stay awake" checked={policy.keepAwake} onChange={(v) => update({ keepAwake: v }).then(() => {})} />
+            </Row>
+          )}
+          {typeof policy.launchAtLogin === 'boolean' && (
+            <Row title="Start when you log in" body="Open Wren automatically when you sign in to this computer so your local agents stay online.">
+              <Switch label="Start when you log in" checked={policy.launchAtLogin} onChange={(v) => update({ launchAtLogin: v }).then(() => {})} />
+            </Row>
+          )}
+        </Section>
+      )}
+    </>
   );
 }
 
@@ -788,7 +1239,7 @@ function Appearance() {
     void d?.setTheme?.(t);
   };
   return (
-    <Section title="Appearance">
+    <Section id="appearance" title="Appearance">
       <div className="grid grid-cols-3 gap-2 px-4 py-4" role="radiogroup" aria-label="Theme">
         {(
           [
@@ -824,12 +1275,7 @@ function Account() {
   const d = useDesktop();
   const [deleting, setDeleting] = useState(false);
   return (
-    <Section title="Account">
-      <Row title="What’s new" body="See recent features, improvements and bug fixes in Wren.">
-        <Button size="sm" variant="secondary" onClick={openWhatsNew}>
-          View notes
-        </Button>
-      </Row>
+    <Section id="account" title="Account">
       <Row title="Sign out" body={d ? 'Signs out of Wren on this computer.' : 'Signs out of this browser.'}>
         <Button
           size="sm"

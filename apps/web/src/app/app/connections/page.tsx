@@ -190,7 +190,7 @@ export default function ConnectionsPage() {
                           ? `${localDev.capabilities?.local?.name ? `${localDev.capabilities.local.name} · ` : ''}${localDev.capabilities?.local?.models?.length ?? 0} models at ${localDev.capabilities?.local?.baseUrl}`
                           : undefined,
                         action: d ? (
-                          <Link href="/app/settings" className="text-[12.5px] text-muted underline underline-offset-2 hover:text-text">
+                          <Link href="/app/settings#local-model" className="text-[12.5px] text-muted underline underline-offset-2 hover:text-text">
                             Configure server URL in Settings
                           </Link>
                         ) : null,
