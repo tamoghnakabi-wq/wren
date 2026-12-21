@@ -190,7 +190,7 @@ try {
   // within its time window (and the previous window's code), in any session.
   const Areplay = await signIn(A);
   const replay = await Areplay.auth.mfa.challengeAndVerify({ factorId: en.data.id, code: once });
-  console.log(`NOTE  Supabase ${replay.error ? 'refused' : 'accepted'} a TOTP code that was already used (no replay protection in Supabase Auth; see CLAUDE.md)`);
+  console.log(`NOTE  Supabase ${replay.error ? 'refused' : 'accepted'} a TOTP code that was already used (no replay protection in Supabase Auth; see docs/HANDOFF.md)`);
   const a1b = await token(A1);
   check('after the authenticator code the session works (API and database)', claims(a1b).aal === 'aal2' && (await api(a1b, '/api/usage')).status === 200 && (await visibleRows(A1)) > 0);
   const stepUpOk = await api(a1b, '/api/devices/approve', { code: 'ZZZZ-ZZZZ' });

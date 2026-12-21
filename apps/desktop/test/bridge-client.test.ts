@@ -11,7 +11,7 @@ process.env.WREN_DATA_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'wren-data-'
 
 // How the engine helpers reach Wren's approval bridge (0.1.47). They used fetch, whose answer has to start
 // within 300 s, so a permission prompt left for five minutes was denied and withdrawn and an ask failed.
-// The 310 s case itself runs against the built helpers (CLAUDE.md, "slow helpers"); these cover the rest.
+// The 310 s case itself runs against the built helpers (docs/HANDOFF.md, "slow helpers"); these cover the rest.
 
 const servers: { close: () => void }[] = [];
 afterEach(() => {
