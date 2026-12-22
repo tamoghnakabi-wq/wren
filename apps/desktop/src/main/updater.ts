@@ -6,6 +6,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { Readable, Transform, Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { APP_URL, dataDir } from './config';
+import { dropHandover, handoverPipe, sealHandover } from './handover';
 import { compareVersions } from '@wren/core';
 
 // Self-updater. The update endpoint returns {version, url, sha256, size,
@@ -503,6 +504,7 @@ export class Updater {
     const pending = join(dataDir(), 'update-pending.json');
     let cmd: string;
     let args: string[];
+    let key: string | null = null;
     if (process.platform === 'win32') {
       cmd = copy;
       args = ['/S', '--updated', '--force-run'];
@@ -523,7 +525,8 @@ export class Updater {
       writeFileSync(
         script,
         `#!/bin/bash
-PID="$1"; FILE="$2"; STAGING="$3"; BUNDLE="$4"; SHA="$5"; REPORT="$6"
+PID="$1"; FILE="$2"; STAGING="$3"; BUNDLE="$4"; SHA="$5"; REPORT="$6"; PIPE="$7"
+IFS= read -r -t 10 KEY || KEY=""
 fail() { echo "$1" > "$REPORT"; [ -d "$BUNDLE" ] || { [ -d "$BUNDLE.old" ] && mv "$BUNDLE.old" "$BUNDLE"; }; /usr/bin/open "$BUNDLE"; exit 1; }
 while kill -0 "$PID" 2>/dev/null; do sleep 0.3; done
 [ "$(/usr/bin/shasum -a 256 "$FILE" | /usr/bin/cut -d' ' -f1)" = "$SHA" ] || fail "the downloaded file changed on disk"
@@ -536,12 +539,22 @@ rm -rf "$BUNDLE.old"
 mv "$BUNDLE" "$BUNDLE.old" || fail "the current app could not be moved aside"
 mv "$NEW" "$BUNDLE" || fail "the new app could not be put in place"
 rm -rf "$BUNDLE.old" "$STAGING" "$FILE"
+if [ -n "$KEY" ] && /usr/bin/mkfifo -m 600 "$PIPE"; then
+  { printf '%s\\n' "$KEY" > "$PIPE"; } & WRITER=$!
+  { for _ in {1..24}; do kill -0 "$WRITER" || exit; sleep 0.5; done; kill "$WRITER"; } 2>/dev/null &
+fi
 /usr/bin/open "$BUNDLE"
 `,
         { mode: 0o700, flag: 'wx' },
       );
       cmd = '/bin/bash';
-      args = [script, String(process.pid), copy, join(priv, 'staging'), bundle, this.state.sha256!, join(dataDir(), 'update-failed.txt')];
+      args = [script, String(process.pid), copy, join(priv, 'staging'), bundle, this.state.sha256!, join(dataDir(), 'update-failed.txt'), handoverPipe(priv)];
+      // The saved sign-ins go to the new version, so macOS doesn't ask for the Keychain again. Without this it does.
+      try {
+        key = sealHandover(this.state.version ?? '', priv);
+      } catch {
+        /* the new version asks */
+      }
     }
     rmSync(join(dataDir(), 'update-failed.txt'), { force: true });
     // Which installer and when, before it starts: enough to recognise it even if its pid can't be
@@ -549,8 +562,10 @@ rm -rf "$BUNDLE.old" "$STAGING" "$FILE"
     const installer = process.platform === 'win32' ? cmd : args[0];
     writePending({ version: this.state.version ?? '', installer, at: Date.now() }, pending);
     const started = await new Promise<Error | null>((done) => {
-      const child = spawn(cmd, args, { detached: true, stdio: 'ignore' });
+      const child = spawn(cmd, args, { detached: true, stdio: [key ? 'pipe' : 'ignore', 'ignore', 'ignore'] });
       child.once('error', done);
+      child.stdin?.on('error', () => {}); // it ended without reading the key: the new version asks
+      child.stdin?.end(`${key}\n`);
       child.once('spawn', () => {
         child.unref();
         // Which process is installing, so a Wren opened again meanwhile keeps out of its way. The
@@ -566,6 +581,7 @@ rm -rf "$BUNDLE.old" "$STAGING" "$FILE"
     });
     if (started) {
       rmSync(pending, { force: true });
+      dropHandover();
       this.state = { ...this.state, error: `The installer could not be started (${started.message}).` };
       this.onChange();
       return false;

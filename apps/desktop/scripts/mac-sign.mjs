@@ -3,10 +3,14 @@
 // When `MAC_SIGN_CERT_P12` (base64 PKCS#12 or file path) is set, signs the app
 // with that persistent certificate using a temporary keychain that is deleted
 // right after signing. This works with a free self-signed Code Signing cert
-// (no `sudo` / System keychain trust needed on CI or locally) so macOS Keychain
-// (`Wren Safe Storage`) keeps a stable Designated Requirement across updates
-// (`identifier "app.wren.desktop" and certificate root = H"<sha1>"`) instead of
-// re-prompting for the login password on every release.
+// (no `sudo` / System keychain trust needed on CI or locally), so the app keeps a
+// stable Designated Requirement across updates
+// (`identifier "app.wren.desktop" and certificate root = H"<sha1>"`).
+//
+// That alone doesn't stop macOS asking for the login password after an update: a
+// Keychain item also lists the builds that may read it (its partition list), and
+// without an Apple team ID each build is its own hash. `src/main/handover.ts` is
+// what avoids the question.
 //
 // When `MAC_SIGN_CERT_P12` is unset, falls back to electron-builder's default
 // ad-hoc signature (`-`) so local builds work with no setup.

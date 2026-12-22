@@ -211,7 +211,12 @@ describe('the scan of this computer', () => {
   });
 
   it('days and prompt tiers', () => {
-    expect(windowStart(now)).toBeLessThanOrEqual(now - 89 * 864e5);
+    // Midnight 89 calendar days back: with a clock change in between, those aren't 89 times 24 hours.
+    for (const t of [now, new Date(2026, 11, 23, 0, 19).getTime(), new Date(2026, 5, 1, 23, 50).getTime()]) {
+      const day = new Date(t);
+      day.setDate(day.getDate() - 89);
+      expect(new Date(windowStart(t)).toString()).toBe(new Date(day.getFullYear(), day.getMonth(), day.getDate()).toString());
+    }
     const base = { ts: 0, model: '', session: '', cacheWrite: 0, cacheWrite1h: 0, output: 0, reasoning: 0, speed: 'standard' as const, costUsd: null, key: null };
     expect(tierOf({ ...base, input: 1000, cacheRead: 0 })).toBe(0);
     expect(tierOf({ ...base, input: 1000, cacheRead: 250_000 })).toBe(200_000);

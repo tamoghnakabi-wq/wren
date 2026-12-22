@@ -23,6 +23,7 @@ import { Updater } from './updater';
 import { approveScriptPath } from '../engines/claude-code';
 import { localUsage, workerPath as localUsageWorker } from './local-usage';
 import { planLimits } from './plan-limits';
+import { dropHandover, takeHandover } from './handover';
 
 const DIST = __dirname;
 setApproveScript(approveScriptPath(DIST));
@@ -1066,6 +1067,8 @@ async function installerFinished(ms: number): Promise<boolean> {
 
 if (!process.argv.includes('--selftest')) app.whenReady().then(async () => {
   if (!primary) return; // quitting: another Wren is running (and owns the data folder)
+  // Just updated: take over the saved sign-ins before anything reads one, so macOS has nothing to ask.
+  await takeHandover(app.getVersion()).catch((e) => console.warn('[wren] the saved sign-ins could not be handed over:', (e as Error).message));
   // Opened again while an update is being installed: start nothing (no agents, no window) and let
   // the installer finish; it opens the new version itself (W-96). Opening that new version is the
   // installer's last step, so one that is just finishing gets a few seconds to exit first.
@@ -1074,6 +1077,7 @@ if (!process.argv.includes('--selftest')) app.whenReady().then(async () => {
     setTimeout(() => app.exit(0), 1500);
     return;
   }
+  dropHandover(); // left by an update that didn't happen
   // Device tokens given back while the server couldn't be reached: retried now and every 10 minutes (W-148).
   void retryGiveBacks().catch(() => {});
   setInterval(() => void retryGiveBacks().catch(() => {}), 10 * 60_000).unref();
