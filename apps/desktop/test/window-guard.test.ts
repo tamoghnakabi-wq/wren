@@ -1,6 +1,6 @@
 import type { WebContents } from 'electron';
 import { describe, expect, it } from 'vitest';
-import { guardWindow, onOrigin } from '../src/main/window-guard';
+import { guardWindow, loadPage, onOrigin } from '../src/main/window-guard';
 
 // Wren's window shows Wren's own origin only. 0.1.39 stopped navigations the page started but not a
 // redirect on the way (a Wren address answering with a redirect elsewhere loaded that page in the
@@ -72,5 +72,62 @@ describe('the offline page', () => {
     w.handlers.get('did-fail-load')!({}, -105, 'ERR_NAME_NOT_RESOLVED', 'https://frame.example/', false);
     w.handlers.get('did-fail-load')!({}, -3, 'ERR_ABORTED', `${ORIGIN}/app`, true);
     expect(w.offline).toEqual([`${ORIGIN}/app`]);
+  });
+});
+
+// 0.1.65: after an update, macOS asked for the Keychain while the page was loading. The app was held up for
+// 20 seconds, Chromium's network process gave up on it, and the page was lost without `did-fail-load`.
+describe('a page that gets lost on the way', () => {
+  type Outcome = 'ok' | 'lost' | 'unreachable' | 'called off';
+  function page(...outcomes: Outcome[]) {
+    const failed = new Set<(...a: unknown[]) => void>();
+    const loaded: string[] = [];
+    const offline: string[] = [];
+    const wc = {
+      on: (_e: string, fn: (...a: unknown[]) => void) => (failed.add(fn), wc),
+      off: (_e: string, fn: (...a: unknown[]) => void) => (failed.delete(fn), wc),
+      isDestroyed: () => false,
+      loadURL: async (url: string) => {
+        loaded.push(url);
+        const o = outcomes.shift() ?? 'ok';
+        if (o === 'unreachable') for (const f of failed) f({}, -102, 'ERR_CONNECTION_REFUSED', url, true);
+        if (o !== 'ok') throw Object.assign(new Error(o), { code: o === 'called off' ? 'ERR_ABORTED' : 'ERR_FAILED', errno: o === 'called off' ? -3 : -2 });
+      },
+    };
+    const load = (url: string, waits = [0, 0, 0]) => loadPage(wc as unknown as WebContents, url, (d) => offline.push(d), waits);
+    return { load, loaded, offline, failed };
+  }
+
+  it('is loaded again', async () => {
+    const p = page('lost', 'lost', 'ok');
+    await p.load(`${ORIGIN}/app`);
+    expect(p.loaded).toEqual(Array(3).fill(`${ORIGIN}/app`));
+    expect(p.offline).toEqual([]);
+    expect(p.failed.size).toBe(0);
+  });
+
+  it('shows the offline page rather than an empty window when it keeps getting lost', async () => {
+    const p = page('lost', 'lost', 'lost', 'lost');
+    await p.load(`${ORIGIN}/app`);
+    expect(p.loaded).toHaveLength(4);
+    expect(p.offline).toEqual(['ERR_FAILED']);
+  });
+
+  it('is left to the offline page when it couldn\'t be reached, and to the other page when it was called off', async () => {
+    for (const o of ['unreachable', 'called off'] as const) {
+      const p = page(o);
+      await p.load(`${ORIGIN}/app`);
+      expect(p.loaded).toHaveLength(1);
+      expect(p.offline).toEqual([]);
+    }
+  });
+
+  it('doesn\'t come back over a page opened since', async () => {
+    const p = page('lost');
+    const first = p.load(`${ORIGIN}/app`, [20]);
+    await new Promise((r) => setTimeout(r, 5));
+    await p.load(`${ORIGIN}/app/settings`);
+    await first;
+    expect(p.loaded).toEqual([`${ORIGIN}/app`, `${ORIGIN}/app/settings`]);
   });
 });

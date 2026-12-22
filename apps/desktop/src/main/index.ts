@@ -7,7 +7,7 @@ import { deviceJson, publicJson } from './api';
 import { menuTemplate, updateMenuItem, updatePrompts, type Prompt } from './appmenu';
 import { clearCapabilitiesCache } from './capabilities';
 import { clampWindowBounds, loadWindowState, parseDeepLink, safeAppPath, saveWindowState, windowBackground, type ThemeChoice } from './desktop-ux';
-import { guardWindow } from './window-guard';
+import { guardWindow, loadPage } from './window-guard';
 import * as chatgpt from './chatgpt';
 import { APP_ORIGIN, changedPolicy, dataDir, APP_URL, loadDevice, loadPolicy, permissionsReduced, readPolicy, saveDevice, savePolicy, type Policy } from './config';
 import { stopAllEngines } from '../engines/common';
@@ -410,6 +410,15 @@ async function askUser(p: Prompt): Promise<number> {
 
 // ------------------------------------------------------------------ window
 
+/** One of Wren's pages in its window. */
+function load(path: string) {
+  if (win && !win.isDestroyed()) void loadPage(win.webContents, `${APP_URL}${path}`, showOffline).catch(() => {});
+}
+
+function showOffline(desc: string, url: string) {
+  if (win && !win.isDestroyed()) void win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(offlinePage(desc, url))}`).catch(() => {});
+}
+
 function showWindow(path?: string) {
   const target = path ? safeAppPath(path) : undefined;
   if (!win || win.isDestroyed()) {
@@ -431,9 +440,9 @@ function showWindow(path?: string) {
     if (inApp) {
       void win.webContents
         .executeJavaScript(`window.dispatchEvent(new CustomEvent('wren:navigate', { detail: ${JSON.stringify(target)} }))`)
-        .catch(() => void win?.loadURL(`${APP_URL}${target}`));
+        .catch(() => load(target));
     } else {
-      void win.loadURL(`${APP_URL}${target}`);
+      load(target);
     }
   }
 }
@@ -489,7 +498,6 @@ function createWindow(path = '/app') {
     if (bounds.maximized) win.maximize();
     win.show();
   });
-  void win.loadURL(`${APP_URL}${safeAppPath(path)}`);
 
   let boundsTimer: NodeJS.Timeout | undefined;
   const persistBounds = () => {
@@ -562,8 +570,9 @@ function createWindow(path = '/app') {
   guardWindow(win.webContents, {
     origin: APP_ORIGIN,
     openExternal: (url) => void shell.openExternal(url),
-    offline: (desc, url) => void win?.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(offlinePage(desc, url))}`),
+    offline: showOffline,
   });
+  load(safeAppPath(path));
   win.on('close', (e) => {
     if (!quitting) {
       e.preventDefault();

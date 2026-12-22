@@ -50,3 +50,35 @@ export function guardWindow(wc: WebContents, o: GuardOptions) {
     o.offline(description, url);
   });
 }
+
+const loads = new WeakMap<WebContents, number>();
+
+/**
+ * Load one of Wren's pages, again if it gets lost. `did-fail-load` (above) covers a page that couldn't be
+ * reached. But Chromium's network process ends itself when the app doesn't answer it for 15 seconds at start
+ * (macOS's Keychain question holds up the whole app until it's answered), and a page on its way through it
+ * is lost without that event: only `loadURL` says so. The window stayed empty: black (0.1.65, after an update).
+ */
+export async function loadPage(wc: WebContents, url: string, offline: GuardOptions['offline'], waits = [0, 1000, 3000]) {
+  const load = (loads.get(wc) ?? 0) + 1;
+  loads.set(wc, load);
+  for (let i = 0; ; i++) {
+    let reported = false;
+    const onFail = (_e: unknown, _code: number, _description: string, _url: string, isMainFrame: boolean) => void (reported ||= isMainFrame);
+    wc.on('did-fail-load', onFail);
+    let error: { code?: string; errno?: number; message?: string };
+    try {
+      return await wc.loadURL(url);
+    } catch (e) {
+      error = e as typeof error;
+    } finally {
+      if (!wc.isDestroyed()) wc.off('did-fail-load', onFail);
+    }
+    // Reported: the window shows the offline page already. -3: called off, for another page.
+    const over = () => wc.isDestroyed() || loads.get(wc) !== load;
+    if (reported || error.errno === -3 || over()) return;
+    if (i >= waits.length) return offline(error.code ?? error.message ?? 'ERR_FAILED', url);
+    await new Promise((r) => setTimeout(r, waits[i]));
+    if (over()) return;
+  }
+}
