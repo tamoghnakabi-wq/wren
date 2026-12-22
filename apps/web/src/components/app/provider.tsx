@@ -12,6 +12,9 @@ interface AppState {
   profile: Profile | null;
   agents: Agent[];
   agentsLoading: boolean;
+  /** The agents couldn’t be loaded (offline, say) and none are known: not the same as having none. */
+  agentsFailed: boolean;
+  reloadAgents: () => void;
   devices: Device[];
   approvals: Approval[];
   notifications: Notification[];
@@ -131,6 +134,8 @@ export function AppProvider({ userId, email, children }: { userId: string; email
       profile: profile.rows[0] ?? null,
       agents: agents.rows,
       agentsLoading: agents.loading,
+      agentsFailed: !!agents.error && !agents.rows.length,
+      reloadAgents: agents.reload,
       devices: devices.rows,
       approvals: approvals.rows,
       notifications: notifications.rows,
@@ -141,7 +146,7 @@ export function AppProvider({ userId, email, children }: { userId: string; email
       reloadProfile: profile.reload,
       agentById: (id) => agents.rows.find((a) => a.id === id),
     }),
-    [userId, email, profile.rows, profile.reload, agents.rows, agents.loading, devices.rows, approvals.rows, notifications.rows, active.rows, desk, flags],
+    [userId, email, profile.rows, profile.reload, agents.rows, agents.loading, agents.error, agents.reload, devices.rows, approvals.rows, notifications.rows, active.rows, desk, flags],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

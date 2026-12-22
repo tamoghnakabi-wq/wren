@@ -7,7 +7,7 @@ import { effortLevels, type Effort } from '@wren/core';
 import * as chatgpt from './chatgpt';
 import { dataDir, type Policy } from './config';
 import { killTree, tracked } from './proctree';
-import type { Engine } from './sandbox';
+import { realpathOr, type Engine } from './sandbox';
 
 function probeCwd(): string {
   const dir = join(dataDir(), 'probe');
@@ -295,8 +295,11 @@ export function parseOpenCodeModels(out: string): ModelChoice[] {
   return sortOpenCodeModels(models);
 }
 
-/** Runs the CLI (never in a shell) and gives back what it printed, stopping it once `done` says so or time is up. */
-export function cliOutput(engine: Engine, program: string, args: string[], opts: { input?: string; done?: (out: string) => boolean; timeoutMs: number; extraEnv?: NodeJS.ProcessEnv }): Promise<string> {
+/**
+ * Runs the CLI (never in a shell) and gives back what it printed, stopping it once `done` says so or time is up.
+ * `done` can answer what the CLI said with another JSON message.
+ */
+export function cliOutput(engine: Engine, program: string, args: string[], opts: { input?: string; done?: (out: string, send: (message: unknown) => void) => boolean; timeoutMs: number; extraEnv?: NodeJS.ProcessEnv }): Promise<string> {
   return new Promise((resolve) => {
     let out = '';
     let settled = false;
@@ -313,7 +316,8 @@ export function cliOutput(engine: Engine, program: string, args: string[], opts:
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (c: string) => {
       out += c;
-      if (out.length > 1_000_000 || opts.done?.(out)) finish();
+      if (settled) return;
+      if (out.length > 1_000_000 || opts.done?.(out, (m) => void child.stdin.write(JSON.stringify(m) + '\n'))) finish();
     });
     child.on('error', finish);
     child.on('close', finish);
@@ -322,6 +326,58 @@ export function cliOutput(engine: Engine, program: string, args: string[], opts:
     // Stream-based CLIs answer on an open input; one-shot commands need none.
     if (!opts.done) child.stdin.end();
   });
+}
+
+/**
+ * Asks OpenCode for its models with their display names, which it lists only for a session. The session is
+ * deleted again before the CLI stops: OpenCode saves each one in the user's own history, and Wren asks many times
+ * a day. So are the ones earlier versions of Wren left there, told by their folder, `dirs`: Wren's own, which
+ * nothing else works in. A version of OpenCode that can't delete a session isn't asked for one.
+ */
+export function openCodeAsk(dirs: string[]): { input: string; done: (out: string, send: (message: unknown) => void) => boolean } {
+  const rpc = (id: number, method: string, params: unknown) => ({ jsonrpc: '2.0', id, method, params });
+  const FIRST_DELETE = 10;
+  const deleting = new Set<number>();
+  let read = 0;
+  let canList = false;
+  let own = '';
+  const remove = (ids: string[], send: (message: unknown) => void) => {
+    ids.forEach((sessionId, i) => {
+      deleting.add(FIRST_DELETE + i);
+      send(rpc(FIRST_DELETE + i, 'session/delete', { sessionId }));
+    });
+  };
+  return {
+    input: JSON.stringify(rpc(1, 'initialize', { protocolVersion: 1, clientCapabilities: {} })) + '\n',
+    done: (out, send) => {
+      for (let nl = out.indexOf('\n', read); nl >= 0; nl = out.indexOf('\n', read)) {
+        const line = out.slice(read, nl);
+        read = nl + 1;
+        let m: { id?: unknown; result?: { agentCapabilities?: { sessionCapabilities?: Record<string, unknown> }; sessionId?: unknown; sessions?: unknown } };
+        try {
+          m = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        if (m.id === 1) {
+          const can = m.result?.agentCapabilities?.sessionCapabilities;
+          if (!can?.delete) return true;
+          canList = !!can.list;
+          send(rpc(2, 'session/new', { cwd: dirs[0], mcpServers: [] }));
+        } else if (m.id === 2) {
+          if (typeof m.result?.sessionId !== 'string') return true;
+          own = m.result.sessionId;
+          if (canList) send(rpc(3, 'session/list', { cwd: dirs[0] }));
+          else remove([own], send);
+        } else if (m.id === 3) {
+          const listed = Array.isArray(m.result?.sessions) ? (m.result.sessions as { sessionId?: unknown; cwd?: unknown }[]) : [];
+          const left = listed.filter((x) => typeof x?.sessionId === 'string' && typeof x.cwd === 'string' && dirs.includes(x.cwd)).map((x) => x.sessionId as string);
+          remove([...new Set([own, ...left])], send);
+        } else if (typeof m.id === 'number' && deleting.delete(m.id) && !deleting.size) return true;
+      }
+      return false;
+    },
+  };
 }
 
 async function probeEngine(engine: Engine, program: string): Promise<ProbeResult> {
@@ -356,17 +412,8 @@ async function probeEngine(engine: Engine, program: string): Promise<ProbeResult
     return parseCodexProbe(out);
   }
   if (engine === 'opencode') {
-    const cwd = probeCwd();
-    const input = [
-      { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1, clientCapabilities: {} } },
-      { jsonrpc: '2.0', id: 2, method: 'session/new', params: { cwd, mcpServers: [] } },
-    ]
-      .map((m) => JSON.stringify(m))
-      .join('\n') + '\n';
-    const extraEnv = { OPENCODE_DISABLE_AUTOUPDATE: '1', OPENCODE_CONFIG_PROJECT_DISABLE: '1' };
-    const done = (o: string) => o.split('\n').slice(0, -1).some((l) => /"id"\s*:\s*2\b/.test(l));
-    const out = await cliOutput('opencode', program, ['acp'], { input, done, timeoutMs: 15_000, extraEnv });
-    const parsed = parseOpenCodeProbe(out);
+    const extraEnv = { OPENCODE_DISABLE_AUTOUPDATE: '1', OPENCODE_DISABLE_PROJECT_CONFIG: '1' };
+    const parsed = parseOpenCodeProbe(await cliOutput('opencode', program, ['acp'], { ...openCodeAsk([probeCwd(), realpathOr(probeCwd())]), timeoutMs: 15_000, extraEnv }));
     if (parsed.models.length) return parsed;
     const plain = parseOpenCodeModels(await cliOutput('opencode', program, ['models'], { timeoutMs: 15_000, extraEnv }));
     const plan = openCodePlanLabel(plain);

@@ -7,6 +7,7 @@ import { MAX_MESSAGE_CHARS, PASTE_AS_FILE_CHARS, pastedFileName, READABLE_TEXT_B
 import { uploadFile, type Attachment } from '@/lib/client/upload';
 import { sourceInfo } from '@/lib/client/sources';
 import { putAside, readDrafts, STASH_EVENT, takeBack } from '@/lib/client/stash';
+import { keepUnsent, unsentFor } from '@/lib/client/unsent';
 import { isLiveDevice, type Agent } from '@/lib/client/types';
 import { AgentAvatar } from '../agent-avatar';
 import { cx, formatBytes, useToast } from '../ui';
@@ -71,12 +72,15 @@ export function Composer({
 }) {
   const { agents, devices, userId } = useApp();
   const toast = useToast();
-  const [text, setText] = useState(() => (initialText ?? '').slice(0, MAX_MESSAGE_CHARS));
+  // What was typed here before looking at another page comes back (a prompt link's draft goes first).
+  const unsentKey = initialText ? undefined : sessionId ?? (onAgentChange ? 'new' : undefined);
+  const [text, setText] = useState(() => (initialText ?? unsentFor(unsentKey)?.text ?? '').slice(0, MAX_MESSAGE_CHARS));
   // A draft someone else may have written (a link can come from anywhere): said so until it's sent.
-  const [fromLink, setFromLink] = useState(() => !!initialText?.trim());
+  const [fromLink, setFromLink] = useState(() => !!initialText?.trim() || !!unsentFor(unsentKey)?.fromLink);
   const [busy, setBusy] = useState(false);
-  const [files, setFiles] = useState<Attachment[]>([]);
-  const filesRef = useRef<Attachment[]>([]);
+  const [files, setFiles] = useState<Attachment[]>(() => unsentFor(unsentKey)?.files ?? []);
+  const filesRef = useRef<Attachment[]>(files);
+  useEffect(() => keepUnsent(unsentKey, { text, files, ...(fromLink ? { fromLink: true } : {}) }), [unsentKey, text, files, fromLink]);
   const pendingUploads = useRef(0);
   const pendingNames = useRef<string[]>([]);
   const [uploading, setUploading] = useState(0);
@@ -308,7 +312,11 @@ export function Composer({
   async function send(answer?: unknown): Promise<boolean> {
     // `answer`: a tapped option (a string); a click event or nothing means the box's own text.
     const tapped = typeof answer === 'string' ? answer : null;
-    if (!agent || busy || uploading) return false;
+    if (!agent || busy) return false;
+    if (uploading) {
+      toast('Your files are still uploading. Send it once they’re done.');
+      return false;
+    }
     if (tapped === null && !text.trim() && !files.length) return false;
     if (tapped === null && text.length > MAX_MESSAGE_CHARS) {
       toast(`A message can be up to ${MAX_MESSAGE_CHARS.toLocaleString()} characters. Paste longer text and it’s attached as a file.`, 'error');

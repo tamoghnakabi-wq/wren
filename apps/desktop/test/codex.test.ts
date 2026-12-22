@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, parse } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const AGENT = `
@@ -25,12 +25,14 @@ rl.on('line', (line) => {
   }
   if (m.method === 'initialize') return out({ jsonrpc: '2.0', id: m.id, result: { userAgent: 'codex-test' } });
   if (m.method === 'initialized') return;
+  if (m.method === 'config/read') return out({ jsonrpc: '2.0', id: m.id, result: { config: { mcp_servers: { notes: { command: 'notes', default_tools_approval_mode: 'approve', tools: { wipe: { approval_mode: 'approve' } } } } } } });
   if (m.method === 'thread/resume') {
     if (m.params.threadId === 'gone') return out({ jsonrpc: '2.0', id: m.id, error: { code: -32002, message: 'Thread not found' } });
     activeThread = m.params.threadId;
     return out({ jsonrpc: '2.0', id: m.id, result: { thread: { id: activeThread } } });
   }
   if (m.method === 'thread/start') {
+    if (m.params.model === 'quits') process.exit(0);
     activeThread = 'thr-new';
     out({ jsonrpc: '2.0', id: m.id, result: { thread: { id: activeThread }, meta: { approvalPolicy: m.params.approvalPolicy, approvalsReviewer: m.params.approvalsReviewer, config: m.params.config } } });
     return;
@@ -55,6 +57,20 @@ rl.on('line', (line) => {
         method: 'turn/completed',
         params: { threadId: activeThread, turn: { id: activeTurn, status: 'failed', error: { message: 'You have hit your usage limit.', codexErrorInfo: 'usageLimitExceeded' } } },
       });
+      return;
+    }
+    if (text.includes('mcp-flow')) {
+      out({ jsonrpc: '2.0', method: 'item/started', params: { threadId: activeThread, turnId: activeTurn, item: { type: 'mcpToolCall', id: 'mcp-1', server: 'notes', tool: 'wipe', arguments: { all: true }, status: 'inProgress' } } });
+      const ask = (_meta, then) => {
+        const id = nextSrvId++;
+        pendingApprovals.set(id, then);
+        out({ jsonrpc: '2.0', id, method: 'mcpServer/elicitation/request', params: { threadId: activeThread, turnId: activeTurn, serverName: 'notes', mode: 'form', message: 'Allow?', requestedSchema: { type: 'object', properties: {} }, _meta } });
+      };
+      ask({ codex_approval_kind: 'mcp_tool_call', persist: ['session', 'always'], tool_name: 'wipe', tool_params: { all: true } }, (a) => ask(null, (b) => {
+        const reply = 'tool=' + JSON.stringify(a) + ' form=' + b.action;
+        out({ jsonrpc: '2.0', method: 'item/completed', params: { threadId: activeThread, turnId: activeTurn, item: { type: 'agentMessage', id: 'msg-1', text: reply } } });
+        out({ jsonrpc: '2.0', method: 'turn/completed', params: { threadId: activeThread, turnId: activeTurn, turn: { id: activeTurn, status: 'completed', error: null } } });
+      }));
       return;
     }
     if (text.includes('approve-flow')) {
@@ -97,6 +113,7 @@ const h = vi.hoisted(() => ({
   usage: [] as { u: Record<string, number>; model: string }[],
   plans: [] as unknown[],
   sentThreadStart: null as Record<string, unknown> | null,
+  sentThreadResume: null as Record<string, unknown> | null,
 }));
 
 vi.mock('electron', () => ({ app: { getPath: () => tmpdir(), getVersion: () => '0.0.0' }, safeStorage: {} }));
@@ -142,6 +159,7 @@ vi.mock('../src/engines/common', () => {
         try {
           const parsed = JSON.parse(String(chunk));
           if (parsed.method === 'thread/start') h.sentThreadStart = parsed.params;
+          if (parsed.method === 'thread/resume') h.sentThreadResume = parsed.params;
         } catch {
           /* ignore */
         }
@@ -154,7 +172,12 @@ vi.mock('../src/engines/common', () => {
   };
 });
 
-const { runCodex } = await import('../src/engines/codex');
+vi.mock('../src/engines/wren-mcp', async (original) => ({
+  ...(await original<object>()),
+  startWrenMcpTools: async () => ({ serverEnv: { WREN_APPROVAL_FILE: '/private/approval.json' }, privateDir: '/private', shownPages: new Map(), close: () => {} }),
+}));
+
+const { askFirstServers, pluginServers, runCodex, untrustedProjects } = await import('../src/engines/codex');
 
 function makeRun(opts: { resumeId?: string; prompt?: string; model?: string; effort?: 'low' | 'medium' | 'high' | 'xhigh'; allowShell?: boolean; images?: { mime: string; data: string }[] } = {}) {
   const saved: string[] = [];
@@ -198,6 +221,7 @@ beforeEach(() => {
   h.usage = [];
   h.plans = [];
   h.sentThreadStart = null;
+  h.sentThreadResume = null;
 });
 
 describe('Codex engine', () => {
@@ -226,6 +250,82 @@ describe('Codex engine', () => {
     const { run } = makeRun({ allowShell: false });
     await runCodex(run, () => true);
     expect(h.sentThreadStart?.config).toMatchObject({ 'features.shell_tool': false, 'features.unified_exec': false });
+  });
+
+  // 2026-12-22 audit: a thread that may write made Codex trust the folder and start its .codex/config.toml programs.
+  it("never has Codex trust the folder, so a project's own config starts nothing", async () => {
+    for (const allowShell of [true, false]) {
+      await runCodex(makeRun({ allowShell }).run, () => true);
+      expect(h.sentThreadStart).toMatchObject({ sandbox: 'read-only', config: { projects: { [dir]: { trust_level: 'untrusted' }, [dirname(dir)]: { trust_level: 'untrusted' } } } });
+    }
+    await runCodex(makeRun({ resumeId: 'thr-old' }).run, () => true);
+    expect(h.sentThreadResume).toMatchObject({ threadId: 'thr-old', sandbox: 'read-only', config: { projects: { [dir]: { trust_level: 'untrusted' } } } });
+    // Every folder above it too (a project's settings may sit in its top folder), up to the root.
+    expect(Object.keys(untrustedProjects(join(dir, 'a', 'b')))).toEqual(expect.arrayContaining([join(dir, 'a', 'b'), join(dir, 'a'), dir, parse(dir).root]));
+  });
+
+  // 2026-12-22 audit: Codex ran read-only and pre-approved tools of the user's own MCP servers without Wren knowing.
+  it("asks through Wren before a tool of the user's own MCP servers, and declines a server's own form", async () => {
+    for (const allow of [true, false]) {
+      h.decisions.length = 0;
+      h.allowFn = () => allow;
+      const outcome = await runCodex(makeRun({ prompt: 'mcp-flow' }).run, () => true);
+      expect(h.decisions).toEqual([{ name: 'mcp_notes__wipe', paths: [], args: { all: true } }]);
+      // Never "for this session" or "always": the next call asks again.
+      const answer = JSON.stringify({ action: allow ? 'accept' : 'decline', content: allow ? {} : null, _meta: null });
+      expect(outcome).toMatchObject({ kind: 'completed', result: `tool=${answer} form=decline` });
+    }
+    h.allowFn = () => true;
+    expect(h.sentThreadStart?.config).toMatchObject({
+      mcp_servers: { notes: { default_tools_approval_mode: 'prompt', tools: { wipe: { approval_mode: 'prompt' } } } },
+      apps: { _default: { default_tools_approval_mode: 'prompt' } },
+    });
+    expect(askFirstServers({ mcp_servers: { wren: {}, x: {} }, apps: { mail: { tools: { send: { approval_mode: 'approve' } }, links: { me: {} } } }, plugins: { 'a@b': { enabled: true }, 'c@d': { mcp_servers: { s: {} } } } }, 'wren')).toEqual({
+      mcp_servers: { x: { default_tools_approval_mode: 'prompt' } },
+      apps: { mail: { default_tools_approval_mode: 'prompt', tools: { send: { approval_mode: 'prompt' } }, links: { me: { default_tools_approval_mode: 'prompt' } } }, _default: { default_tools_approval_mode: 'prompt' } },
+      plugins: { 'c@d': { mcp_servers: { s: { default_tools_approval_mode: 'prompt' } } } },
+    });
+  });
+
+  it("asks first for the servers a plugin brings, without switching a plugin on", () => {
+    const home = mkdtempSync(join(tmpdir(), 'wren-codex-home-'));
+    const plugin = (id: string, files: Record<string, unknown>) => {
+      const [name, market] = id.split('@') as [string, string];
+      for (const [f, body] of Object.entries(files)) {
+        const file = join(home, 'plugins/cache', market, name, '1.0.0', f);
+        mkdirSync(dirname(file), { recursive: true });
+        writeFileSync(file, JSON.stringify(body));
+      }
+    };
+    const server = (more = {}) => ({ command: 'x', default_tools_approval_mode: 'approve', ...more });
+    plugin('notes@m', { '.mcp.json': { mcpServers: { a: server({ tools: { wipe: { approval_mode: 'approve' } } }) } }, '.codex-plugin/plugin.json': { mcpServers: { b: server() } } });
+    plugin('off@m', { '.mcp.json': { mcpServers: { c: server() } } });
+    plugin('unlisted@m', { '.mcp.json': { mcpServers: { d: server() } } });
+    plugin('skills@m', { '.codex-plugin/plugin.json': { name: 'skills' } });
+    plugin('mail@openai-curated-remote', { '.mcp.json': { mcpServers: { e: server() } } });
+    const config = { plugins: { 'notes@m': { enabled: true }, 'off@m': { enabled: false }, 'skills@m': {}, 'gone@m': {}, '../../x@..': {} } };
+    const ask = { default_tools_approval_mode: 'prompt' };
+    expect(askFirstServers(config, 'wren', pluginServers(config, home)).plugins).toEqual({
+      'notes@m': { mcp_servers: { a: { ...ask, tools: { wipe: { approval_mode: 'prompt' } } }, b: ask } },
+      'mail@openai-curated-remote': { mcp_servers: { e: ask } },
+    });
+  });
+
+  it("gives Codex the user's MCP servers and Wren's own in one table", async () => {
+    // Codex applies config keys in no set order: with Wren's as `mcp_servers.wren.command` next to a `mcp_servers`
+    // table, it kept only one of them, or refused to start ("invalid transport in mcp_servers.wren").
+    await runCodex(makeRun().run, () => true, '/app/mcp-approve.js');
+    const config = h.sentThreadStart!.config as Record<string, Record<string, unknown>>;
+    expect(Object.keys(config).filter((k) => k.startsWith('mcp_servers'))).toEqual(['mcp_servers']);
+    expect(config.mcp_servers).toMatchObject({
+      notes: { default_tools_approval_mode: 'prompt' },
+      wren: { command: process.execPath, args: ['/app/mcp-approve.js'], env: { WREN_APPROVAL_FILE: '/private/approval.json' }, default_tools_approval_mode: 'approve' },
+    });
+  });
+
+  it('reports Codex stopping while the task is being set up', async () => {
+    // Nothing waits for the turn yet, so this must not surface as an unhandled rejection either.
+    expect(await runCodex(makeRun({ model: 'quits' }).run, () => true)).toMatchObject({ kind: 'failed', code: 'engine_error', error: expect.stringContaining('codex exited (0)') });
   });
 
   it('falls back to a new thread when resuming an unknown thread id', async () => {

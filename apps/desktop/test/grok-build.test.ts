@@ -96,6 +96,7 @@ vi.mock('../src/engines/common', () => {
     decide: async () => ({ allow: true }),
     startApprovalBridge: async () => (h.bridgesOpen++, { url: 'http://127.0.0.1:9', token: 't', close: () => void h.bridgesOpen-- }),
     effortFlag: () => h.effortFlag,
+    cliHasFlag: (_e: string, _cli: string, flag: string) => flag !== '--no-leader' || h.effortFlag !== null,
     spawnEngine: async (_engine: string, _cli: string, args: string[]) => {
       if (h.spawnFails) throw new Error('spawn failed');
       h.spawned++;
@@ -235,6 +236,7 @@ describe('Grok Build model and effort', () => {
     await runGrokBuild({ ...r, model: 'grok-4.7', effort: 'low' }, () => true, '/dev/null');
     expect(h.args.slice(0, 6)).toEqual(['--no-auto-update', 'agent', '-m', 'grok-4.7', '--reasoning-effort', 'low']);
     expect(h.args.at(-1)).toBe('stdio');
+    expect(h.args).toContain('--no-leader'); // never the agent shared by the user's own Grok windows
   });
 
   it('passes Extra high, and leaves a level Grok does not take to its own default', async () => {

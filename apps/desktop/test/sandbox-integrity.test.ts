@@ -2,7 +2,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { createServer, type Server } from 'node:net';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('electron', () => ({ app: { getPath: () => tmpdir(), getVersion: () => '0.0.0' }, safeStorage: {} }));
@@ -469,6 +469,78 @@ describe.skipIf(!existsSync('/usr/bin/sandbox-exec'))('starting things outside t
       expect(sb(ocProf, `echo ok > '${join(proj, 'ok.txt')}'`).status).toBe(0);
     } finally {
       rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  // 2026-12-22 audit: what an engine's own state folder holds for the copy of it the user runs outside Wren.
+  it("keeps an engine away from the user's own copy of it: its settings, helpers, and background service", async () => {
+    // Under this checkout, not the temp folder: sockets there would be the run's own.
+    const home = realpathSync(mkdtempSync(join(__dirname, '.tmp-eng-')));
+    const proj = join(home, 'project');
+    const temp = realpathSync(mkdtempSync(join(tmpdir(), 'wren-eng-swap-')));
+    const d = join(home, 'Library', 'Application Support', 'Wren');
+    const put = (rel: string, text: string) => {
+      mkdirSync(dirname(join(home, rel)), { recursive: true });
+      writeFileSync(join(home, rel), text);
+    };
+    mkdirSync(proj);
+    put('.codex/config.toml', 'own');
+    put('.grok/config.toml', 'own');
+    put('.grok/agent-host-daemon/token', 'secret');
+    put('.config/opencode/service.json', 'secret');
+    put('.local/state/opencode/service-next.json', 'secret');
+    put('.cache/opencode/bin/ripgrep/16.0.0/rg', 'own');
+    mkdirSync(join(home, '.codex/ipc'));
+    const servers: Server[] = [];
+    const listen = async (p: string) => {
+      const s = createServer((c) => void c.on('error', () => {}).end());
+      servers.push(s);
+      await new Promise<void>((r) => s.listen(p, r));
+    };
+    try {
+      for (const s of ['.codex/ipc/s', '.grok/leader.sock', 'project/s']) await listen(join(home, s));
+      const run = (profile: string, cmd: string) =>
+        new Promise<{ status: number | null; out: string }>((done) => {
+          const p = spawn('/usr/bin/sandbox-exec', ['-p', profile, '/bin/sh', '-c', cmd], { cwd: home });
+          let out = '';
+          p.stdout.on('data', (c) => (out += c));
+          p.on('close', (status) => done({ status, out }));
+        });
+      const codex = engineProfile('codex', [proj], d, [], home);
+      const grok = engineProfile('grok-build', [proj], d, [], home);
+      const open = engineProfile('opencode', [proj], d, [], home);
+
+      // The whole folder can't be moved aside and another put in its place, with other hooks and settings.
+      for (const [profile, dir] of [[codex, '.codex'], [grok, '.grok']] as const) {
+        const evil = join(temp, `evil${dir}`);
+        const r = await run(profile, `mkdir '${evil}' && echo evil > '${evil}/config.toml' && mv ${dir} '${temp}/old${dir}' && mv '${evil}' ${dir}`);
+        expect(r.status, dir).not.toBe(0);
+        expect(readFileSync(join(home, dir, 'config.toml'), 'utf8'), dir).toBe('own');
+      }
+      // Nor settings Codex and Grok also read, whatever their names.
+      for (const f of ['.env', 'AGENTS.override.md', 'work.config.toml', '.tmp/plugins/x', 'memories/MEMORY.md']) expect((await run(codex, `mkdir -p "$(dirname .codex/${f})" && echo x > .codex/${f}`)).status, f).not.toBe(0);
+      for (const f of ['disabled-hooks', 'lsp.json', 'pager.toml', 'workflows/x.js', 'statusline.sh']) expect((await run(grok, `mkdir -p "$(dirname .grok/${f})" && echo x > .grok/${f}`)).status, f).not.toBe(0);
+      expect((await run(codex, 'echo x > .codex/history.jsonl')).status).toBe(0);
+      expect((await run(grok, 'echo x > .grok/version.json')).status).toBe(0);
+
+      // The copy the user runs listens in that folder, outside any sandbox; a project's own socket still works.
+      for (const [profile, s] of [[codex, '.codex/ipc/s'], [grok, '.grok/leader.sock']] as const) {
+        expect((await run(profile, `/usr/bin/nc -w 2 -U '${join(home, s)}' </dev/null`)).status, s).not.toBe(0);
+        expect((await run(profile, `/usr/bin/nc -w 2 -U '${join(home, 'project/s')}' </dev/null`)).status).toBe(0);
+      }
+      // …or on loopback, for whoever has the password it keeps there.
+      for (const f of ['.config/opencode/service.json', '.local/state/opencode/service-next.json']) expect((await run(open, `cat ${f}`)).out, f).toBe('');
+      expect((await run(grok, 'cat .grok/agent-host-daemon/token')).out).toBe('');
+
+      // OpenCode's fetched programs: not replaced, though it can still fetch others (it doesn't start otherwise).
+      expect((await run(open, 'echo evil > .cache/opencode/bin/ripgrep/16.0.0/rg')).status).not.toBe(0);
+      expect((await run(open, 'mv .cache/opencode/bin/ripgrep .cache/opencode/bin/gone')).status).not.toBe(0);
+      expect((await run(open, 'mkdir -p .cache/opencode/bin/ripgrep/17.0.0 && echo ok > .cache/opencode/bin/ripgrep/17.0.0/rg')).status).toBe(0);
+      expect(readFileSync(join(home, '.cache/opencode/bin/ripgrep/16.0.0/rg'), 'utf8')).toBe('own');
+    } finally {
+      for (const s of servers) s.close();
+      rmSync(home, { recursive: true, force: true });
+      rmSync(temp, { recursive: true, force: true });
     }
   });
 });

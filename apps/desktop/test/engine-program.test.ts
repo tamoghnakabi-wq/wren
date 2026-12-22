@@ -11,7 +11,7 @@ const found = vi.hoisted(() => ({ clis: [] as string[] }));
 vi.mock('electron', () => ({ app: { getPath: () => tmpdir(), getVersion: () => '0.0.0' }, safeStorage: {} }));
 vi.mock('../src/engines/common', () => ({ findClis: () => found.clis }));
 vi.mock('../src/main/shellenv', async (orig) => ({ ...(await orig<typeof import('../src/main/shellenv')>()), toolEnv: async () => ({}) }));
-const { checkEngineProgram, nativeProgram } = await import('../src/main/sandbox');
+const { agentCanWrite, checkEngineProgram, nativeProgram } = await import('../src/main/sandbox');
 
 const scratch = realpathSync(mkdtempSync(join(__dirname, '.tmp-home-')));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
@@ -35,6 +35,20 @@ describe('the engine program Wren starts outside the sandbox', () => {
     symlinkSync(real, link);
     expect(check(link)).toEqual({ program: realpathSync(real) });
     expect(check(link, [])).toEqual({ program: realpathSync(real) });
+  });
+
+  it.runIf(process.platform === 'darwin')('starts the Claude Code the Claude desktop app installed, in a folder no agent may write (2026-12-22)', () => {
+    const app = join(home, 'Library/Application Support/Claude');
+    const real = put(join(app, 'claude-code/9.9.9/b8afcb8ba871/claude.app/Contents/MacOS/claude'), native);
+    const link = join(home, '.local/bin/claude-desktop');
+    mkdirSync(dirname(link), { recursive: true });
+    symlinkSync(real, link);
+    // With the whole home folder allowed too: the folder stays off limits to agents, or the check would refuse it.
+    expect(check(link)).toEqual({ program: realpathSync(real) });
+    for (const p of [real, join(app, 'claude_desktop_config.json')]) expect(agentCanWrite(p, [home], data, home)).toBe(false);
+    // Only the installer's own folder counts, not the rest of the app's data, and the same rules hold inside it.
+    expect(check(put(join(app, 'elsewhere/claude'), native))).toMatchObject({ why: expect.stringMatching(/own installer/) });
+    expect(check(put(join(app, 'claude-code/9.9.8/x/claude')))).toMatchObject({ why: expect.stringMatching(/is a script/) });
   });
 
   it('refuses a launcher that runs code from somewhere agents may write, even in a folder they may not (W-187)', () => {

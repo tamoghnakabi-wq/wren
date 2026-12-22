@@ -5,7 +5,7 @@ import { CheckCircle2, MoreHorizontal, Pause, Pencil, Play, Plus, RotateCcw, Tar
 import { Suspense, useState } from 'react';
 import { AgentAvatar } from '@/components/agent-avatar';
 import { useApp } from '@/components/app/provider';
-import { Button, ButtonLink, Card, cx, Dialog, EmptyState, Input, Label, Menu, PageHeader, Select, SkeletonList, Textarea, timeAgo, useConfirm, useToast } from '@/components/ui';
+import { Button, ButtonLink, Card, cx, Dialog, EmptyState, Input, Label, LoadFailed, Menu, PageHeader, Select, SkeletonList, Textarea, timeAgo, useConfirm, useToast } from '@/components/ui';
 import { api } from '@/lib/client/api';
 import { useLive } from '@/lib/client/live';
 import type { Goal } from '@/lib/client/types';
@@ -55,9 +55,7 @@ function Goals() {
       {goals.loading && !goals.rows.length ? (
         <SkeletonList rows={3} avatar={false} />
       ) : goals.error && !goals.rows.length ? (
-        <EmptyState icon={<Target className="h-6 w-6" />} title="Couldn’t load goals" action={<Button onClick={goals.reload}>Try again</Button>}>
-          {goals.error}
-        </EmptyState>
+        <LoadFailed what="your goals" retry={goals.reload} />
       ) : !goals.rows.length ? (
         <EmptyState
           icon={<Target className="h-6 w-6" />}
@@ -272,6 +270,7 @@ function EditGoalDialog({ goal, onClose, onSaved }: { goal: Goal; onClose: () =>
   const toast = useToast();
   const [title, setTitle] = useState(goal.title);
   const [details, setDetails] = useState(goal.details ?? '');
+  const [opened] = useState(() => goal.steps);
   const [steps, setSteps] = useState<{ text: string; done: boolean }[]>(() => goal.steps.map((s) => ({ ...s })));
   const [newStep, setNewStep] = useState('');
   const [saving, setSaving] = useState(false);
@@ -287,8 +286,12 @@ function EditGoalDialog({ goal, onClose, onSaved }: { goal: Goal; onClose: () =>
     if (!title.trim() || saving) return;
     setSaving(true);
     try {
-      const cleaned = steps.map((s) => ({ text: s.text.trim(), done: s.done })).filter((s) => s.text);
-      await api(`/api/goals/${goal.id}`, { method: 'PATCH', body: { title: title.trim(), details, steps: cleaned } });
+      // A step still in the box counts too.
+      const pending = steps.length < 30 && newStep.trim() ? [{ text: newStep.trim().slice(0, 400), done: false }] : [];
+      const cleaned = [...steps.map((s) => ({ text: s.text.trim(), done: s.done })), ...pending].filter((s) => s.text);
+      // Only when they were changed here: the agent may have moved on with the steps since this opened.
+      const changed = JSON.stringify(cleaned) !== JSON.stringify(opened.map((s) => ({ text: s.text, done: s.done })));
+      await api(`/api/goals/${goal.id}`, { method: 'PATCH', body: { title: title.trim(), details, ...(changed ? { steps: cleaned } : {}) } });
       toast('Goal updated.', 'success');
       onSaved();
       onClose();

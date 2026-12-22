@@ -6,7 +6,7 @@ import { CalendarClock, Play, Plus, Trash2, X } from 'lucide-react';
 import { Suspense, useEffect, useState, useSyncExternalStore } from 'react';
 import { AgentAvatar } from '@/components/agent-avatar';
 import { useApp } from '@/components/app/provider';
-import { Button, ButtonLink, cx, Dialog, EmptyState, Input, Label, PageHeader, Select, SkeletonList, Switch, Textarea, timeAgo, useConfirm, useToast } from '@/components/ui';
+import { Button, ButtonLink, cx, Dialog, EmptyState, Input, Label, LoadFailed, PageHeader, Select, SkeletonList, Switch, Textarea, timeAgo, useConfirm, useToast } from '@/components/ui';
 import { api } from '@/lib/client/api';
 import { cronToPreset, describeCronClient, presetToCron, type Preset } from '@/lib/client/cron';
 import { useLive } from '@/lib/client/live';
@@ -70,6 +70,8 @@ function Schedules() {
       )}
       {s.loading ? (
         <SkeletonList rows={3} avatar={false} />
+      ) : s.error && !s.rows.length ? (
+        <LoadFailed what="your schedules" retry={s.reload} />
       ) : !visibleRows.length ? (
         <EmptyState
           icon={<CalendarClock className="h-6 w-6" />}
@@ -188,6 +190,8 @@ function ScheduleDialog({ schedule, defaultAgent, timezone, onClose, onSaved }: 
   const [busy, setBusy] = useState(false);
   const cron = presetToCron(preset, time, weekday, dom, custom);
   const atDate = new Date(at);
+  // The time field was cleared: say so instead of taking it as midnight.
+  const needsTime = !once && !time && ['daily', 'weekdays', 'weekly', 'monthly'].includes(preset);
 
   const save = async () => {
     setBusy(true);
@@ -242,7 +246,7 @@ function ScheduleDialog({ schedule, defaultAgent, timezone, onClose, onSaved }: 
           <Button variant="ghost" onClick={onClose} disabled={busy}>
             Cancel
           </Button>
-          <Button onClick={save} loading={busy} disabled={!agentId || !prompt.trim()}>
+          <Button onClick={save} loading={busy} disabled={!agentId || !prompt.trim() || needsTime}>
             Save
           </Button>
         </>
@@ -328,7 +332,7 @@ function ScheduleDialog({ schedule, defaultAgent, timezone, onClose, onSaved }: 
                 </Select>
               </div>
               <p className="mt-1.5 text-[12.5px] text-muted">
-                {describeCronClient(cron)} ({tz})
+                {needsTime ? 'Pick a time.' : `${describeCronClient(cron)} (${tz})`}
               </p>
             </>
           )}

@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { CircleAlert, CircleCheck, Info, Loader2, X } from 'lucide-react';
+import { CircleAlert, CircleCheck, Info, Loader2, WifiOff, X } from 'lucide-react';
 import { createContext, forwardRef, useCallback, useContext, useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type ComponentProps, type InputHTMLAttributes, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react';
 
 import { cx } from '@/lib/cx';
@@ -182,6 +182,23 @@ export function SkeletonList({ rows = 4, avatar = true, className }: { rows?: nu
         </div>
       ))}
     </div>
+  );
+}
+
+/** A list or page that didn't load (offline, or the server didn't answer), which isn't the same as an empty one. */
+export function LoadFailed({ what, retry }: { what: string; retry: () => void }) {
+  return (
+    <EmptyState
+      icon={<WifiOff className="h-6 w-6" />}
+      title={`Couldn’t load ${what}`}
+      action={
+        <Button size="sm" variant="secondary" onClick={retry}>
+          Try again
+        </Button>
+      }
+    >
+      Check your connection. Nothing has been lost.
+    </EmptyState>
   );
 }
 

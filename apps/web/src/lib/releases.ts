@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { compareVersions } from '@wren/core';
 import { env } from './env';
+import { highestVersion } from './whats-new';
 
 // Desktop releases live on GitHub Releases of the public source repo. Each
 // release carries installers plus `wren-update.json`, a manifest whose entries
@@ -82,6 +83,9 @@ export async function recentReleases(limit = 15, opts: { bundledDir?: string } =
         draft?: boolean;
         html_url?: string;
       }[];
+      // Notes written ahead of their release (deployed with the site) aren't news until it is out.
+      const newest = highestVersion(...list.filter((x) => !x.draft).map((x) => x.tag_name.replace(/^v/, '')));
+      if (newest) for (const v of byVersion.keys()) if (compareVersions(v, newest) > 0) byVersion.delete(v);
       for (const x of list) {
         if (x.draft || !/^v?\d+\.\d+\.\d+$/.test(x.tag_name)) continue;
         const version = x.tag_name.replace(/^v/, '');

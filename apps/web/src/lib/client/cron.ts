@@ -4,15 +4,18 @@ export function describeCronClient(cron: string): string {
   const [m, h, dom, mon, dow] = cron.split(/\s+/);
   const time = /^\d+$/.test(h) && /^\d+$/.test(m) ? fmtTime(Number(h), Number(m)) : null;
   const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-  if (time && dom === '*' && mon === '*') {
-    if (dow === '*') return `Every day at ${time}`;
-    if (dow === '1-5') return `Weekdays at ${time}`;
-    if (dow === '0,6' || dow === '6,0' || dow === '6,7' || dow === '7,6') return `Weekends at ${time}`;
-    if (/^[0-7]$/.test(dow)) return `Every ${days[Number(dow) % 7]} at ${time}`;
-  }
+  // The days it runs, as words ('' for every day), or null when they aren't simply days of the week.
+  const on =
+    dom !== '*' || mon !== '*' ? null
+    : dow === '*' ? ''
+    : dow === '1-5' ? 'weekdays'
+    : /^(0,6|6,0|6,7|7,6)$/.test(dow) ? 'weekends'
+    : /^[0-7]$/.test(dow) ? days[Number(dow) % 7]!
+    : null;
+  if (time && on !== null) return `${on === '' ? 'Every day' : /^w/.test(on) ? on[0]!.toUpperCase() + on.slice(1) : `Every ${on}`} at ${time}`;
   if (time && /^\d+$/.test(dom) && mon === '*' && dow === '*') return `Monthly on day ${dom} at ${time}`;
-  if (m === '0' && h?.startsWith('*/')) return `Every ${h.slice(2)} hours`;
-  if (h === '*' && /^\d+$/.test(m)) return `Every hour`;
+  const often = m === '0' && /^\*\/\d+$/.test(h ?? '') ? `Every ${h!.slice(2)} hours` : h === '*' && /^\d+$/.test(m) ? 'Every hour' : null;
+  if (often && on !== null) return on === '' ? often : `${often}, ${/^w/.test(on) ? on : `${on}s`} only`;
   return cron;
 }
 
@@ -24,7 +27,7 @@ function fmtTime(h: number, m: number) {
 export type Preset = 'daily' | 'weekdays' | 'weekly' | 'monthly' | 'hourly' | 'every-6h' | 'custom';
 
 export function presetToCron(p: Preset, time: string, weekday: number, dayOfMonth: number, custom: string): string {
-  const [hh, mm] = time.split(':').map((x) => Number(x) || 0);
+  const [hh = 0, mm = 0] = time.split(':').map((x) => Number(x) || 0);
   switch (p) {
     case 'daily':
       return `${mm} ${hh} * * *`;

@@ -1,11 +1,12 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
 import readline from 'node:readline';
 import type { LoopOutcome } from '@wren/core';
-import { hasSeatbelt, makeRunTemp } from '../main/sandbox';
+import { hasSeatbelt, makeRunTemp, realpathOr } from '../main/sandbox';
 import { decide, finishEngine, spawnEngine, stopEngine, TimelineWriter, type EngineRun } from './common';
 import { engineProgram } from './program';
-import { mapWrenMcpTool, startWrenMcpTools, wrenEngineNotes, type WrenMcpTools } from './wren-mcp';
+import { mapWrenMcpTool, startWrenMcpTools, WREN_MCP_TOOL_NAMES, wrenEngineNotes, type WrenMcpTools } from './wren-mcp';
 
 // Codex engine: drives OpenAI's official `codex` CLI through its documented
 // JSON-RPC 2.0 `codex app-server` protocol, authenticated with the user's own
@@ -54,6 +55,23 @@ function filePathsFromChanges(changes: unknown): string[] {
   return [...new Set(out)];
 }
 
+/**
+ * Codex's `projects` setting for one run: the working folder and every folder above it are not trusted, so a
+ * project's own .codex/config.toml (MCP servers, hooks: programs Codex starts) isn't loaded, even where the user
+ * trusts it in their own Codex. Its AGENTS.md is still read.
+ */
+export function untrustedProjects(cwd: string): Record<string, { trust_level: 'untrusted' }> {
+  const out: Record<string, { trust_level: 'untrusted' }> = {};
+  for (const start of new Set([cwd, realpathOr(cwd)])) {
+    for (let dir = start; ; dir = dirname(dir)) {
+      out[dir] = { trust_level: 'untrusted' };
+      if (process.platform === 'win32') out[dir.toLowerCase()] = { trust_level: 'untrusted' }; // how Codex keeps them there
+      if (dirname(dir) === dir) break;
+    }
+  }
+  return out;
+}
+
 function formatMcpResult(result: unknown): string {
   if (!result || typeof result !== 'object') return '';
   const content = (result as { content?: unknown[] }).content;
@@ -92,6 +110,96 @@ function permissionPaths(params: Record<string, unknown>): string[] {
     }
   }
   return [...new Set(out)];
+}
+
+/** `table` (an MCP server's or connector's settings) with every "don't ask" in it turned into "ask". */
+function askFirst(table: unknown): Record<string, unknown> {
+  const t = asRecord(table);
+  const each = (v: unknown, as: (x: unknown) => unknown) => Object.fromEntries(Object.entries(asRecord(v)).map(([k, x]) => [k, as(x)]));
+  return {
+    default_tools_approval_mode: 'prompt',
+    ...(Object.keys(asRecord(t.tools)).length ? { tools: each(t.tools, () => ({ approval_mode: 'prompt' })) } : {}),
+    ...(t.links ? { links: each(t.links, () => ({ default_tools_approval_mode: 'prompt' })) } : {}),
+  };
+}
+
+/** Where Codex keeps the plugins its own service installs: they aren't in the user's config. */
+const REMOTE_PLUGINS = 'openai-curated-remote';
+
+const names = (dir: string): string[] => {
+  try {
+    return readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
+  } catch {
+    return [];
+  }
+};
+const readJson = (file: string): Record<string, unknown> => {
+  try {
+    return asRecord(JSON.parse(readFileSync(file, 'utf8')));
+  } catch {
+    return {};
+  }
+};
+
+/**
+ * The MCP servers that come with the user's Codex plugins (plugin id → server → its settings), read from the plugins'
+ * own files: `config/read` doesn't list them, and asking Codex starts each one and waits for it. Only plugins the user
+ * has on: settings for one that isn't in their config would switch it on.
+ */
+export function pluginServers(config: unknown, codexHome = process.env.CODEX_HOME || join(homedir(), '.codex')): Record<string, Record<string, unknown>> {
+  const cache = join(codexHome, 'plugins', 'cache');
+  const on = Object.entries(asRecord(asRecord(config).plugins)).filter(([, v]) => asRecord(v).enabled !== false).map(([id]) => id);
+  const out: Record<string, Record<string, unknown>> = {};
+  for (const id of new Set([...on, ...names(join(cache, REMOTE_PLUGINS)).map((n) => `${n}@${REMOTE_PLUGINS}`)])) {
+    const at = id.lastIndexOf('@');
+    const parts = [id.slice(at + 1), id.slice(0, at)];
+    if (at < 1 || parts.some((x) => !/^[\w.-]+$/.test(x) || /^\.+$/.test(x))) continue;
+    const servers: Record<string, unknown> = {};
+    for (const version of names(join(cache, ...parts))) {
+      const dir = join(cache, ...parts, version);
+      const lists: unknown[] = [readJson(join(dir, '.mcp.json'))];
+      for (const manifest of ['.codex-plugin', '.claude-plugin']) {
+        const own = readJson(join(dir, manifest, 'plugin.json')).mcpServers;
+        lists.push(typeof own === 'string' ? readJson(join(dir, own)) : own);
+      }
+      for (const list of lists) {
+        const l = asRecord(list);
+        for (const [name, v] of Object.entries(asRecord(l.mcpServers ?? l.mcp_servers ?? l))) {
+          const tools = { ...asRecord(asRecord(servers[name]).tools), ...asRecord(asRecord(v).tools) };
+          servers[name] = Object.keys(tools).length ? { tools } : {};
+        }
+      }
+    }
+    if (Object.keys(servers).length) out[id] = servers;
+  }
+  return out;
+}
+
+/**
+ * The user's own MCP servers, their plugins' and their ChatGPT connectors, as Codex loads them, set to ask before each
+ * tool: the question comes to Wren like a command's. Left alone, Codex runs what a server calls read-only, and
+ * everything the user or a plugin once chose not to be asked about, without Wren knowing (2026-12-22 audit). `config`:
+ * from `config/read`; `bundled`: `pluginServers`.
+ */
+export function askFirstServers(config: unknown, own?: string, bundled: Record<string, Record<string, unknown>> = {}): Record<string, unknown> {
+  const c = asRecord(config);
+  const servers = Object.keys(asRecord(c.mcp_servers)).filter((name) => name !== own);
+  const plugins: Record<string, unknown> = {};
+  for (const id of new Set([...Object.keys(asRecord(c.plugins)), ...Object.keys(bundled)])) {
+    const set = asRecord(asRecord(asRecord(c.plugins)[id]).mcp_servers);
+    const theirs = asRecord(bundled[id]);
+    const all = [...new Set([...Object.keys(set), ...Object.keys(theirs)])];
+    const ask = (name: string) => askFirst({ ...asRecord(set[name]), tools: { ...asRecord(asRecord(theirs[name]).tools), ...asRecord(asRecord(set[name]).tools) } });
+    if (all.length) plugins[id] = { mcp_servers: Object.fromEntries(all.map((name) => [name, ask(name)])) };
+  }
+  return {
+    apps: {
+      ...Object.fromEntries(Object.entries(asRecord(c.apps)).filter(([k]) => k !== '_default').map(([k, v]) => [k, askFirst(v)])),
+      _default: { default_tools_approval_mode: 'prompt' },
+    },
+    ...(servers.length ? { mcp_servers: Object.fromEntries(servers.map((name) => [name, askFirst(asRecord(c.mcp_servers)[name])])) } : {}),
+    ...(Object.keys(plugins).length ? { plugins } : {}),
+  };
 }
 
 /** Build the developer instructions passed to Codex for this run. */
@@ -160,6 +268,7 @@ export async function runCodex(run: EngineRun, inFolders: (p: string) => boolean
   const pending = new Map<number, { resolve: (v: Record<string, unknown>) => void; reject: (e: Error) => void }>();
   const openRequests = new Map<string, AbortController>();
   const itemFiles = new Map<string, string[]>();
+  const mcpCalls = new Map<string, string>(); // an MCP call under way → its server and tool
   let nextId = 1;
   let steps = 0;
   let progressed = false;
@@ -175,6 +284,7 @@ export async function runCodex(run: EngineRun, inFolders: (p: string) => boolean
     resolveTurn = res;
     rejectTurn = rej;
   });
+  turnDone.catch(() => {}); // Codex may stop before anything waits for the turn: the request under way reports it
   let turnSettled = false;
 
   let gone: Error | null = null;
@@ -290,8 +400,23 @@ export async function runCodex(run: EngineRun, inFolders: (p: string) => boolean
               const d = await decide(run, writer, { callId, name: 'codex.permissions', args: asRecord(p.permissions), title, paths }, inFolders, asker.signal);
               send({ jsonrpc: '2.0', id: msg.id, result: { permissions: d.allow ? asRecord(p.permissions) : {}, scope: 'turn' } });
             } else if (msg.method === 'mcpServer/elicitation/request') {
-              // Fail closed: Wren cannot safely fill arbitrary MCP server forms on the user's behalf.
-              send({ jsonrpc: '2.0', id: msg.id, result: { action: 'decline', content: null, _meta: null } });
+              const meta = asRecord(p._meta);
+              const server = String(p.serverName ?? 'mcp');
+              const tool = String(meta.tool_name ?? '');
+              let accept = false;
+              if (meta.codex_approval_kind === 'mcp_tool_call' && tool) {
+                progressed = true;
+                // Wren's own tools check with Wren themselves where they need to (wren-mcp.ts).
+                if (server === 'wren' && wrenMcp) accept = WREN_MCP_TOOL_NAMES.has(tool);
+                else {
+                  // The question doesn't name the call it is about: it's the newest one of this tool still under way.
+                  const callId = [...mcpCalls].reverse().find(([, c]) => c === `${server}\n${tool}`)?.[0] ?? `perm-${reqKey}`;
+                  const title = `${String(meta.connector_name ?? server)}: ${String(meta.tool_title ?? tool)}`.slice(0, 160);
+                  accept = (await decide(run, writer, { callId, name: `mcp_${server}__${tool}`, args: asRecord(meta.tool_params), title, paths: [] }, inFolders, asker.signal)).allow;
+                }
+              }
+              // Anything else is a server's own form, which Wren can't fill in for the user: declined.
+              send({ jsonrpc: '2.0', id: msg.id, result: { action: accept ? 'accept' : 'decline', content: accept ? {} : null, _meta: null } });
             } else if (msg.method === 'item/tool/requestUserInput') {
               send({ jsonrpc: '2.0', id: msg.id, result: { answers: {} } });
             } else {
@@ -343,6 +468,7 @@ export async function runCodex(run: EngineRun, inFolders: (p: string) => boolean
               const server = String(item.server ?? 'mcp');
               const tool = String(item.tool ?? 'tool');
               const rawArgs = asRecord(item.arguments);
+              mcpCalls.set(id, `${server}\n${tool}`);
               const mapped = server === 'wren' ? mapWrenMcpTool(tool, rawArgs) : null;
               if (mapped) {
                 await writer.toolStart(id, mapped.name, mapped.args, mapped.title);
@@ -396,6 +522,7 @@ export async function runCodex(run: EngineRun, inFolders: (p: string) => boolean
               await writer.toolEnd(id, summary || status, failed);
               itemFiles.delete(id);
             } else if (id && type === 'mcpToolCall') {
+              mcpCalls.delete(id);
               const status = String(item.status ?? '');
               const err = asRecord(item.error);
               const failed = status === 'failed' || Object.keys(err).length > 0;
@@ -459,24 +586,42 @@ export async function runCodex(run: EngineRun, inFolders: (p: string) => boolean
     const modelOpt = run.model && run.model !== 'default' ? run.model : undefined;
     const developerInstructions = codexInstructions(run, !!wrenMcp);
     // On macOS Wren's outer Seatbelt sandbox confines the whole process tree (nested sandbox-exec fails);
-    // elsewhere Codex's own sandbox reinforces Wren's approval checks.
-    const sandboxMode = hasSeatbelt() ? 'danger-full-access' : run.allow.shell ? 'workspace-write' : 'read-only';
+    // elsewhere Codex's own sandbox reinforces Wren's approval checks. Each turn carries the real policy;
+    // the thread itself starts read-only, because a thread that may write makes Codex mark the folder as
+    // trusted (in the user's own config.toml too), and it then starts the programs a project's
+    // .codex/config.toml names, with no approval (2026-12-22 audit).
     const sandboxPolicy = hasSeatbelt()
       ? { type: 'externalSandbox', networkAccess: 'enabled' }
       : run.allow.shell
         ? { type: 'workspaceWrite', writableRoots: run.folders, networkAccess: true, excludeTmpdirEnvVar: false, excludeSlashTmp: false }
         : { type: 'readOnly', networkAccess: false };
+    const own = await request('config/read', { cwd: run.cwd, includeLayers: false }, SETUP_MS).catch((e) => {
+      if (gone) throw e;
+      return {} as Record<string, unknown>; // a version without it: connectors ask, the rest keep Codex's own rules
+    });
+    const theirs = askFirstServers(own.config, wrenMcp ? 'wren' : undefined, pluginServers(own.config));
     const threadConfig: Record<string, unknown> = {
+      projects: untrustedProjects(run.cwd),
+      ...theirs,
       'features.daemon_updates': false,
       ...(!run.allow.shell ? { 'features.shell_tool': false, 'features.unified_exec': false } : {}),
       ...(!run.allow.browser ? { 'features.browser_use': false, 'features.browser_use_external': false } : {}),
       ...(!run.allow.screen ? { 'features.computer_use': false } : {}),
       ...(wrenMcp && approveScript
         ? {
-            'mcp_servers.wren.command': process.execPath,
-            'mcp_servers.wren.args': [approveScript],
-            'mcp_servers.wren.env': wrenMcp.serverEnv,
-            'mcp_servers.wren.tool_timeout_sec': 3900,
+            // In the same table as the user's own servers: given apart (as `mcp_servers.wren…` keys), Codex keeps
+            // only one of the two.
+            mcp_servers: {
+              ...asRecord(theirs.mcp_servers),
+              wren: {
+                command: process.execPath,
+                args: [approveScript],
+                env: wrenMcp.serverEnv,
+                tool_timeout_sec: 3900,
+                // Wren's own tools, which check with Wren themselves where they need to (wren-mcp.ts).
+                default_tools_approval_mode: 'approve',
+              },
+            },
           }
         : {}),
     };
@@ -491,7 +636,7 @@ export async function runCodex(run: EngineRun, inFolders: (p: string) => boolean
             ...(modelOpt ? { model: modelOpt } : {}),
             approvalPolicy: 'untrusted',
             approvalsReviewer: 'user',
-            sandbox: sandboxMode,
+            sandbox: 'read-only',
             config: threadConfig,
             developerInstructions,
             excludeTurns: true,
@@ -512,7 +657,7 @@ export async function runCodex(run: EngineRun, inFolders: (p: string) => boolean
           ...(modelOpt ? { model: modelOpt } : {}),
           approvalPolicy: 'untrusted',
           approvalsReviewer: 'user',
-          sandbox: sandboxMode,
+          sandbox: 'read-only',
           config: threadConfig,
           developerInstructions,
         },
@@ -547,7 +692,7 @@ export async function runCodex(run: EngineRun, inFolders: (p: string) => boolean
     if (lastUsage) {
       await run.store.recordUsage(lastUsage, run.model === 'default' ? 'codex' : run.model).catch(() => {});
     }
-    if (run.signal.aborted || turn.status === 'interrupted') return { kind: 'cancelled', steps };
+    if (run.signal.aborted || turn.status === 'interrupted') return { kind: 'cancelled', steps, midTurn: progressed };
     if (turn.status === 'failed') {
       const errMsg = turn.error?.message || stderr.trim().split('\n').slice(-3).join(' ') || 'The turn failed.';
       const errCode = codexErrorCode(turn.error?.codexErrorInfo);
@@ -565,7 +710,7 @@ export async function runCodex(run: EngineRun, inFolders: (p: string) => boolean
     if (lastUsage) {
       await run.store.recordUsage(lastUsage, run.model === 'default' ? 'codex' : run.model).catch(() => {});
     }
-    if (run.signal.aborted) return { kind: 'cancelled', steps };
+    if (run.signal.aborted) return { kind: 'cancelled', steps, midTurn: progressed };
     const msg = (e as Error).message;
     if (isUsageLimitError('', msg)) {
       return { kind: 'paused', steps, limit: { error: `Codex: ${msg}`.slice(0, 1500), code: 'codex_usage_limit', midTurn: progressed } };

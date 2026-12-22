@@ -5,12 +5,14 @@ import { Download, ExternalLink, FileText, FolderOpen, Image as ImageIcon, Layou
 import { useMemo, useState } from 'react';
 import { AgentAvatar } from '@/components/agent-avatar';
 import { useApp } from '@/components/app/provider';
-import { Button, buttonClass, cx, Dialog, EmptyState, formatBytes, PageHeader, SkeletonList, timeAgo, useConfirm, useToast } from '@/components/ui';
+import { Button, buttonClass, cx, Dialog, EmptyState, formatBytes, LoadFailed, PageHeader, SkeletonList, timeAgo, useConfirm, useToast } from '@/components/ui';
 import { api } from '@/lib/client/api';
 import { useLive } from '@/lib/client/live';
 import type { Artifact } from '@/lib/client/types';
 
 const PAGE = 100;
+/** How many of the newest files a filter looks through (the list itself loads a page at a time). */
+const SEARCHED = 1000;
 const KIND = { files: 'file', pages: 'page', screenshots: 'screenshot', uploads: 'upload' } as const;
 
 export default function FilesPage() {
@@ -24,10 +26,15 @@ export default function FilesPage() {
   // Each view asks for its own kind. The newest 300 of every kind were loaded and filtered here before,
   // so once an agent had taken 300 screenshots (one per browser step), "From agents" came up empty.
   // One more than shown, to know whether there are more.
-  const files = useLive<Artifact>({ table: 'artifacts', eq: { user_id: userId, kind: filter === 'all' ? undefined : KIND[filter] }, order: { column: 'created_at' }, limit: shown + 1, realtimeFilter: { column: 'user_id', value: userId } });
+  const q = query.trim().toLowerCase();
+  const source = { table: 'artifacts', eq: { user_id: userId, kind: filter === 'all' ? undefined : KIND[filter] }, order: { column: 'created_at' }, realtimeFilter: { column: 'user_id', value: userId } };
+  const listed = useLive<Artifact>({ ...source, limit: shown + 1 });
+  // A filter looks further back than the page shown; until those rows are here, through the ones that are.
+  const searched = useLive<Artifact>({ ...source, limit: SEARCHED, enabled: !!q });
+  const searching = !!q && searched.loading;
+  const files = q && !searched.loading && !searched.error ? searched : listed;
   // While another view loads, the rows still here are the previous view's: show only what belongs.
   const all = useMemo(() => files.rows.filter((f) => filter === 'all' || f.kind === KIND[filter]), [files.rows, filter]);
-  const q = query.trim().toLowerCase();
   const filtered = useMemo(() => {
     if (!q) return all;
     return all.filter((f) => {
@@ -74,8 +81,10 @@ export default function FilesPage() {
           )}
         </div>
       </div>
-      {files.loading ? (
+      {files.loading || (searching && !rows.length) ? (
         <SkeletonList rows={5} />
+      ) : files.error && !files.rows.length ? (
+        <LoadFailed what="your files" retry={files.reload} />
       ) : !rows.length ? (
         q ? (
           <EmptyState
@@ -169,7 +178,7 @@ export default function FilesPage() {
           })}
         </ul>
       )}
-      {!files.loading && !q && all.length > shown && (
+      {!files.loading && filtered.length > shown && (
         <div className="mt-3 text-center">
           <Button variant="ghost" size="sm" onClick={() => setShown((n) => n + PAGE)}>
             Show more files

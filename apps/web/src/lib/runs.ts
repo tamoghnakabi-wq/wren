@@ -24,6 +24,7 @@ import { assertPlatformAllowed } from './platform-credits';
 import { notifyUser, nudgeDevice } from './notify';
 import { SandboxHost } from './runner/sandbox-host';
 import { sourceInfo } from './client/sources';
+import { filesNote, withoutFilesNote } from './files-note';
 import { handoffTranscript } from './handoff';
 import { scrubForSession } from './task-secrets';
 
@@ -71,7 +72,7 @@ export async function startTask(i: StartTaskInput): Promise<{ sessionId: string;
   const text = i.text.trim().slice(0, 20000);
   if (!text && !i.attachments?.length) throw new HttpError(400, 'Say what the agent should do.', 'invalid');
   const imageRefs = (i.attachments ?? []).filter((a) => a.mime.startsWith('image/')).map((a) => ({ artifactId: a.artifactId, mime: a.mime }));
-  const attachNote = i.attachments?.length ? `\n\n[Attached files: ${i.attachments.map((a) => a.name).join(', ')}]` : '';
+  const attachNote = filesNote((i.attachments ?? []).map((a) => a.name));
   const userMessage = { role: 'user', text: text + attachNote, images: imageRefs, attachments: i.attachments ?? [] };
 
   // Continue the session's active run if it has one. Everything happens under a lock on the
@@ -201,8 +202,8 @@ export async function startTask(i: StartTaskInput): Promise<{ sessionId: string;
 /**
  * Edit an earlier user message in place: rewinds the session's events from `seq` onward, preserves any
  * original attachments on that message, and starts a new run with the edited text. For CLI engines
- * (Claude Code, Codex, Grok Build, OpenCode), editing after earlier turns clears prior `resumeId`
- * reasoning events and seeds the fresh engine thread with a transcript of the kept earlier turns.
+ * (Claude Code, Codex, Grok Build, OpenCode), editing after earlier turns seeds a fresh engine thread with
+ * a transcript of the kept earlier turns; the saved CLI threads, which hold the removed ones, are forgotten.
  */
 export async function editSessionMessage(i: {
   userId: string;
@@ -265,7 +266,7 @@ export async function editSessionMessage(i: {
       : [];
     if (!text && !atts.length) throw new HttpError(400, 'Say what the agent should do.', 'invalid');
     const imageRefs = atts.filter((a) => a.mime?.startsWith('image/')).map((a) => ({ artifactId: a.artifactId, mime: a.mime }));
-    const attachNote = atts.length ? `\n\n[Attached files: ${atts.map((a) => a.name).join(', ')}]` : '';
+    const attachNote = filesNote(atts.map((a) => a.name));
 
     const earlier = await tx`select type, status, data from public.events where session_id = ${i.sessionId} and user_id = ${i.userId} and seq < ${i.seq} order by seq asc`;
     const isFirstUser = !earlier.some((e) => e.type === 'message' && (e.data as Record<string, unknown>)?.role === 'user');
@@ -277,11 +278,12 @@ export async function editSessionMessage(i: {
         String(agent.name),
       );
       if (transcript) handoff = { fromAgent: String(agent.name), title: String(lockedSession.title ?? ''), transcript };
-      // Drop earlier CLI resume cursors so the engine starts a clean thread without the deleted later turns.
-      await tx`delete from public.events where session_id = ${i.sessionId} and user_id = ${i.userId} and type = 'reasoning'`;
     }
 
     await tx`delete from public.events where session_id = ${i.sessionId} and user_id = ${i.userId} and seq >= ${i.seq}`;
+    // A CLI's own saved thread still holds the removed turns, so none carries on: also not one from before the agent
+    // changed to another model, which it would pick up again when changed back (2026-12-22 audit).
+    await tx`delete from public.events where session_id = ${i.sessionId} and user_id = ${i.userId} and type = 'reasoning' and data ? 'engine'`;
 
     const context = runContext({
       now: new Date(),
@@ -305,7 +307,7 @@ export async function editSessionMessage(i: {
       returning id`;
     await tx`insert into public.events (user_id, session_id, run_id, type, status, data) values (${i.userId}, ${i.sessionId}, ${run.id}, 'message', 'done', ${tx.json(msg as unknown as Json)})`;
 
-    const oldClean = String(targetData.text ?? '').replace(/\n\n\[Attached files: [^\n]*\]$/, '').trim();
+    const oldClean = withoutFilesNote(String(targetData.text ?? '')).trim();
     const oldDefaultTitle = (oldClean.split('\n')[0] || 'New task').slice(0, 80);
     const nextTitle = isFirstUser && lockedSession.title === oldDefaultTitle ? (text.split('\n')[0] || 'New task').slice(0, 80) : String(lockedSession.title);
     await tx`update public.sessions set title = ${nextTitle}, status = 'queued', runtime = ${runtime}, device_id = ${deviceId}, last_event_at = now() where id = ${i.sessionId}`;

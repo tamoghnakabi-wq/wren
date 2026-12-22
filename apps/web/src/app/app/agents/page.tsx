@@ -5,11 +5,11 @@ import { Cloud, Laptop, MessageSquarePlus, Plus } from 'lucide-react';
 import { AgentAvatar } from '@/components/agent-avatar';
 import { AgentCharacter } from '@/components/agent-character';
 import { useApp } from '@/components/app/provider';
-import { ButtonLink, EmptyState, PageHeader, Skeleton, timeAgo } from '@/components/ui';
+import { ButtonLink, EmptyState, PageHeader, Skeleton, timeAgo, LoadFailed } from '@/components/ui';
 import { modelLabel } from '@/lib/client/sources';
 
 export default function AgentsPage() {
-  const { agents, agentsLoading, active, approvals, devices } = useApp();
+  const { agents, agentsLoading, agentsFailed, reloadAgents, active, approvals, devices } = useApp();
   const asked = new Set(approvals.map((a) => a.session_id));
   return (
     <div>
@@ -28,6 +28,8 @@ export default function AgentsPage() {
             <Skeleton key={i} className="h-36 rounded-2xl" />
           ))}
         </div>
+      ) : agentsFailed ? (
+        <LoadFailed what="your agents" retry={reloadAgents} />
       ) : !agents.length ? (
         <EmptyState
           art={

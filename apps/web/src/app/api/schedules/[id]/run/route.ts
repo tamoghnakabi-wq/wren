@@ -21,7 +21,12 @@ export const POST = route<{ params: Promise<{ id: string }> }>(async (req, ctx) 
     return row;
   });
   if (!s) notFound('Schedule not found.');
-  const r = await startTask({ userId: user.id, agentId: s.agent_id, text: s.prompt, trigger: 'schedule', scheduleId: s.id, scheduleName: s.name, scheduleOnce: !s.cron });
+  const r = await startTask({ userId: user.id, agentId: s.agent_id, text: s.prompt, trigger: 'schedule', scheduleId: s.id, scheduleName: s.name, scheduleOnce: !s.cron }).catch(async (e) => {
+    // Nothing started (its computer was unlinked, no model chosen): a one-off goes back to how it was, so it still
+    // starts at its time and can be started again. It stayed off and "already started" (2026-12-22 audit).
+    if (s.run_at) await sql`update public.schedules set enabled = ${s.enabled}, next_run_at = ${s.next_run_at}, last_run_at = ${s.last_run_at} where id = ${id} and run_at is not null and not enabled`;
+    throw e;
+  });
   // A one-off schedule started now is done; a repeating one notes its run.
   if (s.run_at) await sql`delete from public.schedules where id = ${id} and run_at is not null`;
   else await sql`update public.schedules set last_run_at = now(), last_session_id = ${r.sessionId} where id = ${id}`;

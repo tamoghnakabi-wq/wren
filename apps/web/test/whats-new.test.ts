@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
-import { bundledReleaseNotes } from '../src/lib/releases';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { bundledReleaseNotes, recentReleases } from '../src/lib/releases';
 import { highestVersion, partitionReleases, type ReleaseEntry } from '../src/lib/whats-new';
 
 const sample: ReleaseEntry[] = [
@@ -61,5 +61,19 @@ describe('bundled release notes', () => {
     expect(notes.length).toBeGreaterThan(10);
     expect(notes[0]!.version).toMatch(/^\d+\.\d+\.\d+$/);
     expect(notes.some((n) => n.version === '0.1.59')).toBe(true);
+  });
+
+  afterEach(() => void vi.unstubAllGlobals());
+  it('leaves out notes written ahead of their release, until it is out', async () => {
+    const [latest, before] = bundledReleaseNotes(resolve(process.cwd(), '../../releases'));
+    const github = (versions: string[]) => vi.stubGlobal('fetch', async () => Response.json(versions.map((v) => ({ tag_name: `v${v}`, body: '', draft: false }))));
+    const bundledDir = resolve(process.cwd(), '../../releases');
+    github([before!.version]);
+    expect((await recentReleases(5, { bundledDir }))[0]!.version).toBe(before!.version);
+    github([latest!.version, before!.version]);
+    expect((await recentReleases(5, { bundledDir }))[0]!.version).toBe(latest!.version);
+    // GitHub not answering: the bundled notes, as they are.
+    vi.stubGlobal('fetch', async () => new Response('', { status: 403 }));
+    expect((await recentReleases(5, { bundledDir }))[0]!.version).toBe(latest!.version);
   });
 });

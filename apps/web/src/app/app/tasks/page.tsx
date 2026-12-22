@@ -4,11 +4,13 @@ import { Archive, ListChecks, Search, X } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useApp } from '@/components/app/provider';
 import { SessionList } from '@/components/app/session-list';
-import { Button, cx, EmptyState, PageHeader, Select, SkeletonList, Tabs } from '@/components/ui';
+import { Button, cx, EmptyState, LoadFailed, PageHeader, Select, SkeletonList, Tabs } from '@/components/ui';
 import { useLive } from '@/lib/client/live';
 import type { Session } from '@/lib/client/types';
 
 const PAGE = 30;
+/** How many of the newest tasks a filter looks through (the list itself loads a page at a time). */
+const SEARCHED = 500;
 type StatusFilter = 'all' | 'active' | 'completed' | 'failed';
 const ACTIVE_STATUSES = new Set(['queued', 'running', 'waiting', 'paused']);
 
@@ -22,19 +24,23 @@ export default function TasksPage() {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [shown, setShown] = useState(PAGE);
   const archived = view === 'archived';
-  // One more than shown, to know whether there are more.
-  const sessions = useLive<Session>({
+  const q = query.trim().toLowerCase();
+  const hasFilters = !!q || agentFilter !== 'all' || statusFilter !== 'all';
+  const source = {
     table: 'sessions',
     eq: { user_id: userId },
     ...(archived ? { notNull: ['archived_at'] } : { is: { archived_at: null } }),
     order: { column: 'last_event_at' },
-    limit: shown + 1,
     realtimeFilter: { column: 'user_id', value: userId },
-  });
+  };
+  // One more than shown, to know whether there are more.
+  const listed = useLive<Session>({ ...source, limit: shown + 1 });
+  // A filter looks further back than the page shown; until those rows are here, through the ones that are.
+  const searched = useLive<Session>({ ...source, limit: SEARCHED, enabled: hasFilters });
+  const searching = hasFilters && searched.loading;
+  const sessions = hasFilters && !searched.loading && !searched.error ? searched : listed;
   // While the other view loads, the rows still here are the previous view's: show only what belongs.
   const baseRows = useMemo(() => sessions.rows.filter((s) => !!s.archived_at === archived), [sessions.rows, archived]);
-  const q = query.trim().toLowerCase();
-  const hasFilters = !!q || agentFilter !== 'all' || statusFilter !== 'all';
   const rows = useMemo(() => {
     if (!hasFilters) return baseRows;
     return baseRows.filter((s) => {
@@ -125,8 +131,10 @@ export default function TasksPage() {
         </div>
       )}
       <div className="mt-5 space-y-3">
-        {sessions.loading ? (
+        {sessions.loading || (searching && !rows.length) ? (
           <SkeletonList rows={6} />
+        ) : sessions.error && !sessions.rows.length ? (
+          <LoadFailed what="your tasks" retry={sessions.reload} />
         ) : !rows.length ? (
           hasFilters ? (
             <EmptyState
@@ -138,7 +146,7 @@ export default function TasksPage() {
                 </Button>
               }
             >
-              No tasks in this view match your current filter.
+              {baseRows.length >= SEARCHED ? `None of your newest ${SEARCHED} tasks in this view match your current filter.` : 'No tasks in this view match your current filter.'}
             </EmptyState>
           ) : archived ? (
             <EmptyState icon={<Archive className="h-6 w-6" />} title="Nothing archived">
@@ -152,7 +160,7 @@ export default function TasksPage() {
         ) : (
           <>
             <SessionList sessions={rows.slice(0, shown)} />
-            {baseRows.length > shown && (
+            {rows.length > shown && (
               <div className="text-center">
                 <Button variant="ghost" size="sm" onClick={() => setShown((n) => n + PAGE)}>
                   Show more tasks

@@ -178,10 +178,22 @@ describe('OpenCode engine', () => {
     expect(saved).toEqual(['oc-new']);
     expect(h.spawnArgs).toEqual(['acp']);
     expect(h.extraEnv.OPENCODE_CONFIG_PROJECT_DISABLE).toBe('1');
+    expect(h.extraEnv.OPENCODE_DISABLE_PROJECT_CONFIG).toBe('1'); // the only name OpenCode 1 knows
     expect(h.extraEnv.OPENCODE_DISABLE_AUTOUPDATE).toBe('1');
+    expect(JSON.parse(h.extraEnv.OPENCODE_PERMISSION!)).toMatchObject({ '*': 'ask', bash: 'deny' });
     expect(JSON.parse(h.extraEnv.OPENCODE_CONFIG_CONTENT!)).toEqual(JSON.parse(openCodeConfigContent(false)));
     expect(JSON.parse(h.extraEnv.OPENCODE_CONFIG_CONTENT!).permission).toMatchObject({ '*': 'ask', bash: 'deny', external_directory: 'deny' });
     expect(JSON.parse(openCodeConfigContent(true, true)).permission).toMatchObject({ bash: 'ask', external_directory: 'ask' });
+  });
+
+  // 2026-12-22 audit: rules the user gave one of their agents, and past "always allow" answers, won over `permission`.
+  it("asks about everything whatever the user's own OpenCode agents may do", () => {
+    const on = JSON.parse(openCodeConfigContent(true));
+    expect(on.policies).toEqual([{ action: 'experimental.tool.auto', resource: '*', effect: 'deny' }]);
+    expect(on.agent.build.permission).toEqual(on.permission);
+    const off = JSON.parse(openCodeConfigContent(false));
+    expect(off.policies).toContainEqual({ action: 'tool.use', resource: 'shell:*', effect: 'deny' });
+    expect(off.agent.build.permission.bash).toBe('deny');
   });
 
   it('ignores replayed session history on session/load and falls back to session/new when missing', async () => {

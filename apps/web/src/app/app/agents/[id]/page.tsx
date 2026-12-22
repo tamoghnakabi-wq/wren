@@ -11,7 +11,7 @@ import { MemoryImport } from '@/components/app/memory-import';
 import { PlaybookTab } from '@/components/app/playbook-tab';
 import { useApp } from '@/components/app/provider';
 import { SessionList } from '@/components/app/session-list';
-import { Button, ButtonLink, Dialog, EmptyState, Input, Label, Select, Skeleton, SkeletonList, Tabs, timeAgo, useConfirm, useToast } from '@/components/ui';
+import { Button, ButtonLink, Dialog, EmptyState, Input, Label, Select, Skeleton, SkeletonList, Tabs, timeAgo, useConfirm, useToast, LoadFailed } from '@/components/ui';
 import { api } from '@/lib/client/api';
 import { useLive } from '@/lib/client/live';
 import { EFFORT_LABEL, effortChoices, engineModels, mergeOpenAIModels, modelLabel, type ModelChoice } from '@/lib/client/sources';
@@ -32,7 +32,7 @@ const parseTab = (v: string | null): AgentTab => (v === 'memory' || v === 'playb
 
 function AgentView() {
   const { id } = useParams<{ id: string }>();
-  const { agentById, agentsLoading, userId } = useApp();
+  const { agentById, agentsLoading, agentsFailed, reloadAgents, userId } = useApp();
   const router = useRouter();
   const toast = useToast();
   const confirm = useConfirm();
@@ -93,6 +93,7 @@ function AgentView() {
         <SkeletonList rows={4} avatar={false} />
       </div>
     );
+  if (agentsFailed) return <LoadFailed what="this agent" retry={reloadAgents} />;
   if (!agent)
     return (
       <EmptyState title="Agent not found" action={<ButtonLink href="/app/agents" variant="secondary">All agents</ButtonLink>}>

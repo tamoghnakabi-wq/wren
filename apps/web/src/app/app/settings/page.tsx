@@ -128,6 +128,8 @@ export default function SettingsPage() {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const desktopPolicy = useDesktopPolicy(d);
   const updateReady = !!status?.update?.ready;
+  // Only whether it has arrived: each switch flipped brings a new policy, which must not scroll the page again.
+  const policyLoaded = !!desktopPolicy.policy;
 
   const trimmedQuery = query.trim();
   const results = useMemo(() => searchSettings(trimmedQuery, !!d), [trimmedQuery, d]);
@@ -152,7 +154,7 @@ export default function SettingsPage() {
     const id = target.sectionId;
     const frame = requestAnimationFrame(() => flashSection(id));
     return () => cancelAnimationFrame(frame);
-  }, [target.sectionId, activeTab, trimmedQuery, desktopPolicy.policy]);
+  }, [target.sectionId, activeTab, trimmedQuery, policyLoaded]);
 
   const selectTab = (tab: SettingsTab) => {
     setQuery('');

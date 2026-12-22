@@ -77,3 +77,40 @@ describe('a CLI engine after a usage limit', () => {
     expect(h.runs[1]).toEqual({ prompt: 'Tidy the notes folder', turn: 1 });
   });
 });
+
+describe('a CLI engine the user paused or stopped', () => {
+  const stopped = (midTurn: boolean) => ({ kind: 'cancelled', steps: 1, midTurn });
+
+  it('carries on after Resume instead of getting the whole request again', async () => {
+    user('Tidy the notes folder');
+    h.outcome = stopped(true);
+    expect(await runEngine()).toEqual({ kind: 'cancelled', steps: 1 });
+    expect(events.at(-1)).toMatchObject({ type: 'reasoning', data: { engine: 'claude-code', consumedSeq: 1, interrupted: true, stopped: true, turn: 1 } });
+    h.outcome = { kind: 'completed', result: 'Done.', steps: 2 };
+    await runEngine();
+    expect(h.runs[1]).toEqual({ prompt: 'You were interrupted before you finished. Carry on with the task where you left off.', turn: 1 });
+  });
+
+  it('gives only the new message after Stop, not the request the user stopped', async () => {
+    user('Delete the old notes');
+    h.outcome = stopped(true);
+    await runEngine();
+    user('Only list them');
+    h.outcome = { kind: 'completed', result: 'Done.', steps: 1 };
+    await runEngine();
+    expect(h.runs[1]!.prompt).toMatch(/^The user interrupted you before you finished, then wrote this\..*\n\nOnly list them$/s);
+    expect(h.runs[1]!.prompt).not.toContain('Delete the old notes');
+  });
+
+  it('sends the request again when the engine had not started on it, or another engine had', async () => {
+    user('Tidy the notes folder');
+    h.outcome = stopped(false);
+    await runEngine();
+    expect(events.filter((e) => e.type === 'reasoning')).toEqual([]);
+    // Begun in Codex, then the agent was switched to Claude Code, whose session has never seen the request.
+    events.push({ seq: 2, type: 'reasoning', status: 'done', data: { engine: 'codex', consumedSeq: 1, interrupted: true, stopped: true, turn: 1 } });
+    h.outcome = { kind: 'completed', result: 'Done.', steps: 1 };
+    await runEngine();
+    expect(h.runs[1]).toEqual({ prompt: 'Tidy the notes folder', turn: 1 });
+  });
+});

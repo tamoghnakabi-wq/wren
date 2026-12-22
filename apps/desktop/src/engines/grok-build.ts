@@ -4,7 +4,7 @@ import readline from 'node:readline';
 import type { LoopOutcome } from '@wren/core';
 import { dataDir } from '../main/config';
 import { hasSeatbelt } from '../main/sandbox';
-import { decide, effortFlag, finishEngine, spawnEngine, startApprovalBridge, stopEngine, TimelineWriter, type EngineRun } from './common';
+import { cliHasFlag, decide, effortFlag, finishEngine, spawnEngine, startApprovalBridge, stopEngine, TimelineWriter, type EngineRun } from './common';
 import { engineProgram } from './program';
 import { mapWrenMcpTool, startWrenMcpTools, WREN_MCP_TOOL_NAMES, wrenEngineNotes, type WrenMcpTools } from './wren-mcp';
 
@@ -186,6 +186,9 @@ export async function runGrokBuild(run: EngineRun, inFolders: (p: string) => boo
     if (run.model && run.model !== 'default') args.push('-m', run.model);
     const effort = run.effort && GROK_EFFORTS.includes(run.effort) && effortFlag('grok-build', cli);
     if (effort) args.push(effort, run.effort!);
+    // A new agent of Wren's own, even when the user's Grok settings share one between windows: that one runs outside
+    // Wren's sandbox and without its approval hook (2026-12-22 audit).
+    if (cliHasFlag('grok-build', cli, '--no-leader')) args.push('--no-leader');
     args.push('--always-approve', '--plugin-dir', pluginDir, 'stdio');
     proc = await spawnEngine('grok-build', cli, args, run, hookScript, { ELECTRON_RUN_AS_NODE: '1', WREN_APPROVAL_URL: bridge.url, WREN_APPROVAL_TOKEN: bridge.token }, wrenMcp ? [pluginDir, wrenMcp.privateDir] : [pluginDir]);
   } catch (e) {
@@ -371,13 +374,13 @@ export async function runGrokBuild(run: EngineRun, inFolders: (p: string) => boo
     await chain;
     const finalText = writer.currentText || lastAgentText;
     await writer.endMessage();
-    if (run.signal.aborted || res.stopReason === 'cancelled') return { kind: 'cancelled', steps };
+    if (run.signal.aborted || res.stopReason === 'cancelled') return { kind: 'cancelled', steps, midTurn: promptWork > 0 };
     if (res.stopReason === 'refusal') return { kind: 'completed', result: 'Grok declined to continue this task.', steps };
     return { kind: 'completed', result: finalText || 'Done.', steps: steps || 1 };
   } catch (e) {
     await chain;
     await writer.endMessage();
-    if (run.signal.aborted) return { kind: 'cancelled', steps };
+    if (run.signal.aborted) return { kind: 'cancelled', steps, midTurn: promptWork > 0 };
     const msg = (e as Error).message;
     // The plan's usage limit ("You hit your weekly limit.", "out of credits"): the task waits instead of failing.
     // Grok Build doesn't say when the limit resets, so the user resumes it.

@@ -17,13 +17,15 @@ import { togglePane, usePaneCollapsed } from '@/lib/client/layout';
 import { PlanCard, Timeline, whenLabel } from '@/components/app/timeline';
 import { SessionSkeleton, TimelineSkeleton } from '@/components/app/task-skeleton';
 import { AgentCharacter } from '@/components/agent-character';
-import { Button, ButtonLink, cx, Dialog, EmptyState, formatBytes, formatTokens, Input, Menu, timeAgo, useConfirm, useToast } from '@/components/ui';
+import { Button, ButtonLink, cx, Dialog, EmptyState, formatBytes, formatTokens, Input, LoadFailed, Menu, timeAgo, useConfirm, useToast } from '@/components/ui';
 import { api } from '@/lib/client/api';
 import { useLive } from '@/lib/client/live';
 import { TASK_EVENTS_PAGE, taskQueries } from '@/lib/client/task-queries';
 import { supabase } from '@/lib/client/supabase';
 import { modelLabel, sourceInfo } from '@/lib/client/sources';
+import { messagesBefore, transcriptMarkdown } from '@/lib/client/transcript';
 import type { Attachment } from '@/lib/client/upload';
+import { withoutFilesNote } from '@/lib/files-note';
 import { isLiveDevice, type Artifact, type EventRow, type PlanItem, type Run, type RunLive, type Session, type SessionStatus } from '@/lib/client/types';
 
 /** Events per page of task history. */
@@ -81,7 +83,7 @@ function SessionView() {
       const e = events.rows[i];
       const d = e.data as { role?: string; text?: string; attachments?: unknown[] };
       if (e.type !== 'message' || d.role !== 'user' || typeof d.text !== 'string') continue;
-      const text = d.attachments?.length ? d.text.replace(/\n\n\[Attached files: [^\n]*\]$/, '') : d.text;
+      const text = d.attachments?.length ? withoutFilesNote(d.text) : d.text;
       return text.trim() ? text : undefined;
     }
     return undefined;
@@ -207,7 +209,7 @@ function SessionView() {
     return mine.filter((p) => {
       const hit = realUsers.find((e) => {
         if (e.seq <= p.afterSeq || usedIds.has(e.id)) return false;
-        const clean = String(e.data.text ?? '').replace(/\n\n\[Attached files: [^\]]*\]$/, '').trim();
+        const clean = withoutFilesNote(String(e.data.text ?? '')).trim();
         return clean === p.text.trim();
       });
       if (hit) {
@@ -405,29 +407,42 @@ function SessionView() {
       setRetrying(false);
     }
   };
-  const buildTranscript = () => {
-    const title = s?.title ?? 'Task';
-    const agentName = agent?.name ?? 'Agent';
-    const parts: string[] = [`# ${title}`, ''];
-    for (const e of events.rows) {
-      if (e.type !== 'message') continue;
-      const role = e.data.role === 'user' ? 'You' : agentName;
-      const text = String(e.data.text ?? '').trim();
-      if (!text) continue;
-      parts.push(`## ${role}`, '', text, '');
-    }
-    return parts.join('\n').trim() + '\n';
+  // The whole conversation: messages from before the history loaded here are fetched for it.
+  const transcript = async () => {
+    const first = events.rows[0];
+    const size = 1000; // the most the database answers at once
+    const earlier =
+      hasOlder && first
+        ? await messagesBefore(
+            first.seq,
+            async (below) => {
+              const { data, error } = await supabase().from('events').select('*').eq('session_id', id).eq('type', 'message').lt('seq', below).order('seq', { ascending: false }).limit(size);
+              if (error) throw new Error('Could not load the whole conversation. Try again.');
+              return (data ?? []) as EventRow[];
+            },
+            size,
+          )
+        : [];
+    return transcriptMarkdown(s?.title ?? 'Task', agent?.name ?? 'Agent', [...earlier, ...events.rows]);
   };
   const copyTranscript = async () => {
     try {
-      await navigator.clipboard.writeText(buildTranscript());
+      // Safari only allows copying during the click itself: it's handed the text to come.
+      if (hasOlder && typeof ClipboardItem !== 'undefined') await navigator.clipboard.write([new ClipboardItem({ 'text/plain': transcript().then((t) => new Blob([t], { type: 'text/plain' })) })]);
+      else await navigator.clipboard.writeText(await transcript());
       toast('Markdown transcript copied.', 'success');
     } catch {
-      toast('Could not copy to clipboard.', 'error');
+      toast('Could not copy the transcript.', 'error');
     }
   };
-  const downloadTranscript = () => {
-    const md = buildTranscript();
+  const downloadTranscript = async () => {
+    let md: string;
+    try {
+      md = await transcript();
+    } catch (e) {
+      toast((e as Error).message, 'error');
+      return;
+    }
     const slug = (s?.title ?? 'task')
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
@@ -472,6 +487,12 @@ function SessionView() {
 
 
   if (session.loading) return <SessionSkeleton />;
+  if (!s && session.error)
+    return (
+      <div className="flex min-h-dvh items-center justify-center px-4">
+        <LoadFailed what="this task" retry={session.reload} />
+      </div>
+    );
   if (!s)
     return (
       <div className="flex min-h-dvh items-center justify-center px-4">
@@ -883,6 +904,7 @@ function SessionView() {
               )}
               {agent ? (
                 <Composer
+                  key={id}
                   agent={agent}
                   sessionId={id}
                   recall={lastAsked}

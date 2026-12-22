@@ -8,7 +8,7 @@ import { ApprovalCard } from '@/components/app/approval-card';
 import { Composer, FILL_EVENT } from '@/components/app/composer';
 import { useApp } from '@/components/app/provider';
 import { SessionList } from '@/components/app/session-list';
-import { Card, cx, Skeleton, SkeletonList } from '@/components/ui';
+import { Card, cx, Skeleton, SkeletonList, LoadFailed } from '@/components/ui';
 import { onAuthReset, useLive } from '@/lib/client/live';
 import type { Agent, Connection, Session } from '@/lib/client/types';
 import { TEMPLATES } from '@/lib/client/templates';
@@ -29,7 +29,7 @@ function greeting() {
 }
 
 function Home() {
-  const { agents, agentsLoading, approvals, active, profile, userId, devices, flags } = useApp();
+  const { agents, agentsLoading, agentsFailed, reloadAgents, approvals, active, profile, userId, devices, flags } = useApp();
   const router = useRouter();
   const params = useSearchParams();
   const [picked, setAgent] = useState<Agent | undefined>();
@@ -66,6 +66,7 @@ function Home() {
   const hasModel = connections.rows.some((c) => c.kind === 'model') || devices.length > 0 || agents.some((a) => (a.model?.source as string) === 'test' || (a.model?.source === 'platform' && flags.platform));
 
   if (agentsLoading) return <HomeSkeleton />;
+  if (agentsFailed) return <LoadFailed what="your agents" retry={reloadAgents} />;
 
   return (
     <div className="space-y-10">
@@ -87,7 +88,7 @@ function Home() {
         </div>
       </section>
 
-      {agents.length > 0 && !hasModel && !connections.loading && (
+      {agents.length > 0 && !hasModel && !connections.loading && !connections.error && (
         <SetupChecklist hasModel={hasModel} hasDevice={devices.length > 0} />
       )}
 
@@ -115,6 +116,8 @@ function Home() {
           <SectionTitle action={<Link href="/app/tasks" className="text-[13px] text-muted hover:text-text">All tasks</Link>}>Recent tasks</SectionTitle>
           {recent.loading ? (
             <SkeletonList rows={5} />
+          ) : recent.error && !recent.rows.length ? (
+            <LoadFailed what="your recent tasks" retry={recent.reload} />
           ) : (
             <SessionList
               sessions={recent.rows.filter((s) => !['queued', 'running', 'waiting', 'paused'].includes(s.status))}

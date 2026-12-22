@@ -178,7 +178,8 @@ export type LoopOutcome =
   | { kind: 'waiting_agent'; steps: number }
   /** `retries`: set when yielding to retry a failing model provider (the new consecutive count). */
   | { kind: 'yield'; steps: number; wakeInMs?: number; retries?: number }
-  | { kind: 'cancelled'; steps: number }
+  /** `midTurn`: a CLI engine had started on the turn, so its own session holds the request (this computer only). */
+  | { kind: 'cancelled'; steps: number; midTurn?: boolean }
   /** `limit`: paused by a plan's usage limit rather than by the user (Wren may resume it at the reset). */
   | { kind: 'paused'; steps: number; limit?: UsageLimit }
   | { kind: 'failed'; error: string; code?: string; steps: number };

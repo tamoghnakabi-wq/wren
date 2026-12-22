@@ -78,6 +78,20 @@ export function windowBackground(theme: ThemeChoice | undefined, osDark: boolean
 }
 
 /**
+ * Whether a path is one of the app's own pages once the browser has read it: `%2e%2e` climbs out of /app just as
+ * `..` does, and /apple isn't under /app.
+ */
+function inApp(path: string): boolean {
+  if (!path.startsWith('/')) return false;
+  try {
+    const u = new URL(path, 'https://wren.invalid');
+    return u.origin === 'https://wren.invalid' && (u.pathname === '/app' || u.pathname.startsWith('/app/'));
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Parse a `wren://...` deep link into a safe in-app path under `/app`, or null if invalid.
  * Examples:
  * - `wren://app/s/<id>` -> `/app/s/<id>`
@@ -105,14 +119,15 @@ export function parseDeepLink(raw: string): string | null {
   if (host === 'new' && !rest) return `/app?compose=1${u.search ? `&${u.search.slice(1)}` : ''}`;
   if (host === 'whats-new' && !rest) return '/app?whats-new=1';
   const joined = host === 'app' ? `/app${rest ? `/${rest}` : ''}` : `/app/${host}${rest ? `/${rest}` : ''}`;
-  if (joined.includes('..') || /[\p{C}\\@]/u.test(joined) || !joined.startsWith('/app')) return null;
-  return `${joined}${u.search}${u.hash}`;
+  if (joined.includes('..') || /[\p{C}\\@]/u.test(joined)) return null;
+  const path = `${joined}${u.search}${u.hash}`;
+  return inApp(path) ? path : null;
 }
 
 /** Validate a renderer-requested internal app path (for native notification click navigation). */
 export function safeAppPath(raw: unknown): string {
   if (typeof raw !== 'string') return '/app';
   const s = raw.trim();
-  if (!s.startsWith('/app') || s.startsWith('//') || s.includes('..') || /[\p{C}\\]/u.test(s)) return '/app';
+  if (s.includes('..') || /[\p{C}\\]/u.test(s) || !inApp(s)) return '/app';
   return s;
 }

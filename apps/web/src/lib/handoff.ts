@@ -3,6 +3,8 @@
 // brain, its computer, its CLI's session), so what passes is what was said and done, not the old agent's state.
 // Pure, so it is tested on its own (test/handoff.test.ts).
 
+import { withoutFilesNote } from './files-note';
+
 /** The most of the old conversation the new agent is given (about 12,000 tokens). */
 export const HANDOFF_MAX_CHARS = 48_000;
 /** How much of the task's first message is always kept, however long the rest is. */
@@ -14,7 +16,6 @@ interface EventLike {
   data: Record<string, unknown>;
 }
 
-const ATTACHED = /\n\n\[Attached files: [^\n]*\]$/;
 /** Text that could pose as the context block's own markup is taken apart. */
 const clean = (s: string) => s.replace(/<\/?\s*(context|earlier-conversation)\b[^>]*>/gi, '[tag removed]').trim();
 
@@ -27,7 +28,7 @@ export function handoffLines(events: EventLike[], agentName: string): string[] {
     const d = e.data ?? {};
     if (e.type === 'message') {
       if (e.status === 'failed' || e.status === 'streaming') continue;
-      const text = clean(String(d.text ?? '').replace(ATTACHED, ''));
+      const text = clean(withoutFilesNote(String(d.text ?? '')));
       if (d.role === 'user') {
         const files = Array.isArray(d.attachments) ? (d.attachments as { name?: unknown }[]).map((a) => String(a?.name ?? '')).filter(Boolean) : [];
         const label = d.answersCallId ? 'User (answering)' : 'User';

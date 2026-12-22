@@ -33,7 +33,7 @@ function bestEngineDevice(devices: Device[], engine: EngineId): { device?: Devic
 
 function engineDetail(name: string, cap: ReportedEngineCaps, deviceName: string): string {
   const ver = cap.version ? ` ${cap.version}` : '';
-  if (cap.untrusted) return `Blocked on ${deviceName}: ${cap.untrusted}`;
+  if (cap.untrusted) return `Wren won’t run the copy of ${name} it found on ${deviceName}. It runs only one put there by ${name}’s own installer, where no agent can change it.`;
   if (cap.loggedIn === true) {
     const n = cap.models?.length ?? 0;
     const tag = cap.plan ? ` (${cap.plan})` : n ? ` (${n} model${n === 1 ? '' : 's'})` : '';
@@ -120,7 +120,8 @@ export default function ConnectionsPage() {
                         where: 'Automatic on your computer',
                         state: codex.state,
                         detail: codex.device && codex.cap ? engineDetail('Codex', codex.cap, codex.device.name) : undefined,
-                        action: <EngineAction engine="codex" install="https://developers.openai.com/codex/cli" installed={!!codex.device} />,
+                        why: codex.cap?.untrusted,
+                        action: <EngineAction engine="codex" install="https://developers.openai.com/codex/cli" installed={!!codex.device} blocked={!!codex.cap?.untrusted} />,
                       },
                       {
                         title: 'ChatGPT plan',
@@ -145,7 +146,8 @@ export default function ConnectionsPage() {
                         where: 'Automatic on your computer',
                         state: claude.state,
                         detail: claude.device && claude.cap ? engineDetail('Claude Code', claude.cap, claude.device.name) : undefined,
-                        action: <EngineAction engine="claude-code" install="https://code.claude.com/docs/en/setup" installed={!!claude.device} />,
+                        why: claude.cap?.untrusted,
+                        action: <EngineAction engine="claude-code" install="https://code.claude.com/docs/en/setup" installed={!!claude.device} blocked={!!claude.cap?.untrusted} />,
                       },
                     ]}
                     keys={keys('anthropic')}
@@ -162,7 +164,8 @@ export default function ConnectionsPage() {
                         where: 'Automatic on your computer',
                         state: grok.state,
                         detail: grok.device && grok.cap ? engineDetail('Grok Build', grok.cap, grok.device.name) : undefined,
-                        action: <EngineAction engine="grok-build" install="https://docs.x.ai/build/overview" installed={!!grok.device} />,
+                        why: grok.cap?.untrusted,
+                        action: <EngineAction engine="grok-build" install="https://docs.x.ai/build/overview" installed={!!grok.device} blocked={!!grok.cap?.untrusted} />,
                       },
                     ]}
                     keys={keys('xai')}
@@ -179,7 +182,8 @@ export default function ConnectionsPage() {
                         where: 'Automatic on your computer',
                         state: opencode.state,
                         detail: opencode.device && opencode.cap ? engineDetail('OpenCode', opencode.cap, opencode.device.name) : undefined,
-                        action: <EngineAction engine="opencode" install="https://opencode.ai/docs" installed={!!opencode.device} />,
+                        why: opencode.cap?.untrusted,
+                        action: <EngineAction engine="opencode" install="https://opencode.ai/docs" installed={!!opencode.device} blocked={!!opencode.cap?.untrusted} />,
                       },
                       {
                         title: 'Local models',
@@ -237,6 +241,8 @@ interface PlanRow {
   where: string;
   state: 'ready' | 'warn' | 'none';
   detail?: string;
+  /** Why it’s blocked, in full (with where the program is). */
+  why?: string;
   action: React.ReactNode;
 }
 
@@ -260,6 +266,12 @@ function ProviderCard({ name, plans, keys, keyLabel, onAdd, reload }: { name: st
                 {plan.title} <Badge tone="brand">{plan.where}</Badge>
               </p>
               <p className={cx('text-[12.5px]', plan.state === 'warn' ? 'text-warning' : 'text-muted')}>{plan.detail ?? plan.sub}</p>
+              {plan.why && (
+                <details className="mt-1 text-[12.5px] text-muted">
+                  <summary className="cursor-pointer select-none hover:text-text">What Wren found</summary>
+                  <p className="mt-1 break-words">{plan.why}.</p>
+                </details>
+              )}
               {plan.action && <div className="mt-2">{plan.action}</div>}
             </div>
           </div>
@@ -414,14 +426,14 @@ function ChatGPTAction() {
   );
 }
 
-function EngineAction({ engine, install, installed }: { engine: EngineId; install: string; /** Already on one of the user's computers. */ installed?: boolean }) {
+function EngineAction({ engine, install, installed, blocked }: { engine: EngineId; install: string; /** Already on one of the user's computers. */ installed?: boolean; /** …but not a copy Wren runs. */ blocked?: boolean }) {
   const d = useDesktop();
   const { desktop: status } = useApp();
   const toast = useToast();
   if (!d)
     return (
       <a href={install} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-[12.5px] text-muted underline">
-        {installed ? 'Install it on another computer' : 'Install it on your computer'} <ExternalLink className="h-3 w-3" />
+        {blocked ? 'How to reinstall it' : installed ? 'Install it on another computer' : 'Install it on your computer'} <ExternalLink className="h-3 w-3" />
       </a>
     );
   const s = engine === 'claude-code' ? status?.engines.claudeCode : engine === 'codex' ? status?.engines.codex : engine === 'grok-build' ? status?.engines.grokBuild : status?.engines.opencode;
@@ -434,7 +446,7 @@ function EngineAction({ engine, install, installed }: { engine: EngineId; instal
   if (s.untrusted)
     return (
       <Button size="sm" variant="secondary" onClick={() => d.openExternal(install)}>
-        Reinstall official CLI
+        How to reinstall it
       </Button>
     );
   return (

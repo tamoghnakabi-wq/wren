@@ -2,7 +2,9 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { coalesce } from './coalesce';
+import { deletedRows } from './deleted-rows';
 import { supabase } from './supabase';
+import { clearUnsent } from './unsent';
 
 // Reads rows the user owns straight from Postgres (RLS) and keeps them fresh
 // with Realtime postgres_changes. Rows are merged by primary key `pk`.
@@ -22,7 +24,7 @@ export interface LiveOptions {
   realtimeFilter?: { column: string; value: string };
   enabled?: boolean;
   /**
-   * Rows are only ever added (the limit applies to each load, not to what is kept), and a reload
+   * Rows stay until they are deleted (the limit applies to each load, not to what is kept), and a reload
    * whose newest page doesn't reach what is already kept also fetches the rows in between (by the
    * order column), so a growing list like a task timeline never develops a hole.
    */
@@ -101,6 +103,7 @@ function watchAuth() {
       authEpoch++;
       lastRows.clear();
       preloaded.clear();
+      clearUnsent();
       for (const cb of authResetListeners) cb();
     }
     rememberedFor = user;
@@ -202,8 +205,13 @@ export function useLive<T extends object = any>(o: LiveOptions): { rows: T[]; lo
       let q = query();
       if (opts.order) q = q.order(opts.order.column, { ascending: !!opts.order.ascending });
       if (opts.limit) q = q.limit(opts.limit);
+      const before = new Map(kept) as Map<unknown, R>;
       const { data, error } = await q;
       if (stale()) return;
+      if (opts.keepAll && opts.order && !error) {
+        const page = (data ?? []) as unknown as R[];
+        for (const id of deletedRows(before, page, { pk, column: opts.order.column, full: !!opts.limit && page.length >= opts.limit })) kept.delete(id);
+      }
       if (error) {
         setState((prev) => ({
           key,

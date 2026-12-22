@@ -42,6 +42,8 @@ describe('deep links and safe app paths', () => {
     expect(parseDeepLink('https://evil.example/app')).toBeNull();
     expect(parseDeepLink('wren://app/../../etc/passwd')).toBeNull();
     expect(parseDeepLink('wren://user@evil.example/app')).toBeNull();
+    // Encoded dots are resolved before the path is put under /app, so they can't climb out of it.
+    expect(parseDeepLink('wren://app/%2e%2e/api/device/unlink')).toBe('/app/api/device/unlink');
   });
 
   it('sanitizes renderer-supplied navigation paths to /app', () => {
@@ -49,6 +51,9 @@ describe('deep links and safe app paths', () => {
     expect(safeAppPath('/login')).toBe('/app');
     expect(safeAppPath('//evil.example/app')).toBe('/app');
     expect(safeAppPath('/app/../secret')).toBe('/app');
+    expect(safeAppPath('/app/%2e%2e/secret')).toBe('/app');
+    expect(safeAppPath('/apple')).toBe('/app');
+    expect(safeAppPath('/app?compose=1')).toBe('/app?compose=1');
     expect(safeAppPath(null)).toBe('/app');
   });
 });

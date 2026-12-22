@@ -23,7 +23,7 @@ vi.mock('../src/engines/common', () => ({ findClis: () => [planted], engineEnv: 
 vi.mock('../src/main/shellenv', async (orig) => ({ ...(await orig<typeof import('../src/main/shellenv')>()), toolEnv: async () => ({}) }));
 vi.mock('../src/main/chatgpt', () => ({ status: () => ({ signedIn: false }) }));
 process.env.WREN_DATA_DIR = join(dir, 'data');
-const { detect, parseClaudeModels, parseClaudeProbe, parseCodexProbe, parseGrokModels, parseOpenCodeModels, parseOpenCodeProbe, probeLocalServer } = await import('../src/main/capabilities');
+const { detect, openCodeAsk, parseClaudeModels, parseClaudeProbe, parseCodexProbe, parseGrokModels, parseOpenCodeModels, parseOpenCodeProbe, probeLocalServer } = await import('../src/main/capabilities');
 
 describe("reporting this computer's engines (W-183)", () => {
   it("never runs an engine program agents could have changed, even just to ask its version", async () => {
@@ -178,6 +178,32 @@ describe("the engines' model lists", () => {
       { id: 'opencode/big-pickle', name: 'opencode/big-pickle' },
     ]);
     expect(parseOpenCodeProbe(JSON.stringify({ jsonrpc: '2.0', id: 2, result: { sessionId: 'ses_1', configOptions: [] } }) + '\n')).toEqual({ loggedIn: false, models: [] });
+  });
+
+  it('leaves no session behind in OpenCode when it asks for the models', () => {
+    const probe = '/data/Wren/probe';
+    const sent: { id: number; method: string; params: Record<string, unknown> }[] = [];
+    const send = (m: unknown) => void sent.push(m as (typeof sent)[number]);
+    const ask = openCodeAsk([probe]);
+    let out = '';
+    const say = (id: number, result: unknown) => ask.done((out += JSON.stringify({ jsonrpc: '2.0', id, result }) + '\n'), send);
+    expect(JSON.parse(ask.input)).toMatchObject({ id: 1, method: 'initialize' });
+    expect(say(1, { agentCapabilities: { sessionCapabilities: { delete: {}, list: {} } } })).toBe(false);
+    expect(say(2, { sessionId: 'ses_new', configOptions: [] })).toBe(false);
+    // Earlier versions of Wren left theirs; a session from anywhere else is the user's own.
+    expect(say(3, { sessions: [{ sessionId: 'ses_new', cwd: probe }, { sessionId: 'ses_old', cwd: probe }, { sessionId: 'ses_mine', cwd: '/Users/me/code' }, { sessionId: 'ses_odd' }] })).toBe(false);
+    expect(sent.map((m) => [m.method, m.params.sessionId ?? m.params.cwd])).toEqual([
+      ['session/new', probe],
+      ['session/list', probe],
+      ['session/delete', 'ses_new'],
+      ['session/delete', 'ses_old'],
+    ]);
+    expect(say(10, {})).toBe(false);
+    expect(say(11, {})).toBe(true);
+    // One that can't delete a session isn't asked for one: `opencode models` answers instead.
+    const old: unknown[] = [];
+    expect(openCodeAsk([probe]).done(JSON.stringify({ id: 1, result: { agentCapabilities: { loadSession: true } } }) + '\n', (m) => old.push(m))).toBe(true);
+    expect(old).toEqual([]);
   });
 
   it('auto-detects Ollama on 11434 when the default LM Studio URL is unreachable, and respects custom URLs', async () => {

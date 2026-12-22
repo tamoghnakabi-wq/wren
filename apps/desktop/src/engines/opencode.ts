@@ -8,9 +8,9 @@ import { mapWrenMcpTool, startWrenMcpTools, WREN_MCP_TOOL_NAMES, wrenEngineNotes
 // OpenCode engine: drives OpenCode's official `opencode acp` Agent Client
 // Protocol mode, using whichever providers/accounts the user has already
 // signed into in OpenCode (`opencode auth login`, OpenCode Zen, etc.).
-// OPENCODE_CONFIG_CONTENT locks OpenCode's permission policy to `ask` (and
-// `bash: deny` when terminal access is off) while OPENCODE_CONFIG_PROJECT_DISABLE
-// blocks project configs from loosening rules; every permission prompt becomes
+// OPENCODE_CONFIG_CONTENT makes OpenCode ask before every tool (and refuse shell
+// commands when terminal access is off), whatever the user's own OpenCode settings
+// allow, and project configs aren't loaded at all; every permission prompt becomes
 // a Wren approval, and on macOS the whole process tree runs inside Wren's
 // Seatbelt sandbox.
 
@@ -100,23 +100,39 @@ function toolOutput(u: Record<string, unknown>): string {
   return content.map((c) => c.content?.text ?? c.text ?? '').join('\n') || (typeof u.rawOutput === 'string' ? u.rawOutput : JSON.stringify(u.rawOutput ?? ''));
 }
 
-/** Build the inline OpenCode permission config enforced for a Wren run. */
+/** What OpenCode must ask about in a Wren run: everything. */
+export function openCodePermissions(allowShell: boolean, multiFolder = false): Record<string, 'ask' | 'deny'> {
+  return {
+    '*': 'ask',
+    bash: allowShell ? 'ask' : 'deny',
+    edit: 'ask',
+    write: 'ask',
+    patch: 'ask',
+    multiedit: 'ask',
+    webfetch: 'ask',
+    websearch: 'ask',
+    // When multiple folders are allowed in Wren Settings, route external_directory through Wren's decide() + Seatbelt
+    // instead of blocking everything outside folders[0].
+    external_directory: multiFolder ? 'ask' : 'deny',
+    doom_loop: 'ask',
+  };
+}
+
+/**
+ * The inline OpenCode config enforced for a Wren run. `permission` alone isn't enough: rules the user gave one
+ * of their agents ("build may run anything") come after it and win, and so did earlier "always allow" answers,
+ * so commands ran with no approval, even with terminal access off (2026-12-22 audit). `policies` (OpenCode 2)
+ * outranks both for every agent; OpenCode 1 ignores that key, so its built-in agents get the rules by name.
+ */
 export function openCodeConfigContent(allowShell: boolean, multiFolder = false): string {
+  const permission = openCodePermissions(allowShell, multiFolder);
   return JSON.stringify({
-    permission: {
-      '*': 'ask',
-      bash: allowShell ? 'ask' : 'deny',
-      edit: 'ask',
-      write: 'ask',
-      patch: 'ask',
-      multiedit: 'ask',
-      webfetch: 'ask',
-      websearch: 'ask',
-      // When multiple folders are allowed in Wren Settings, route external_directory through Wren's decide() + Seatbelt
-      // instead of blocking everything outside folders[0].
-      external_directory: multiFolder ? 'ask' : 'deny',
-      doom_loop: 'ask',
-    },
+    permission,
+    agent: { build: { permission }, general: { permission } },
+    policies: [
+      { action: 'experimental.tool.auto', resource: '*', effect: 'deny' }, // never without asking
+      ...(allowShell ? [] : [{ action: 'tool.use', resource: 'shell:*', effect: 'deny' }]),
+    ],
   });
 }
 
@@ -137,7 +153,11 @@ export async function runOpenCode(run: EngineRun, inFolders: (p: string) => bool
     const extraEnv: NodeJS.ProcessEnv = {
       OPENCODE_CONFIG_CONTENT: openCodeConfigContent(run.allow.shell, run.folders.length > 1),
       OPENCODE_DISABLE_AUTOUPDATE: '1',
+      // A project's own OpenCode config can name programs to start. The first name is v2's; v1 knows only the second.
       OPENCODE_CONFIG_PROJECT_DISABLE: '1',
+      OPENCODE_DISABLE_PROJECT_CONFIG: '1',
+      // OpenCode 1 lays this over every config: the user's own must not loosen Wren's.
+      OPENCODE_PERMISSION: JSON.stringify(openCodePermissions(run.allow.shell, run.folders.length > 1)),
     };
     proc = await spawnEngine('opencode', cli, ['acp'], run, approveScript ?? '', extraEnv, wrenMcp ? [wrenMcp.privateDir] : []);
   } catch (e) {
@@ -340,13 +360,13 @@ export async function runOpenCode(run: EngineRun, inFolders: (p: string) => bool
     if (lastUsage) {
       await run.store.recordUsage(lastUsage, run.model === 'default' ? 'opencode' : run.model).catch(() => {});
     }
-    if (run.signal.aborted || res.stopReason === 'cancelled') return { kind: 'cancelled', steps };
+    if (run.signal.aborted || res.stopReason === 'cancelled') return { kind: 'cancelled', steps, midTurn: promptWork > 0 };
     if (res.stopReason === 'refusal') return { kind: 'completed', result: 'OpenCode declined to continue this task.', steps };
     return { kind: 'completed', result: finalText || 'Done.', steps: steps || 1 };
   } catch (e) {
     await chain;
     await writer.endMessage();
-    if (run.signal.aborted) return { kind: 'cancelled', steps };
+    if (run.signal.aborted) return { kind: 'cancelled', steps, midTurn: promptWork > 0 };
     const msg = (e as Error).message;
     if (/hit your (?:\w+ )*limit|usage limit|rate limit|out of credits|quota exceeded/i.test(msg)) {
       return { kind: 'paused', steps, limit: { error: `OpenCode: ${msg}`.slice(0, 1500), code: 'opencode_usage_limit', midTurn: promptWork > 0 } };

@@ -545,7 +545,7 @@ export async function runClaudeCode(run: EngineRun, inFolders: (p: string) => bo
     }
     if (run.signal.aborted) {
       await writer.endMessage();
-      return { kind: 'cancelled', steps: turns };
+      return { kind: 'cancelled', steps: turns, midTurn: progressed };
     }
     // A rejected limit with a turn that still succeeded was carried by extra usage: only an unfinished turn pauses.
     if (limitHit || (limitReset && !(r && !r.is_error && r.subtype === 'success'))) {

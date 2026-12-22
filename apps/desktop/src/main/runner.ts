@@ -87,6 +87,10 @@ export interface RunnerState {
 const CONTINUE_AFTER_LIMIT = 'Your plan’s usage limit stopped you before you finished. It has reset now: carry on with the task where you left off.';
 /** The same, when the user wrote meanwhile: their message follows it. */
 const CONTINUE_WITH_MESSAGE = 'Your plan’s usage limit stopped you before you finished. It has reset now. The user wrote this since; take it into account as you carry on:';
+/** The user paused or stopped the turn after the engine had started on it. Resume carries it on… */
+const CONTINUE_AFTER_STOP = 'You were interrupted before you finished. Carry on with the task where you left off.';
+/** …and a message says what they want now: the request they stopped isn't sent again as if it were new. */
+const FOLLOW_AFTER_STOP = 'The user interrupted you before you finished, then wrote this. Go by it, and return to what you were doing only where it still fits:';
 
 /** Attached text files for this run's messages, through the server (only this run's account's files). */
 function attachments(runId: string, lease: string, signal: AbortSignal): LoadAttachment {
@@ -371,26 +375,28 @@ export class DeviceRunner {
   }
 
   private async runEngine(c: Claim, store: RemoteStore, policy: Policy, signal: AbortSignal): Promise<LoopOutcome> {
-    const events = await store.events();
-    const seenSeq = events.reduce((m, e) => Math.max(m, e.seq ?? 0), 0);
+    const engine = c.run.model.source;
+    const all = await store.events();
+    const seenSeq = all.reduce((m, e) => Math.max(m, e.seq ?? 0), 0);
+    // A turn cut short in another engine is new to this one, whose session never held the request.
+    const events = all.filter((e) => !(e.type === 'reasoning' && (e.data as { interrupted?: boolean }).interrupted === true && (e.data as { engine?: string }).engine !== engine));
     const asks = pendingAsks(events);
     const firstAsk = (asks[0]?.data ?? {}) as MessageData & { context?: string };
-    // A usage limit cut the last turn short after the engine had started on it: its session holds the request,
-    // so carrying on after the reset asks it to finish rather than giving it the request again.
+    // A usage limit, or the user's Pause or Stop, cut the last turn short after the engine had started on it: its
+    // session holds the request, so carrying on asks it to finish rather than giving it the request again.
     const cursor = [...events].reverse().find((e) => e.type === 'reasoning' && typeof (e.data as { consumedSeq?: unknown }).consumedSeq === 'number');
-    const cut = cursor?.data as { interrupted?: boolean; turn?: number } | undefined;
+    const cut = cursor?.data as { interrupted?: boolean; stopped?: boolean; turn?: number } | undefined;
     const interrupted = cut?.interrupted === true;
     // Attached text files go in the prompt (images go with it as images).
     const given = await withAttachedText(asks, attachments(c.run.id, store.lease, signal), signal);
     if (signal.aborted) return { kind: 'cancelled', steps: 0 };
     const said = given.map((e) => (e.data as MessageData).text ?? '').filter(Boolean).join('\n\n');
-    const text = !interrupted ? said : said ? `${CONTINUE_WITH_MESSAGE}\n\n${said}` : CONTINUE_AFTER_LIMIT;
+    const text = !interrupted ? said : said ? `${cut?.stopped ? FOLLOW_AFTER_STOP : CONTINUE_WITH_MESSAGE}\n\n${said}` : cut?.stopped ? CONTINUE_AFTER_STOP : CONTINUE_AFTER_LIMIT;
     // Attached images go with the prompt; the server only hands out this run's account's images.
     // Stop or a lost lease ends the loading too, and no engine starts for a run that has ended (W-122).
     const { images, skipped } = await engineImages(asks, (id) => deviceJson(`/api/device/runs/${c.run.id}/artifact`, { id }, { lease: store.lease, signal }), signal);
     if (signal.aborted) return { kind: 'cancelled', steps: 0 };
     const prompt = withSkipped(`${firstAsk.context ? `${firstAsk.context}\n\n` : ''}${text}`, skipped);
-    const engine = c.run.model.source;
     // The engine's own session to continue (reasoning events also carry the follow-up cursor).
     const resume = [...events].reverse().find((e) => e.type === 'reasoning' && (e.data as { engine?: string }).engine === engine && typeof (e.data as { resumeId?: unknown }).resumeId === 'string') as SessionEvent<{ resumeId?: string }> | undefined;
     const run = {
@@ -444,6 +450,11 @@ export class DeviceRunner {
             ? await runOpenCode(run, inFolders, approveScript())
             : await runGrokBuild(run, inFolders, approveScript().replace(/mcp-approve\.mjs$/, 'grok-hook.mjs'), approveScript());
     if (out.kind === 'paused' && out.limit?.midTurn) await store.append('reasoning', { engine, consumedSeq: seenSeq, interrupted: true, turn: run.turn }, 'done');
+    if (out.kind === 'cancelled') {
+      // Best effort: a run that lost its lease can't write any more, and its next run starts the turn again.
+      if (out.midTurn) await store.append('reasoning', { engine, consumedSeq: seenSeq, interrupted: true, stopped: true, turn: run.turn }, 'done').catch(() => {});
+      return { kind: 'cancelled', steps: out.steps };
+    }
     if (out.kind !== 'completed') return out;
     // Everything up to seenSeq was given to the engine and answered: the next turn starts after it
     // (a follow-up sent while the engine worked comes before this answer, and must not be skipped).

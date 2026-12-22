@@ -16,6 +16,7 @@ import { ANSWER_EVENT, type AnswerDetail } from './composer-events';
 import { isSafeSegment, isUuid } from '@/lib/markdown-rules';
 import { formatFullTime, formatMessageTime } from '@/lib/client/message-time';
 import { lastVisibleEvent, SETTLE_GRACE_MS, streamingMarkdown, thinkingMode } from '@/lib/client/timeline-state';
+import { withoutFilesNote } from '@/lib/files-note';
 import { askOptions } from '@wren/core/goals';
 
 const TOOL_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
@@ -156,7 +157,7 @@ function findRegenerateTarget(items: Item[]): { assistantId: string; seq: number
     const it = items[i];
     if (it.kind !== 'user') continue;
     if (it.ev.data.answersCallId || it.ev.status === 'sending' || it.ev.data.pending) return null;
-    const cleanText = String(it.ev.data.text ?? '').replace(/\n\n\[Attached files: [^\]]*\]$/, '');
+    const cleanText = withoutFilesNote(String(it.ev.data.text ?? ''));
     return { assistantId: lastAssistant.ev.id, seq: it.ev.seq, text: cleanText };
   }
   return null;
@@ -350,7 +351,7 @@ function UserBubble({
 }) {
   const toast = useToast();
   const openLightbox = useContext(OpenLightbox);
-  const text = String(ev.data.text ?? '').replace(/\n\n\[Attached files: [^\]]*\]$/, '');
+  const text = withoutFilesNote(String(ev.data.text ?? ''));
   const atts = ((ev.data.attachments as { artifactId: string; name: string; mime: string; size: number }[] | undefined) ?? []).filter((a) => isUuid(a.artifactId));
   const answered = !!ev.data.answersCallId;
   const pending = ev.status === 'sending' || ev.data.pending === true;
@@ -431,7 +432,7 @@ function UserBubble({
             />
             <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2.5">
               <span className="text-[12px] text-faint">
-                {hasFollowing ? 'Re-runs the conversation from this message.' : 'Updates and re-runs this message.'}
+                {hasFollowing ? 'Removes everything after this message and runs it again.' : 'Updates and re-runs this message.'}
               </span>
               <div className="ml-auto flex items-center gap-1.5">
                 <Button size="sm" variant="ghost" disabled={saving} onClick={() => setEditing(false)}>
@@ -741,10 +742,6 @@ function Step({ ev, approval }: { ev: EventRow; approval?: Approval }) {
   );
 }
 
-/**
- * A secret the agent asked for (task.request_secret): typed here, never into the conversation. The server keeps
- * it for the task's commands (lib/task-secrets.ts); the page only sends it, and never gets it back.
- */
 /** An agent's question: its answers to tap (task.ask_user options), and the box below for anything else. */
 function QuestionCard({ question, options }: { question: string; options: string[] }) {
   const [tapped, setTapped] = useState<string | null>(null);
@@ -791,6 +788,10 @@ function QuestionCard({ question, options }: { question: string; options: string
   );
 }
 
+/**
+ * A secret the agent asked for (task.request_secret): typed here, never into the conversation. The server keeps
+ * it for the task's commands (lib/task-secrets.ts); the page only sends it, and never gets it back.
+ */
 function SecretCard({ ev, d }: { ev: EventRow; d: ToolData }) {
   const toast = useToast();
   const name = String(d.args.name ?? '');
