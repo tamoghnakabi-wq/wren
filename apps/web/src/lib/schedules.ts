@@ -260,7 +260,7 @@ export function describeCron(cron: string): string {
     if (/^[0-7]$/.test(dow)) return `Every ${days[Number(dow) % 7]} at ${time}`;
   }
   if (time && /^\d+$/.test(dom) && mon === '*' && dow === '*') return `Monthly on day ${dom} at ${time}`;
-  if (m === '0' && h.startsWith('*/')) return `Every ${h.slice(2)} hours`;
+  if (m === '0' && h.startsWith('*/')) return h === '*/1' ? 'Every hour' : `Every ${h.slice(2)} hours`;
   if (h === '*' && /^\d+$/.test(m)) return `Every hour at :${m.padStart(2, '0')}`;
   return cron;
 }

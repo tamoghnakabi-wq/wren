@@ -8,6 +8,7 @@ import { AgentAvatar } from '@/components/agent-avatar';
 import { PageFrame } from '@/components/app/page-frame';
 import { useApp } from '@/components/app/provider';
 import { ButtonLink, EmptyState, Skeleton, timeAgo } from '@/components/ui';
+import { useSetPageName } from '@/lib/client/page-name';
 import { supabase } from '@/lib/client/supabase';
 import type { Artifact } from '@/lib/client/types';
 
@@ -30,6 +31,8 @@ export default function AgentPage() {
       live = false;
     };
   }, [id]);
+
+  useSetPageName(`/app/page/${id}`, page?.id === id ? page.name.replace(/\.html$/, '') : undefined);
 
   if (page === null)
     return (

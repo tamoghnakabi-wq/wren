@@ -3,6 +3,7 @@ import {
   cleanSteps,
   DESKTOP_ONLY_SOURCES,
   ENGINE_SOURCES,
+  handoffInContext,
   runContext,
   type AgentAnswer,
   type AgentTools,
@@ -25,7 +26,7 @@ import { notifyUser, nudgeDevice } from './notify';
 import { SandboxHost } from './runner/sandbox-host';
 import { sourceInfo } from './client/sources';
 import { filesNote, withoutFilesNote } from './files-note';
-import { handoffTranscript } from './handoff';
+import { continuedTranscript, handoffTranscript } from './handoff';
 import { scrubForSession } from './task-secrets';
 
 // Task lifecycle shared by the API routes, the cloud tick and the desktop API.
@@ -271,13 +272,18 @@ export async function editSessionMessage(i: {
     const earlier = await tx`select type, status, data from public.events where session_id = ${i.sessionId} and user_id = ${i.userId} and seq < ${i.seq} order by seq asc`;
     const isFirstUser = !earlier.some((e) => e.type === 'message' && (e.data as Record<string, unknown>)?.role === 'user');
     const isEngine = ENGINE_SOURCES.includes(modelRef.source);
-    let handoff: { fromAgent: string; title: string; transcript: string } | undefined;
-    if (isEngine && earlier.length > 0) {
-      const transcript = handoffTranscript(
-        earlier.map((e) => ({ type: String(e.type), status: e.status as string | null, data: (e.data ?? {}) as Record<string, unknown> })),
-        String(agent.name),
-      );
-      if (transcript) handoff = { fromAgent: String(agent.name), title: String(lockedSession.title ?? ''), transcript };
+    // A task carried on from another agent's: its first message holds that conversation, so replacing the message
+    // keeps it, and a CLI that starts afresh is given it again with this task's own conversation after it.
+    const firstUser = isFirstUser ? targetData : (earlier.find((e) => e.type === 'message' && (e.data as Record<string, unknown>)?.role === 'user')?.data as Record<string, unknown>);
+    const handed = handoffInContext(firstUser.context);
+    let handoff = isFirstUser ? handed : undefined;
+    if (isEngine && !isFirstUser) {
+      const before = earlier.map((e) => ({ type: String(e.type), status: e.status as string | null, data: (e.data ?? {}) as Record<string, unknown> }));
+      if (handed) handoff = { ...handed, transcript: continuedTranscript(handed.transcript, before, String(agent.name)) };
+      else {
+        const transcript = handoffTranscript(before, String(agent.name));
+        if (transcript) handoff = { fromAgent: String(agent.name), title: String(lockedSession.title ?? ''), transcript };
+      }
     }
 
     await tx`delete from public.events where session_id = ${i.sessionId} and user_id = ${i.userId} and seq >= ${i.seq}`;
@@ -555,6 +561,10 @@ export async function finishRun(runId: string, outcome: LoopOutcome, leaseId?: s
       // Steps and approvals the run never finished end with it.
       await tx`update public.events set status = 'cancelled' where run_id = ${runId} and type = 'tool' and status in ('pending', 'awaiting_approval', 'awaiting_input', 'awaiting_secret', 'awaiting_agent', 'running')`;
       await tx`update public.approvals set status = 'cancelled' where run_id = ${runId} and status = 'pending'`;
+    } else if (terminal) {
+      // Nothing waits for these answers any more, so no card goes on asking for one.
+      await tx`update public.events set status = 'cancelled' where run_id = ${runId} and type = 'tool' and status in ('awaiting_approval', 'awaiting_input', 'awaiting_secret')`;
+      await tx`update public.approvals set status = 'cancelled' where run_id = ${runId} and status = 'pending'`;
     }
     await tx`update public.sessions set status = ${resume ? 'queued' : SESSION_STATUS[o.kind]}, last_event_at = now() where id = ${run.session_id}`;
     if (terminal) await tx`delete from public.run_live where run_id = ${runId}`;
@@ -752,10 +762,6 @@ export async function resumeRun(userId: string, runId: string) {
   if (resumed) await kickRun(runId);
 }
 
-/**
- * "Don't resume": a task paused by a usage limit stays paused at the reset, as if the user had paused it
- * (`pause_requested`, which the cron's `limits` stage skips). Resume still carries it on.
- */
 /** Events of the old task read for a hand-off at most (the newest), plus its first message. */
 const HANDOFF_EVENTS = 3000;
 
@@ -783,10 +789,12 @@ export async function handOff(userId: string, sessionId: string, agentId: string
   // Only what the transcript reads, and long texts cut, so a long task's tool outputs never come back here.
   const pick = sql`jsonb_build_object('role', data->'role', 'text', left(data->>'text', 20000), 'attachments', data->'attachments', 'answersCallId', data->'answersCallId',
     'name', data->'name', 'title', left(data->>'title', 300), 'result', jsonb_build_object('isError', data->'result'->'isError'), 'items', data->'items', 'level', data->'level')`;
-  const [first] = await sql`select seq, type, status, ${pick} as data from public.events where session_id = ${sessionId} and type = 'message' and data->>'role' = 'user' order by seq limit 1`;
+  const [first] = await sql`select seq, type, status, ${pick} as data, data->>'context' as context from public.events where session_id = ${sessionId} and type = 'message' and data->>'role' = 'user' order by seq limit 1`;
   const newest = await sql`select seq, type, status, ${pick} as data from public.events
     where session_id = ${sessionId} and type in ('message', 'tool', 'status', 'plan') order by seq desc limit ${HANDOFF_EVENTS}`;
   const rows = [...(first && !newest.some((e) => e.seq === first.seq) ? [first] : []), ...[...newest].reverse()];
+  // This task may itself have been carried on: what it was given goes along, not only what was said since.
+  const handed = handoffInContext(first?.context);
   const fromAgent = String(s.agent_name ?? 'Another agent');
   // User uploads have session_id = null (they're referenced in message events), so collect both session-bound files
   // and attachments referenced in the task's user messages, ownership-verified in artifacts.
@@ -803,12 +811,14 @@ export async function handOff(userId: string, sessionId: string, agentId: string
         where user_id = ${userId} and kind in ('file', 'upload') and (session_id = ${sessionId} or id = any(${attachedIds}::uuid[]))
         order by created_at desc limit 10`
     : await sql`select id, name, mime, size from public.artifacts where session_id = ${sessionId} and user_id = ${userId} and kind in ('file', 'upload') order by created_at desc limit 10`;
+  const said = rows as unknown as Parameters<typeof handoffTranscript>[0];
+  const transcript = handed ? continuedTranscript(handed.transcript, said, fromAgent) : handoffTranscript(said, fromAgent);
   const r = await startTask({
     userId,
     agentId,
     text: `Carry on with “${s.title}”. ${fromAgent} started it; Wren has given you the conversation so far${files.length ? ', and the files the task had are attached' : ''}.`,
     attachments: files.map((f) => ({ artifactId: String(f.id), name: String(f.name), mime: String(f.mime), size: Number(f.size) })),
-    handoff: { fromSessionId: sessionId, fromAgent, title: String(s.title), transcript: handoffTranscript(rows as unknown as Parameters<typeof handoffTranscript>[0], fromAgent) },
+    handoff: { fromSessionId: sessionId, fromAgent, title: String(s.title), transcript },
   });
   const [last] = await sql`select id from public.runs where session_id = ${sessionId} order by created_at desc limit 1`;
   await sql`insert into public.events (user_id, session_id, run_id, type, status, data)
@@ -817,6 +827,10 @@ export async function handOff(userId: string, sessionId: string, agentId: string
   return { sessionId: r.sessionId, runId: r.runId };
 }
 
+/**
+ * "Don't resume": a task paused by a usage limit stays paused at the reset, as if the user had paused it
+ * (`pause_requested`, which the cron's `limits` stage skips). Resume still carries it on.
+ */
 export async function holdRun(userId: string, runId: string): Promise<void> {
   const [ref] = await db()`select session_id from public.runs where id = ${runId} and user_id = ${userId}`;
   if (!ref) return;

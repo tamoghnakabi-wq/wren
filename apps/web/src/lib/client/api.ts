@@ -23,15 +23,27 @@ export function outsideError(status: number): string {
   return `Request failed (${status})`;
 }
 
+/** The request never got an answer: offline, or cut off. The browser's own words ("Failed to fetch", "Load failed") aren't for the user. */
+export const UNREACHABLE = 'Couldn’t reach Wren. Check your connection and try again.';
+
+async function reach(path: string, init: RequestInit): Promise<{ res: Response; text: string }> {
+  try {
+    const res = await fetch(path, init);
+    return { res, text: await res.text() };
+  } catch (e) {
+    if (e instanceof TypeError) throw new ApiError(UNREACHABLE, 0, 'unreachable');
+    throw e; // stopped on purpose (AbortError)
+  }
+}
+
 export async function api<T = unknown>(path: string, opts: { method?: string; body?: unknown; form?: FormData; signal?: AbortSignal } = {}, retried = false): Promise<T> {
-  const res = await fetch(path, {
+  const { res, text } = await reach(path, {
     method: opts.method ?? (opts.body || opts.form ? 'POST' : 'GET'),
     headers: opts.form ? undefined : { 'content-type': 'application/json' },
     body: opts.form ?? (opts.body !== undefined ? JSON.stringify(opts.body) : undefined),
     credentials: 'same-origin',
     signal: opts.signal,
   });
-  const text = await res.text();
   let data: unknown = null;
   try {
     data = text ? JSON.parse(text) : null;

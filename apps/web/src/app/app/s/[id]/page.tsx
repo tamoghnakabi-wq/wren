@@ -20,11 +20,13 @@ import { AgentCharacter } from '@/components/agent-character';
 import { Button, ButtonLink, cx, Dialog, EmptyState, formatBytes, formatTokens, Input, LoadFailed, Menu, timeAgo, useConfirm, useToast } from '@/components/ui';
 import { api } from '@/lib/client/api';
 import { useLive } from '@/lib/client/live';
+import { useSetPageName } from '@/lib/client/page-name';
 import { TASK_EVENTS_PAGE, taskQueries } from '@/lib/client/task-queries';
 import { supabase } from '@/lib/client/supabase';
 import { modelLabel, sourceInfo } from '@/lib/client/sources';
 import { messagesBefore, transcriptMarkdown } from '@/lib/client/transcript';
-import type { Attachment } from '@/lib/client/upload';
+import { addPending, landPending, type PendingMessage } from '@/lib/client/pending';
+import { droppedFiles, FOLDER_DROPPED } from '@/lib/client/upload';
 import { withoutFilesNote } from '@/lib/files-note';
 import { isLiveDevice, type Artifact, type EventRow, type PlanItem, type Run, type RunLive, type Session, type SessionStatus } from '@/lib/client/types';
 
@@ -66,7 +68,7 @@ function SessionView() {
   const jumping = useRef(false);
   const jumpTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [awayFromBottom, setAwayFromBottom] = useState(false);
-  const [pendingMsgs, setPendingMsgs] = useState<{ session: string; localId: string; text: string; attachments: Attachment[]; afterSeq: number; sentAt: string }[]>([]);
+  const [pendingMsgs, setPendingMsgs] = useState<PendingMessage[]>([]);
   const eventsLive = useLive<EventRow>(q.events);
   const [older, setOlder] = useState<{ session: string; rows: EventRow[]; more: boolean }>({ session: id, rows: [], more: true });
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -111,6 +113,16 @@ function SessionView() {
   const jumpKey = jumpTo ? `${id}:${jumpTo}` : '';
   const [jumpLoad, setJumpLoad] = useState<{ key: string; stage: 'loading' | 'loaded' | 'done' } | null>(null);
   const jumpStage = jumpLoad?.key === jumpKey ? jumpLoad.stage : 'look';
+  // Jumped, and gone from the address: opening the same message from search again looks for it again.
+  if (jumpLoad && !jumpKey) setJumpLoad(null);
+  // The jump the page is on now; history still loading for another one is dropped.
+  const jumpNow = useRef('');
+  useEffect(() => {
+    jumpNow.current = jumpKey;
+    return () => {
+      jumpNow.current = '';
+    };
+  }, [jumpKey]);
   useEffect(() => {
     if (!jumpTo || jumpStage === 'loading' || jumpStage === 'done' || session.loading || eventsLive.loading || !scroller.current) return;
     const first = events.rows[0];
@@ -118,11 +130,10 @@ function SessionView() {
     if (shown || jumpStage === 'loaded' || !first || first.seq <= jumpTo) {
       // Found, or not in this task's history (deleted, or not a message shown): the task as it is.
       if (shown) stick.current = false;
-      window.history.replaceState(window.history.state, '', window.location.pathname);
+      window.history.replaceState(null, '', window.location.pathname); // null: Next follows along, and sees it's gone
       setJumpLoad({ key: jumpKey, stage: 'done' });
       return;
     }
-    let cancelled = false;
     setJumpLoad({ key: jumpKey, stage: 'loading' });
     // Everything from just before that message up to the history already shown, a page at a time (the
     // database answers at most 1000 rows per request), so the timeline has no hole in between.
@@ -131,7 +142,7 @@ function SessionView() {
       let below = first.seq;
       for (let page = 0; page < 6; page++) {
         const { data, error } = await supabase().from('events').select('*').eq('session_id', id).gte('seq', jumpTo - 20).lt('seq', below).order('seq', { ascending: false }).limit(1000);
-        if (cancelled) return;
+        if (jumpNow.current !== jumpKey) return;
         if (error) {
           toast(error.message, 'error');
           break;
@@ -140,14 +151,11 @@ function SessionView() {
         if (!data || data.length < 1000) break;
         below = (data[data.length - 1] as EventRow).seq;
       }
-      if (cancelled) return;
+      if (jumpNow.current !== jumpKey) return;
       rows.reverse();
       setOlder((o) => ({ session: id, rows: [...rows, ...(o.session === id ? o.rows : [])], more: true }));
       setJumpLoad((j) => (j?.key === jumpKey ? { key: jumpKey, stage: 'loaded' } : j));
     })();
-    return () => {
-      cancelled = true;
-    };
   }, [jumpTo, jumpKey, jumpStage, id, session.loading, eventsLive.loading, events.rows, toast]);
   const runs = useLive<Run>(q.runs);
   const live = useLive<RunLive>(q.live);
@@ -165,6 +173,7 @@ function SessionView() {
   const confirm = useConfirm();
 
   const s = session.rows[0];
+  useSetPageName(`/app/s/${id}`, s?.id === id ? s.title : undefined);
   const agent = agentById(s?.agent_id);
   const run = runs.rows[0];
   // runs.step is only saved when a run stops, so count model turns while it works.
@@ -201,24 +210,10 @@ function SessionView() {
   // A desktop task whose computer is offline hasn't started: say so, rather than "Thinking…".
   const waitingForComputer = !!run && run.status === 'queued' && s?.runtime === 'desktop' && !(device && isLiveDevice(device));
   const toolRunning = working && (askingAgent || events.rows.some((e) => e.type === 'tool' && e.run_id === run?.id && e.status === 'running'));
-  const activePending = useMemo(() => {
-    const mine = pendingMsgs.filter((p) => p.session === id);
-    if (!mine.length) return [];
-    const realUsers = events.rows.filter((e) => e.type === 'message' && e.data.role === 'user');
-    const usedIds = new Set<string>();
-    return mine.filter((p) => {
-      const hit = realUsers.find((e) => {
-        if (e.seq <= p.afterSeq || usedIds.has(e.id)) return false;
-        const clean = withoutFilesNote(String(e.data.text ?? '')).trim();
-        return clean === p.text.trim();
-      });
-      if (hit) {
-        usedIds.add(hit.id);
-        return false;
-      }
-      return true;
-    });
-  }, [pendingMsgs, id, events.rows]);
+  // Once the saved copy of a message being sent is here, it's that one from then on.
+  const landedPending = landPending(pendingMsgs, id, events.rows);
+  if (landedPending !== pendingMsgs) setPendingMsgs(landedPending);
+  const activePending = useMemo(() => landedPending.filter((p) => p.session === id && !p.landedAs), [landedPending, id]);
 
   const timelineEvents = useMemo(() => {
     if (!activePending.length) return events.rows;
@@ -599,11 +594,14 @@ function SessionView() {
         if (dragDepth.current === 0) setDroppingFiles(false);
       }}
       onDrop={(e) => {
-        if (!agent || !e.dataTransfer.files?.length) return;
-        e.preventDefault();
         dragDepth.current = 0;
         setDroppingFiles(false);
-        window.dispatchEvent(new CustomEvent(DROP_FILES_EVENT, { detail: Array.from(e.dataTransfer.files) }));
+        // Dropped on the message box: it has taken them already.
+        if (!agent || e.isDefaultPrevented() || !e.dataTransfer.types.includes('Files')) return;
+        e.preventDefault();
+        const { files: dropped, folders } = droppedFiles(e.dataTransfer);
+        if (folders) toast(FOLDER_DROPPED, 'error');
+        if (dropped.length) window.dispatchEvent(new CustomEvent(DROP_FILES_EVENT, { detail: dropped }));
       }}
     >
       {droppingFiles && (
@@ -916,8 +914,7 @@ function SessionView() {
                   placeholder={askingSecret ? 'Fill in the secret card above to continue…' : askingQuestion ? 'Answer the question…' : waitingForComputer ? 'Add to the task before it starts…' : working ? 'Add guidance while it works…' : 'Follow up or give a new instruction…'}
                   onSending={(p) => {
                     const afterSeq = events.rows.reduce((m, e) => Math.max(m, e.seq), 0);
-                    const liveIds = new Set(activePending.map((x) => x.localId));
-                    setPendingMsgs((cur) => [...cur.filter((x) => liveIds.has(x.localId)), { session: id, ...p, afterSeq, sentAt: new Date().toISOString() }]);
+                    setPendingMsgs((cur) => addPending(cur, { session: id, ...p, afterSeq, sentAt: new Date().toISOString() }));
                     stick.current = true;
                     setAwayFromBottom(false);
                   }}

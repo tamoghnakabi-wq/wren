@@ -491,13 +491,15 @@ function Profile() {
   const toast = useToast();
   const [name, setName] = useState(profile?.display_name ?? '');
   const [tz, setTz] = useState(profile?.timezone ?? 'UTC');
-  // When the saved profile changes (it loads, or another tab saves), show it.
-  const saved = `${profile?.display_name ?? ''}|${profile?.timezone ?? 'UTC'}`;
-  const [shownFor, setShownFor] = useState(saved);
-  if (shownFor !== saved) {
-    setShownFor(saved);
-    setName(profile?.display_name ?? '');
-    setTz(profile?.timezone ?? 'UTC');
+  // When the saved profile changes (it loads, or another tab saves), show it. Each on its own: choosing a time zone
+  // must not take back a name still being typed.
+  const savedName = profile?.display_name ?? '';
+  const savedTz = profile?.timezone ?? 'UTC';
+  const [shownFor, setShownFor] = useState({ name: savedName, tz: savedTz });
+  if (shownFor.name !== savedName || shownFor.tz !== savedTz) {
+    setShownFor({ name: savedName, tz: savedTz });
+    if (shownFor.name !== savedName) setName(savedName);
+    if (shownFor.tz !== savedTz) setTz(savedTz);
   }
   // This browser's time zone and the zones it knows, read only once the page is live. The server's
   // differ (UTC on Vercel, Node's own list), and a page that renders differently there makes React

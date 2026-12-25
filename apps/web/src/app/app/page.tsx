@@ -33,6 +33,14 @@ function Home() {
   const router = useRouter();
   const params = useSearchParams();
   const [picked, setAgent] = useState<Agent | undefined>();
+  // "New task with …" names an agent: it goes before one picked here earlier. A link's marks (`compose`, `prompt`)
+  // are taken off the address once used, so the same one works again.
+  const compose = params.get('compose') === '1';
+  const [composing, setComposing] = useState({ on: compose, times: compose ? 1 : 0 });
+  if (compose !== composing.on) {
+    setComposing({ on: compose, times: composing.times + (compose ? 1 : 0) });
+    if (compose && params.get('agent')) setAgent(undefined);
+  }
   const recent = useLive<Session>({ table: 'sessions', eq: { user_id: userId }, is: { archived_at: null }, order: { column: 'last_event_at' }, limit: 15, realtimeFilter: { column: 'user_id', value: userId } });
   const connections = useLive<Connection>({ table: 'connections', eq: { user_id: userId } });
 
@@ -54,11 +62,12 @@ function Home() {
     setLinked(promptParam !== null ? { key: linked.key + 1, param: promptParam, text: promptParam } : { ...linked, param: null });
   }
   useEffect(() => {
-    if (promptParam === null) return;
+    if (promptParam === null && !compose) return;
     const url = new URL(window.location.href);
     url.searchParams.delete('prompt');
-    window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
-  }, [promptParam]);
+    url.searchParams.delete('compose');
+    window.history.replaceState(null, '', url.pathname + url.search + url.hash); // null: Next follows along
+  }, [promptParam, compose]);
   const agent = picked && agents.some((a) => a.id === picked.id) ? picked : fallback;
 
   const name = profile?.display_name?.split(' ')[0];
@@ -79,7 +88,7 @@ function Home() {
         <div className="mt-6">
           {agents.length ? (
             <>
-              <Composer key={linked.key} agent={agent} onAgentChange={setAgent} autoFocus={params.get('compose') === '1' || !!linked.text} initialText={linked.text} onSent={(r) => router.push(`/app/s/${r.sessionId}`)} />
+              <Composer key={linked.key} agent={agent} onAgentChange={setAgent} autoFocus={composing.times > 0 || !!linked.text} focusKey={composing.times} initialText={linked.text} onSent={(r) => router.push(`/app/s/${r.sessionId}`)} />
               {agent && hasModel && <Suggestions agent={agent} github={connections.rows.some((c) => c.provider === 'github')} />}
             </>
           ) : (

@@ -1,6 +1,7 @@
 import { app, dialog, Notification } from 'electron';
 import { createClient, type RealtimeChannel, type SupabaseClient } from '@supabase/supabase-js';
 import {
+  approvalText,
   cachedLoader,
   createModelClient,
   ENGINE_SOURCES,
@@ -575,7 +576,7 @@ export class DeviceRunner {
         type: 'warning',
         title: 'Wren approval',
         message: `${c.agent.name} wants to: ${req.title}`,
-        detail: `${req.reason ? `This ${req.reason}.\n\n` : ''}${typeof req.args.command === 'string' ? req.args.command : JSON.stringify(req.args, null, 2).slice(0, 800)}`,
+        detail: `${req.reason ? `This ${req.reason}.\n\n` : ''}${approvalText(req.args, 800)}`,
         buttons: ['Deny', 'Approve'],
         defaultId: 0,
         cancelId: 0,

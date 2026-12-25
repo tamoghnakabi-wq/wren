@@ -18,6 +18,7 @@ import { ChatGPTWelcome } from './chatgpt-ui';
 import { openWhatsNew, useHasWhatsNew, WhatsNew } from './whats-new';
 import { CommandPalette, openPalette, usePaletteRequests } from './command-palette';
 import { SHORTCUTS_EVENT, shortcutList, useShortcuts } from './shortcuts';
+import { usePageName } from '@/lib/client/page-name';
 import { preloadTask } from '@/lib/client/task-queries';
 import { desktop } from '@/lib/client/desktop';
 import { notifySettingsLocation } from '@/lib/client/settings-sections';
@@ -106,13 +107,16 @@ export function Shell({ children }: { children: ReactNode }) {
   }, [router]);
 
   // Dynamic browser tab / window title with unread prefix and current page or task name.
+  const named = usePageName(pathname);
   useEffect(() => {
     const prefix = inbox > 0 ? `(${inbox > 99 ? '99+' : inbox}) ` : '';
     let label = '';
     if (pathname.startsWith('/app/s/')) {
       const sid = pathname.slice('/app/s/'.length).split('/')[0];
       const match = active.find((s) => s.id === sid);
-      label = match?.title || 'Task';
+      label = named || match?.title || 'Task';
+    } else if (pathname.startsWith('/app/page/')) {
+      label = named || 'Page';
     } else if (pathname.startsWith('/app/agents/')) {
       const aid = pathname.slice('/app/agents/'.length).split('/')[0];
       label = aid === 'new' ? 'New agent' : agents.find((a) => a.id === aid)?.name || 'Agent';
@@ -122,8 +126,31 @@ export function Shell({ children }: { children: ReactNode }) {
       const nav = NAV.find((n) => (n.exact ? pathname === n.href : pathname.startsWith(n.href)));
       label = nav && nav.href !== '/app' ? nav.label : '';
     }
-    document.title = label ? `${prefix}${label} · Wren` : `${prefix}Wren`;
-  }, [pathname, inbox, active, agents]);
+    const title = label ? `${prefix}${label} · Wren` : `${prefix}Wren`;
+    const apply = () => {
+      if (document.title !== title) document.title = title;
+    };
+    apply();
+    // Next puts the layout's own title ("App · Wren") in a moment after a page opens: ours goes back over it.
+    const watch = new MutationObserver(apply);
+    watch.observe(document.head, { childList: true, subtree: true, characterData: true });
+    return () => watch.disconnect();
+  }, [pathname, named, inbox, active, agents]);
+
+  // A file dropped beside a message box would open in this tab, in place of Wren: nothing happens instead.
+  useEffect(() => {
+    const miss = (e: DragEvent) => {
+      if (e.defaultPrevented || !e.dataTransfer?.types.includes('Files')) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'none';
+    };
+    window.addEventListener('dragover', miss);
+    window.addEventListener('drop', miss);
+    return () => {
+      window.removeEventListener('dragover', miss);
+      window.removeEventListener('drop', miss);
+    };
+  }, []);
 
   // ⌘\ / Ctrl+\ collapses the sidebar; ⇧ also: the task details.
   useEffect(() => {

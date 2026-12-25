@@ -316,8 +316,8 @@ function KeyRow({ c, reload, service }: { c: Connection; reload: () => void; ser
           if (busy) return;
           setBusy(true);
           try {
-            const r = await api<{ ok: boolean; error?: string }>(`/api/connections/${c.id}`, { body: {} }).catch((e) => ({ ok: false, error: (e as Error).message }));
-            toast(r.ok ? 'Connection works.' : `Failed: ${r.error}`, r.ok ? 'success' : 'error');
+            const r = await api<{ ok: boolean; error?: string; tools?: number }>(`/api/connections/${c.id}`, { body: {} }).catch((e) => ({ ok: false, error: (e as Error).message }));
+            toast(r.ok ? ('tools' in r && r.tools !== undefined ? `Connection works. It has ${r.tools} tool${r.tools === 1 ? '' : 's'}.` : 'Connection works.') : `Failed: ${r.error}`, r.ok ? 'success' : 'error');
             reload();
           } finally {
             setBusy(false);

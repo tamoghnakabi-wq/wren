@@ -112,6 +112,10 @@ export async function checkInNow(userId: string, goalId: string): Promise<{ sess
   const [g] = await sql`select id, agent_id, session_id, title, check_in from public.goals where id = ${goalId} and user_id = ${userId}`;
   if (!g) throw new HttpError(404, 'Goal not found.', 'not_found');
   if (!g.session_id) throw new HttpError(409, 'This goal’s task was deleted. Delete the goal and set it again.', 'no_task');
+  // The check-in would be taken as the answer to what the agent is asking the user.
+  const [asking] = await sql`select 1 from public.runs r join public.events e on e.run_id = r.id
+    where r.session_id = ${g.session_id} and r.status = 'waiting' and e.type = 'tool' and e.status in ('awaiting_input', 'awaiting_secret') limit 1`;
+  if (asking) throw new HttpError(409, 'The agent is waiting for your answer in this goal’s task. Answer it there first.', 'conflict');
   const t = await startTask({ userId, agentId: g.agent_id as string, sessionId: g.session_id as string, text: checkInText(g.title as string), trigger: 'schedule', scheduleName: `Check-in: ${g.title}` });
   await sql`update public.goals set last_check_in = now(), next_check_in = case check_in when 'daily' then now() + interval '1 day' when 'weekly' then now() + interval '7 days' else null end where id = ${goalId} and status = 'active'`;
   return { sessionId: t.sessionId };

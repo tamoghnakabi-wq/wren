@@ -3,6 +3,7 @@
 // brain, its computer, its CLI's session), so what passes is what was said and done, not the old agent's state.
 // Pure, so it is tested on its own (test/handoff.test.ts).
 
+import { clipMiddle } from '@wren/core';
 import { withoutFilesNote } from './files-note';
 
 /** The most of the old conversation the new agent is given (about 12,000 tokens). */
@@ -75,4 +76,14 @@ export function handoffTranscript(events: EventLike[], agentName: string, max = 
   }
   const skipped = lines.length - 1 - tail.length;
   return [first, ...(skipped > 0 ? [`[… ${skipped} earlier ${skipped === 1 ? 'entry' : 'entries'} left out to keep this short …]`] : []), ...tail].join('\n');
+}
+
+/**
+ * The conversation for an agent that starts afresh on a task it was handed earlier (a message in it was edited,
+ * and its CLI's session is gone): what it was handed, then the task's own conversation. The own part keeps at
+ * least half of `max`.
+ */
+export function continuedTranscript(handed: string, events: EventLike[], agentName: string, max = HANDOFF_MAX_CHARS): string {
+  const own = handoffTranscript(events, agentName, Math.max(Math.floor(max / 2), max - handed.length - 1));
+  return `${clipMiddle(handed, max - own.length - 1)}\n${own}`;
 }

@@ -4,10 +4,10 @@ import { ArchiveRestore, ArrowUp, ChevronDown, Cloud, Laptop, Link2, Loader2, Pa
 import { useEffect, useRef, useState, useSyncExternalStore, type ClipboardEvent, type RefObject } from 'react';
 import { api } from '@/lib/client/api';
 import { MAX_MESSAGE_CHARS, PASTE_AS_FILE_CHARS, pastedFileName, READABLE_TEXT_BYTES } from '@/lib/client/paste';
-import { uploadFile, type Attachment } from '@/lib/client/upload';
+import { droppedFiles, FOLDER_DROPPED, uploadFile, type Attachment } from '@/lib/client/upload';
 import { sourceInfo } from '@/lib/client/sources';
 import { putAside, readDrafts, STASH_EVENT, takeBack } from '@/lib/client/stash';
-import { keepUnsent, unsentFor } from '@/lib/client/unsent';
+import { giveBack, keepUnsent, MAX_FILES, mergeUnsent, onGiveBack, unsentAccount, unsentFor, type Unsent } from '@/lib/client/unsent';
 import { isLiveDevice, type Agent } from '@/lib/client/types';
 import { AgentAvatar } from '../agent-avatar';
 import { cx, formatBytes, useToast } from '../ui';
@@ -43,6 +43,7 @@ export function Composer({
   sessionId,
   placeholder,
   autoFocus,
+  focusKey,
   onSent,
   onSending,
   onSendFailed,
@@ -58,6 +59,8 @@ export function Composer({
   sessionId?: string;
   placeholder?: string;
   autoFocus?: boolean | 'desktop';
+  /** Focuses the box again each time it changes (New task pressed while already here). */
+  focusKey?: number;
   onSent?: (r: { sessionId: string; runId: string; localId?: string }) => void;
   onSending?: (pending: { localId: string; text: string; attachments: Attachment[] }) => void;
   onSendFailed?: (localId: string) => void;
@@ -73,14 +76,27 @@ export function Composer({
   const { agents, devices, userId } = useApp();
   const toast = useToast();
   // What was typed here before looking at another page comes back (a prompt link's draft goes first).
-  const unsentKey = initialText ? undefined : sessionId ?? (onAgentChange ? 'new' : undefined);
+  const boxKey = sessionId ?? (onAgentChange ? 'new' : undefined);
+  const unsentKey = initialText ? undefined : boxKey;
   const [text, setText] = useState(() => (initialText ?? unsentFor(unsentKey)?.text ?? '').slice(0, MAX_MESSAGE_CHARS));
   // A draft someone else may have written (a link can come from anywhere): said so until it's sent.
   const [fromLink, setFromLink] = useState(() => !!initialText?.trim() || !!unsentFor(unsentKey)?.fromLink);
   const [busy, setBusy] = useState(false);
   const [files, setFiles] = useState<Attachment[]>(() => unsentFor(unsentKey)?.files ?? []);
   const filesRef = useRef<Attachment[]>(files);
-  useEffect(() => keepUnsent(unsentKey, { text, files, ...(fromLink ? { fromLink: true } : {}) }), [unsentKey, text, files, fromLink]);
+  // Starting a task opens its page, which would drop anything typed here meanwhile, so the box holds
+  // still until then. In a task, a follow-up leaves the box at once and the next one can be written.
+  const holding = busy && !sessionId;
+  // What's being sent isn't an unsent draft: looking at another page meanwhile doesn't bring it back here.
+  useEffect(() => keepUnsent(unsentKey, holding ? { text: '', files: [] } : { text, files, ...(fromLink ? { fromLink: true } : {}) }), [unsentKey, holding, text, files, fromLink]);
+  // A message that couldn't be sent, or a file still uploading, may come back when this box has gone (giveBack).
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const pendingUploads = useRef(0);
   const pendingNames = useRef<string[]>([]);
   const [uploading, setUploading] = useState(0);
@@ -130,7 +146,7 @@ export function Composer({
     if (!autoFocus) return;
     if (autoFocus === 'desktop' && !window.matchMedia('(pointer: fine)').matches) return;
     ta.current?.focus();
-  }, [autoFocus, sessionId]);
+  }, [autoFocus, focusKey, sessionId]);
   // A different agent starts from its own default runtime.
   const [runtimeFor, setRuntimeFor] = useState(agent?.id);
   if (runtimeFor !== agent?.id) {
@@ -159,6 +175,13 @@ export function Composer({
     });
   };
 
+  function takeBackUnsent(d: Unsent) {
+    setText((cur) => mergeUnsent(d, { text: cur, files: [] }).text);
+    updateFiles((cur) => mergeUnsent(d, { text: '', files: cur }).files);
+    if (d.fromLink) setFromLink(true);
+  }
+  useEffect(() => onGiveBack(boxKey, takeBackUnsent));
+
   // Long text pasted in becomes an attached file; an image pasted on its own (a screenshot) is attached too.
   function paste(e: ClipboardEvent<HTMLTextAreaElement>) {
     if (holding || !agent) return;
@@ -181,7 +204,8 @@ export function Composer({
   }
 
   async function upload(list: File[]) {
-    const slots = Math.max(0, 10 - filesRef.current.length - pendingUploads.current);
+    const since = unsentAccount();
+    const slots = Math.max(0, MAX_FILES - filesRef.current.length - pendingUploads.current);
     if (list.length > slots) toast('A message can have up to 10 files.', 'error');
     const batch = list.slice(0, slots);
     if (!batch.length) return;
@@ -191,7 +215,8 @@ export function Composer({
     for (const f of batch) {
       try {
         const a = await uploadFile(f);
-        updateFiles((cur) => [...cur, a]);
+        if (mounted.current) updateFiles((cur) => [...cur, a]);
+        else giveBack(boxKey, { text: '', files: [a] }, since);
       } catch (e) {
         toast((e as Error).message, 'error');
       } finally {
@@ -202,10 +227,6 @@ export function Composer({
       }
     }
   }
-
-  // Starting a task opens its page, which would drop anything typed here meanwhile, so the box holds
-  // still until then. In a task, a follow-up leaves the box at once and the next one can be written.
-  const holding = busy && !sessionId;
 
   // ⌘S / Ctrl+S puts the draft aside and empties the box; in an empty box it brings back the newest one.
   function stash() {
@@ -327,6 +348,7 @@ export function Composer({
     // draft that the answer can't wipe. If sending fails, it comes back (ahead of the new draft).
     const sentText = tapped ?? text;
     const sentFiles = tapped === null ? files : [];
+    const since = unsentAccount();
     const localId = sessionId ? `${Date.now()}-${Math.random().toString(36).slice(2, 8)}` : undefined;
     if (sessionId && tapped === null) {
       setText('');
@@ -349,11 +371,12 @@ export function Composer({
       return true;
     } catch (e) {
       if (localId) onSendFailed?.(localId);
-      if (sessionId && tapped === null) {
-        setText((cur) => (cur.trim() ? `${sentText}\n\n${cur}` : sentText));
-        updateFiles((cur) => [...sentFiles, ...cur.filter((f) => !sentFiles.some((s) => s.artifactId === f.artifactId))].slice(0, 10));
+      if (tapped === null) {
+        const back: Unsent = { text: sentText, files: sentFiles, ...(fromLink ? { fromLink: true } : {}) };
+        if (!mounted.current) giveBack(boxKey, back, since);
+        else if (sessionId) takeBackUnsent(back);
       }
-      toast((e as Error).message, 'error');
+      toast(mounted.current || tapped !== null ? (e as Error).message : `${(e as Error).message} Your message is back in the box you wrote it in.`, 'error');
       return false;
     } finally {
       setBusy(false);
@@ -367,15 +390,21 @@ export function Composer({
         dragging ? 'border-brand ring-4 ring-[var(--ring)]' : 'border-border',
         compact ? 'p-2' : 'p-3',
       )}
+      // Only files: text dragged into the box is the browser's to put in.
       onDragOver={(e) => {
+        if (!e.dataTransfer.types.includes('Files')) return;
         e.preventDefault();
-        if (!holding && e.dataTransfer.types.includes('Files')) setDragging(true);
+        if (!holding) setDragging(true);
       }}
       onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node) && setDragging(false)}
       onDrop={(e) => {
-        e.preventDefault();
         setDragging(false);
-        if (!holding) upload(Array.from(e.dataTransfer.files));
+        if (!e.dataTransfer.types.includes('Files')) return;
+        e.preventDefault();
+        if (holding) return;
+        const { files: dropped, folders } = droppedFiles(e.dataTransfer);
+        if (folders) toast(FOLDER_DROPPED, 'error');
+        void upload(dropped);
       }}
     >
       {dragging && <p className="px-2 pb-1 text-[12.5px] font-medium text-brand-ink">Drop to attach</p>}

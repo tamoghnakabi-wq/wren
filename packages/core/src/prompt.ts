@@ -74,6 +74,21 @@ const DELIMITER_TAGS = /<\/?\s*(context|earlier-conversation|attached-file)\b[^>
 const stripTags = (t: string) => t.replace(DELIMITER_TAGS, ' ');
 const oneLine = (t: string, n: number) => stripTags(t).replace(/\s+/g, ' ').trim().slice(0, n);
 
+const HANDOFF_FROM = /^The user moved this task to you from (.*), another of their agents, which started it as "(.*)"\. Its conversation so far is below/m;
+
+/**
+ * The hand-off a context from `runContext` carries (who had the task, and the conversation so far), so a message
+ * that replaces the one it came with can carry it on. Undefined when it has none.
+ */
+export function handoffInContext(context: unknown): RunContextInfo['handoff'] {
+  if (typeof context !== 'string') return undefined;
+  const from = HANDOFF_FROM.exec(context);
+  const start = context.indexOf('\n<earlier-conversation>\n');
+  const end = context.indexOf('\n</earlier-conversation>'); // the only one: the transcript's own tags are taken out
+  if (!from || start < from.index || end < start) return undefined;
+  return { fromAgent: from[1], title: from[2], transcript: context.slice(start + '\n<earlier-conversation>\n'.length, end) };
+}
+
 export function runContext(info: RunContextInfo): string {
   let local: string;
   try {

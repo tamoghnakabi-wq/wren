@@ -25,4 +25,13 @@ describe('errors that aren’t Wren’s own', () => {
     answer(400, JSON.stringify({ error: 'Files can be up to 25 MB.', code: 'too_large' }), 'application/json');
     await expect(api('/api/files/upload', { body: {} })).rejects.toMatchObject({ message: 'Files can be up to 25 MB.', code: 'too_large', status: 400 });
   });
+
+  it('being offline isn’t said in the browser’s words, and stopping on purpose stays a stop', async () => {
+    for (const words of ['Failed to fetch', 'Load failed']) {
+      vi.stubGlobal('fetch', vi.fn(async () => Promise.reject(new TypeError(words))));
+      await expect(api('/api/me')).rejects.toMatchObject({ message: 'Couldn’t reach Wren. Check your connection and try again.', status: 0, code: 'unreachable' });
+    }
+    vi.stubGlobal('fetch', vi.fn(async () => Promise.reject(new DOMException('Stopped', 'AbortError'))));
+    await expect(api('/api/me')).rejects.toMatchObject({ name: 'AbortError' });
+  });
 });

@@ -18,6 +18,7 @@ import { EFFORT_LABEL, effortChoices, engineModels, mergeOpenAIModels, modelLabe
 import type { Agent, Schedule, Session } from '@/lib/client/types';
 import type { Effort } from '@wren/core/types';
 import { describeCronClient } from '@/lib/client/cron';
+import { rebaseDraft } from '@/lib/client/rebase';
 
 export default function AgentPage() {
   return (
@@ -157,8 +158,8 @@ function AgentView() {
           </div>
         )}
         {tab === 'settings' && <AgentSettings key={agent.id} onDirtyChange={setSettingsDirty} />}
-        {tab === 'memory' && <MemoryTab agentId={id} agentName={agent.name} userId={userId} />}
-        {tab === 'playbook' && <PlaybookTab agent={agent} />}
+        {tab === 'memory' && <MemoryTab key={id} agentId={id} agentName={agent.name} userId={userId} />}
+        {tab === 'playbook' && <PlaybookTab key={id} agent={agent} />}
         {tab === 'schedules' && <AgentSchedules agentId={id} />}
       </div>
     </div>
@@ -310,6 +311,13 @@ function AgentSettings({ onDirtyChange }: { onDirtyChange: (dirty: boolean) => v
   const confirm = useConfirm();
   const [draft, setDraft] = useState<AgentDraft>(() => draftFromAgent(agent));
   const [saving, setSaving] = useState(false);
+  // What the form was filled in from. When the agent is saved elsewhere meanwhile, only what's untouched here follows.
+  const [base, setBase] = useState(draft);
+  const now = draftFromAgent(agent);
+  if (JSON.stringify(now) !== JSON.stringify(base)) {
+    setBase(now);
+    setDraft(rebaseDraft(draft, base, now));
+  }
   const dirty = JSON.stringify(toPayload(draft)) !== JSON.stringify(toPayload(draftFromAgent(agent)));
   useEffect(() => {
     onDirtyChange(dirty);

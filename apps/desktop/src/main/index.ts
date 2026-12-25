@@ -24,6 +24,7 @@ import { approveScriptPath } from '../engines/claude-code';
 import { localUsage, workerPath as localUsageWorker } from './local-usage';
 import { planLimits } from './plan-limits';
 import { dropHandover, takeHandover } from './handover';
+import { approvalText } from '@wren/core';
 
 const DIST = __dirname;
 setApproveScript(approveScriptPath(DIST));
@@ -983,7 +984,7 @@ function registerIpc() {
         type: 'warning',
         title: 'Wren approval',
         message: `${a.agentName} wants to: ${a.title}`,
-        detail: `${a.reason ? `This ${a.reason}.\n\n` : ''}${typeof a.args.command === 'string' ? a.args.command : JSON.stringify(a.args, null, 2).slice(0, 800)}`,
+        detail: `${a.reason ? `This ${a.reason}.\n\n` : ''}${approvalText(a.args, 800)}`,
         buttons: ['Deny', 'Approve'],
         defaultId: 0,
         cancelId: 0,

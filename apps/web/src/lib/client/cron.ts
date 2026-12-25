@@ -14,7 +14,7 @@ export function describeCronClient(cron: string): string {
     : null;
   if (time && on !== null) return `${on === '' ? 'Every day' : /^w/.test(on) ? on[0]!.toUpperCase() + on.slice(1) : `Every ${on}`} at ${time}`;
   if (time && /^\d+$/.test(dom) && mon === '*' && dow === '*') return `Monthly on day ${dom} at ${time}`;
-  const often = m === '0' && /^\*\/\d+$/.test(h ?? '') ? `Every ${h!.slice(2)} hours` : h === '*' && /^\d+$/.test(m) ? 'Every hour' : null;
+  const often = m === '0' && /^\*\/([2-9]|\d\d+)$/.test(h ?? '') ? `Every ${h!.slice(2)} hours` : (h === '*' || h === '*/1') && /^\d+$/.test(m) ? 'Every hour' : null;
   if (often && on !== null) return on === '' ? often : `${often}, ${/^w/.test(on) ? on : `${on}s`} only`;
   return cron;
 }

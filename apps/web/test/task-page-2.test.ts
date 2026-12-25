@@ -1,0 +1,109 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { addPending, landPending, type PendingMessage } from '../src/lib/client/pending';
+import { clearUnsent, giveBack, keepUnsent, mergeUnsent, onGiveBack, unsentAccount, unsentFor } from '../src/lib/client/unsent';
+import { rebaseDraft } from '../src/lib/client/rebase';
+import { droppedFiles } from '../src/lib/client/upload';
+import { describeCronClient } from '../src/lib/client/cron';
+
+// 2026-12-25 bug hunt: the task page and the message box.
+
+const said = (seq: number, text: string) => ({ id: `e${seq}`, seq, type: 'message' as const, data: { role: 'user', text } });
+const sending = (localId: string, text: string, afterSeq: number): PendingMessage => ({ session: 's', localId, text, attachments: [], afterSeq, sentAt: '2026-12-25T00:00:00Z' });
+const waiting = (list: PendingMessage[]) => list.filter((p) => !p.landedAs).map((p) => p.localId);
+
+describe('a message being sent', () => {
+  it('is gone for good once its saved copy arrived, also when that one is edited away', () => {
+    const sent = [sending('a', 'Book a table', 3)];
+    expect(landPending(sent, 's', [said(2, 'Book a table')])).toBe(sent); // an earlier message with the same words
+    const landed = landPending(sent, 's', [said(2, 'Book a table'), said(4, 'Book a table')]);
+    expect(waiting(landed)).toEqual([]);
+    // Edited (or answered afresh): the saved one is deleted and another takes its place. "Sending…" came back here.
+    expect(waiting(landPending(landed, 's', [said(2, 'Book a table'), said(5, 'Book a table for two')]))).toEqual([]);
+    expect(landPending(landed, 's', [said(4, 'Book a table')])).toBe(landed); // nothing new: the same list
+  });
+  it('matches one saved message each, whatever order they arrive in', () => {
+    let list = addPending(addPending([], sending('a', 'ok', 3)), sending('b', 'ok', 3));
+    list = landPending(list, 's', [said(4, 'ok')]);
+    expect(waiting(list)).toEqual(['b']);
+    list = addPending(list, sending('c', 'ok', 4)); // "a" is kept, or "b" could take its message
+    expect(waiting(landPending(list, 's', [said(4, 'ok')]))).toEqual(['b', 'c']);
+    list = landPending(list, 's', [said(4, 'ok'), said(5, 'ok'), said(6, 'ok')]);
+    expect(waiting(list)).toEqual([]);
+    expect(addPending(list, sending('d', 'next', 6))).toHaveLength(1);
+  });
+  it('leaves another task’s alone, and knows a message with files', () => {
+    const other = [{ ...sending('a', 'hi', 0), session: 't' }];
+    expect(landPending(other, 's', [said(1, 'hi')])).toBe(other);
+    expect(waiting(landPending([sending('a', 'Read this', 0)], 's', [said(1, 'Read this\n\n[Attached files: a.txt]')]))).toEqual([]);
+  });
+});
+
+describe('a message or file that comes back after its box has gone', () => {
+  const file = (id: string) => ({ artifactId: id, name: `${id}.txt`, mime: 'text/plain', size: 1 });
+  afterEach(clearUnsent);
+
+  it('goes ahead of what was written since; a file on its own goes after the ones there', () => {
+    expect(mergeUnsent({ text: 'first', files: [file('a')] }, { text: 'then', files: [file('b'), file('a')] })).toEqual({ text: 'first\n\nthen', files: [file('a'), file('b')] });
+    expect(mergeUnsent({ text: '', files: [file('a')] }, { text: 'then', files: [file('b')] })).toEqual({ text: 'then', files: [file('b'), file('a')] });
+    expect(mergeUnsent({ text: 'only', files: [], fromLink: true })).toEqual({ text: 'only', files: [], fromLink: true });
+    expect(mergeUnsent({ text: '', files: Array.from({ length: 8 }, (_, i) => file(`n${i}`)) }, { text: '', files: [file('a'), file('b'), file('c')] }).files).toHaveLength(10);
+  });
+  it('is kept for the task it was written in, or goes to the box open there now', () => {
+    keepUnsent('task', { text: 'typed since', files: [] });
+    giveBack('task', { text: 'couldn’t be sent', files: [] }, unsentAccount());
+    expect(unsentFor('task')?.text).toBe('couldn’t be sent\n\ntyped since');
+    const got: string[] = [];
+    const close = onGiveBack('task', (d) => got.push(d.text));
+    giveBack('task', { text: 'again', files: [] }, unsentAccount());
+    expect(got).toEqual(['again']);
+    // A box that opened since took over: the old one closing doesn't take it away.
+    const close2 = onGiveBack('task', (d) => got.push(`2 ${d.text}`));
+    close();
+    giveBack('task', { text: 'again', files: [] }, unsentAccount());
+    expect(got).toEqual(['again', '2 again']);
+    close2();
+  });
+  it('never reaches the next account', () => {
+    const since = unsentAccount();
+    clearUnsent();
+    giveBack('new', { text: 'mine', files: [] }, since);
+    expect(unsentFor('new')).toBeUndefined();
+  });
+});
+
+describe('files dropped', () => {
+  const f = (name: string) => new File(['x'], name);
+  const item = (file: File, dir = false) => ({ kind: 'file', getAsFile: () => file, webkitGetAsEntry: () => ({ isDirectory: dir }) });
+  const dt = (items: unknown[], files: File[]) => ({ items, files }) as unknown as DataTransfer;
+  it('leaves folders out and says so', () => {
+    const [a, d] = [f('a.txt'), f('photos')];
+    expect(droppedFiles(dt([item(a), item(d, true)], [a, d]))).toEqual({ files: [a], folders: true });
+    expect(droppedFiles(dt([item(a), { kind: 'string' }], [a]))).toEqual({ files: [a], folders: false });
+    expect(droppedFiles(dt([], [a]))).toEqual({ files: [a], folders: false }); // a browser without items
+  });
+});
+
+it('a schedule for every hour written as every 1 hours says so', () => {
+  expect(describeCronClient('0 */1 * * *')).toBe('Every hour');
+  expect(describeCronClient('0 */12 * * *')).toBe('Every 12 hours');
+});
+
+describe('an agent’s settings while it is saved elsewhere', () => {
+  it('keeps what was changed in the form, and follows the rest', () => {
+    const base = { name: 'Kit', instructions: 'Be brief.', model: { source: 'openai', model: 'a' } };
+    const now = { ...base, model: { source: 'openai', model: 'b' } };
+    // The model was switched in the header: saving the form put "a" back.
+    expect(rebaseDraft({ ...base, instructions: 'Be thorough.' }, base, now)).toEqual({ ...now, instructions: 'Be thorough.' });
+    expect(rebaseDraft({ ...base, model: { source: 'openai', model: 'c' } }, base, now).model.model).toBe('c');
+  });
+});
+
+describe('the browser tab’s name', () => {
+  it('is the page’s own, never the one before', async () => {
+    const { pageName, setPageName } = await import('../src/lib/client/page-name');
+    expect(pageName('/app/s/a')).toBe('');
+    setPageName('/app/s/a', 'Book the ferry');
+    expect(pageName('/app/s/a')).toBe('Book the ferry');
+    expect(pageName('/app/s/b')).toBe('');
+  });
+});

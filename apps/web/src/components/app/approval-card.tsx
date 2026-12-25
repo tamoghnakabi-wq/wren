@@ -8,7 +8,7 @@ import { desktop } from '@/lib/client/desktop';
 import type { Approval } from '@/lib/client/types';
 import { AgentAvatar } from '../agent-avatar';
 import { Button, cx, Input, timeAgo, useConfirm, useToast } from '../ui';
-import { approvalRule } from '@wren/core/rules';
+import { approvalRule, approvalText } from '@wren/core/rules';
 import { useApp } from './provider';
 import { CodeText } from '@/components/app/code-text';
 
@@ -21,15 +21,13 @@ const RISK = {
 
 function preview(args: Record<string, unknown> | undefined) {
   if (!args) return '';
-  if (typeof args.command === 'string') return args.command;
   // task.schedule: what starts, and when on this device's clock.
   if (typeof args.task === 'string' && typeof args.when === 'string') {
     const at = new Date(args.when);
     const when = Number.isFinite(at.getTime()) ? at.toLocaleString(undefined, { weekday: 'long', day: 'numeric', month: 'long', hour: 'numeric', minute: '2-digit' }) : args.when;
-    return `Starts on its own: ${when}\n\n${args.task.slice(0, 1200)}`;
+    return `Starts on its own: ${when}\n\n${args.task}`;
   }
-  if (typeof args.path === 'string' && typeof args.content === 'string') return `${args.path}\n\n${String(args.content).slice(0, 600)}`;
-  return JSON.stringify(args, null, 2).slice(0, 900);
+  return approvalText(args, 20_000);
 }
 
 export function ApprovalCard({ approval, showAgent = true, compact }: { approval: Approval; showAgent?: boolean; compact?: boolean }) {
@@ -42,6 +40,8 @@ export function ApprovalCard({ approval, showAgent = true, compact }: { approval
   // "Deny with a reason": what the user types goes to the agent with the denial.
   const [asking, setAsking] = useState(false);
   const [note, setNote] = useState('');
+  // The preview scrolls after a few lines, which is easy to miss: a button says how much there is and opens it.
+  const [full, setFull] = useState(false);
   const agent = agentById(approval.agent_id);
   const r = RISK[approval.risk];
   const decide = async (approve: boolean, reason?: string, remember?: boolean) => {
@@ -83,6 +83,8 @@ export function ApprovalCard({ approval, showAgent = true, compact }: { approval
     }
   };
   const body = preview(approval.detail?.args);
+  const lines = body.trimEnd().split('\n').length;
+  const long = lines > 9 || body.length > 500;
   return (
     <div className={cx('rounded-2xl border bg-surface p-4 shadow-card', approval.risk === 'critical' ? 'border-danger/40' : 'border-warning/40')}>
       <div className="flex items-start gap-3">
@@ -101,7 +103,12 @@ export function ApprovalCard({ approval, showAgent = true, compact }: { approval
           </div>
           <p className="mt-1 text-[15px] font-medium break-words"><CodeText text={approval.title} /></p>
           {approval.detail?.reason && <p className="mt-0.5 text-[13px] text-muted">This {approval.detail.reason}.</p>}
-          {body && !compact && <pre className="mt-2.5 max-h-48 overflow-auto rounded-xl border border-border bg-bg-subtle p-3 font-mono text-[12px] leading-relaxed whitespace-pre-wrap">{body}</pre>}
+          {body && !compact && <pre className={cx('mt-2.5 overflow-auto rounded-xl border border-border bg-bg-subtle p-3 font-mono text-[12px] leading-relaxed whitespace-pre-wrap', !full && 'max-h-48')}>{body}</pre>}
+          {body && !compact && long && (
+            <button type="button" onClick={() => setFull(!full)} aria-expanded={full} className="mt-1.5 text-[13px] text-muted hover:text-text">
+              {full ? 'Show less' : lines > 9 ? `Show all ${lines.toLocaleString()} lines` : 'Show all of it'}
+            </button>
+          )}
           <div className="mt-3 flex flex-wrap items-center gap-2">
             {decided ? (
               <p className="flex items-center gap-1.5 text-[13px] font-medium text-muted" role="status">

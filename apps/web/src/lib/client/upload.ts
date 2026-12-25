@@ -9,6 +9,17 @@ export interface Attachment {
   size: number;
 }
 
+export const FOLDER_DROPPED = 'A folder can’t be attached. Attach the files in it, or a zip of it.';
+
+/** The files in a drop, and whether folders were among them (a browser hands those over as files it can't read). */
+export function droppedFiles(dt: Pick<DataTransfer, 'files' | 'items'>): { files: File[]; folders: boolean } {
+  const items = Array.from(dt.items ?? []).filter((i) => i.kind === 'file');
+  if (!items.length) return { files: Array.from(dt.files), folders: false };
+  const isFolder = (i: DataTransferItem) => i.webkitGetAsEntry?.()?.isDirectory === true;
+  const files = items.filter((i) => !isFolder(i)).map((i) => i.getAsFile());
+  return { files: files.filter((f): f is File => !!f), folders: items.some(isFolder) };
+}
+
 /** The most an attachment can be (the server's limit, USER_UPLOAD_BYTES). */
 export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 /** Up to here a file goes through Wren's API in one request (a request carries at most 4.5 MB). */

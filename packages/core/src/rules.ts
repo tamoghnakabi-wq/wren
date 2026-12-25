@@ -54,6 +54,18 @@ function githubEndpoint(path: string): string | null {
   return prev.replace(/\/$/, '');
 }
 
+/**
+ * What an action would do, as an approval shows it: a command in full and where it runs, a file's path and content, else its
+ * arguments. Where it's longer than `max` it says how much more there is, so nobody approves a part as the whole.
+ */
+export function approvalText(args: Record<string, unknown> | undefined, max: number): string {
+  if (!args) return '';
+  if (typeof args.command === 'string') return typeof args.cwd === 'string' && args.cwd ? `${args.command}\n\n[in ${args.cwd}]` : args.command;
+  const all = typeof args.path === 'string' && typeof args.content === 'string' ? `${args.path}\n\n${args.content}` : JSON.stringify(args, null, 2);
+  const more = all.length - max;
+  return more > 0 ? `${all.slice(0, max)}…\n\n[${more.toLocaleString('en-US')} more characters not shown here]` : all;
+}
+
 /** The rule that would cover this action, or null when it can't be always allowed. */
 export function approvalRule(tool: string, args: Record<string, unknown>, risk: Risk | string): ApprovalRule | null {
   if (risk === 'critical' || ALWAYS_ASK.has(tool)) return null;

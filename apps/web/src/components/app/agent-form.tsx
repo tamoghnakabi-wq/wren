@@ -60,7 +60,7 @@ export function draftFromAgent(a: Agent): AgentDraft {
 
 export function toPayload(d: AgentDraft) {
   return {
-    name: d.name,
+    name: d.name.trim(),
     icon: d.icon,
     color: d.color,
     instructions: d.instructions,
@@ -190,7 +190,8 @@ export function AgentForm({ draft, onChange, selfId }: { draft: AgentDraft; onCh
                 <Switch
                   label={c.label}
                   checked={draft.tools.mcp.includes(c.id)}
-                  onChange={(v) => set('tools', { ...draft.tools, mcp: v ? [...draft.tools.mcp, c.id] : draft.tools.mcp.filter((x) => x !== c.id) })}
+                  // Servers disconnected since are dropped from the list (it holds at most 10).
+                  onChange={(v) => set('tools', { ...draft.tools, mcp: [...draft.tools.mcp.filter((x) => x !== c.id && mcp.some((m) => m.id === x)), ...(v ? [c.id] : [])] })}
                 />
               </div>
             ))}
