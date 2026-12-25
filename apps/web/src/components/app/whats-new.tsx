@@ -49,12 +49,16 @@ function recordLocalSeen(version: string) {
 }
 
 let inFlight: Promise<void> | null = null;
-function ensureReleasesLoaded() {
-  if (state.loaded || inFlight) return;
+let loadedFor: string | null = null;
+/** Loads the notes once, and once more if they were loaded before the app's own version was known and don't have it. */
+function ensureReleasesLoaded(installed?: string | null) {
+  const want = installed ?? null;
+  if (inFlight || (state.loaded && (!want || loadedFor === want || state.releases.some((r) => r.version === want)))) return;
+  loadedFor = want;
   const localSeen = readLocalSeen();
   state = { ...state, loading: true, localSeen };
   notify();
-  inFlight = fetch('/api/releases')
+  inFlight = fetch(`/api/releases${want ? `?installed=${encodeURIComponent(want)}` : ''}`)
     .then((r) => (r.ok ? r.json() : null))
     .then((j: { recent?: ReleaseEntry[]; version?: string; name?: string; notes?: string; publishedAt?: string; htmlUrl?: string } | null) => {
       let releases: ReleaseEntry[] = Array.isArray(j?.recent) ? j.recent : [];
@@ -72,11 +76,12 @@ function ensureReleasesLoaded() {
     });
 }
 
-function useReleaseStore() {
+/** `ready` is false while the desktop app hasn't said its version yet. */
+function useReleaseStore(installed: string | undefined, ready: boolean) {
   const s = useSyncExternalStore(subscribe, snapshot, () => SERVER_SNAPSHOT);
   useEffect(() => {
-    ensureReleasesLoaded();
-  }, []);
+    if (ready) ensureReleasesLoaded(installed);
+  }, [installed, ready, s.loaded]);
   return s;
 }
 
@@ -91,7 +96,7 @@ function formatDate(iso?: string): string | null {
 export function useHasWhatsNew(): boolean {
   const { desktop: deskStatus, profile, agents, agentsLoading } = useApp();
   const deskBridge = useDesktop();
-  const { loaded, releases, localSeen } = useReleaseStore();
+  const { loaded, releases, localSeen } = useReleaseStore(deskStatus?.version, !deskBridge || !!deskStatus);
   return useMemo(() => {
     if (!loaded || !profile || agentsLoading) return false;
     if (deskBridge && !deskStatus) return false;
@@ -107,7 +112,7 @@ export function useHasWhatsNew(): boolean {
 export function WhatsNew() {
   const { desktop: deskStatus, profile, agents, agentsLoading } = useApp();
   const deskBridge = useDesktop();
-  const { loaded, loading, releases, localSeen } = useReleaseStore();
+  const { loaded, loading, releases, localSeen } = useReleaseStore(deskStatus?.version, !deskBridge || !!deskStatus);
   const [manualOpen, setManualOpen] = useState(false);
   const [dismissedVersion, setDismissedVersion] = useState<string | null>(null);
   const [showEarlier, setShowEarlier] = useState(false);
@@ -177,8 +182,8 @@ export function WhatsNew() {
   const close = useCallback(() => {
     setManualOpen(false);
     setShowEarlier(false);
-    markSeen(part.currentVersion);
-  }, [markSeen, part.currentVersion]);
+    markSeen(part.shownVersion);
+  }, [markSeen, part.shownVersion]);
 
   if (!open) return null;
 
@@ -247,7 +252,9 @@ export function WhatsNew() {
               <section key={r.version} className={cx(i > 0 && 'border-t border-border pt-4')}>
                 <div className="mb-2 flex flex-wrap items-center gap-2">
                   <h3 className="text-sm font-semibold">v{r.version}</h3>
-                  {i === 0 && <Badge tone={part.hasUnread ? 'brand' : 'neutral'}>{part.hasUnread ? 'New' : 'Current'}</Badge>}
+                  {i === 0 && (part.hasUnread || r.version === part.currentVersion) && (
+                    <Badge tone={part.hasUnread ? 'brand' : 'neutral'}>{part.hasUnread ? 'New' : 'Current'}</Badge>
+                  )}
                   {formatDate(r.publishedAt) && <span className="text-[12px] text-faint">{formatDate(r.publishedAt)}</span>}
                 </div>
                 <div className="text-[13.5px] leading-relaxed text-muted">

@@ -32,6 +32,8 @@ export interface PartitionResult {
   shouldAutoOpen: boolean;
   /** True when `fresh` represents releases the user hasn't dismissed yet. */
   hasUnread: boolean;
+  /** The newest release whose notes are listed. Older than `currentVersion` while the list is behind: only this one counts as read. */
+  shownVersion: string | null;
   /** A newer release available to install on desktop, if the user is on an older build. */
   pendingUpdate: ReleaseEntry | null;
 }
@@ -50,7 +52,7 @@ export function partitionReleases(opts: {
     .filter((r) => PLAIN_SEMVER.test(r.version) && r.notes.trim().length > 0)
     .sort((a, b) => compareVersions(b.version, a.version));
   if (!sorted.length) {
-    return { currentVersion: null, fresh: [], earlier: [], shouldAutoOpen: false, hasUnread: false, pendingUpdate: null };
+    return { currentVersion: null, fresh: [], earlier: [], shouldAutoOpen: false, hasUnread: false, shownVersion: null, pendingUpdate: null };
   }
 
   const installed = highestVersion(opts.installedVersion);
@@ -62,7 +64,7 @@ export function partitionReleases(opts: {
   const visible = installed ? sorted.filter((r) => compareVersions(r.version, installed) <= 0) : sorted;
 
   if (!visible.length) {
-    return { currentVersion, fresh: [], earlier: [], shouldAutoOpen: false, hasUnread: false, pendingUpdate };
+    return { currentVersion, fresh: [], earlier: [], shouldAutoOpen: false, hasUnread: false, shownVersion: null, pendingUpdate };
   }
 
   // Versions strictly newer than what the user last dismissed (up to `currentVersion`).
@@ -76,5 +78,5 @@ export function partitionReleases(opts: {
   const freshSet = new Set(fresh.map((r) => r.version));
   const earlier = visible.filter((r) => !freshSet.has(r.version));
 
-  return { currentVersion, fresh, earlier, shouldAutoOpen, hasUnread, pendingUpdate };
+  return { currentVersion, fresh, earlier, shouldAutoOpen, hasUnread, shownVersion: visible[0]!.version, pendingUpdate };
 }

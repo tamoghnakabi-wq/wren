@@ -46,6 +46,20 @@ describe("What's new partitioning", () => {
     expect(existing.earlier.map((x) => x.version)).toEqual(['0.1.59', '0.1.58']);
   });
 
+  it('counts only listed notes as read while the list is behind the installed version', () => {
+    // 0.1.61 was installed within minutes of its release; the list still ends at 0.1.60.
+    const behind = partitionReleases({ releases: sample, installedVersion: '0.1.61', seenVersion: '0.1.60', onboarded: true });
+    expect(behind).toMatchObject({ currentVersion: '0.1.61', shownVersion: '0.1.60', shouldAutoOpen: false });
+    const later = partitionReleases({
+      releases: [{ version: '0.1.61', name: 'Wren 0.1.61', notes: '- Undo.' }, ...sample],
+      installedVersion: '0.1.61',
+      seenVersion: behind.shownVersion,
+      onboarded: true,
+    });
+    expect(later).toMatchObject({ shouldAutoOpen: true, shownVersion: '0.1.61' });
+    expect(later.fresh.map((x) => x.version)).toEqual(['0.1.61']);
+  });
+
   it('works on the web without an installed desktop version', () => {
     const r = partitionReleases({ releases: sample, seenVersion: '0.1.59', onboarded: true });
     expect(r.shouldAutoOpen).toBe(true);
@@ -70,6 +84,9 @@ describe('bundled release notes', () => {
     const bundledDir = resolve(process.cwd(), '../../releases');
     github([before!.version]);
     expect((await recentReleases(5, { bundledDir }))[0]!.version).toBe(before!.version);
+    // A computer already runs it: it is out, whatever the saved list says.
+    expect((await recentReleases(5, { bundledDir, installed: latest!.version }))[0]!.version).toBe(latest!.version);
+    expect((await recentReleases(5, { bundledDir, installed: before!.version }))[0]!.version).toBe(before!.version);
     github([latest!.version, before!.version]);
     expect((await recentReleases(5, { bundledDir }))[0]!.version).toBe(latest!.version);
     // GitHub not answering: the bundled notes, as they are.

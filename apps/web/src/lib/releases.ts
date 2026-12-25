@@ -68,8 +68,11 @@ export function bundledReleaseNotes(dir?: string): ReleaseNote[] {
   return out.sort((a, b) => compareVersions(b.version, a.version));
 }
 
-/** Recent release notes, newest first, merging GitHub Releases with bundled `releases/v*.md` notes. */
-export async function recentReleases(limit = 15, opts: { bundledDir?: string } = {}): Promise<ReleaseNote[]> {
+/**
+ * Recent release notes, newest first, merging GitHub Releases with bundled `releases/v*.md` notes. `installed` is the
+ * version a computer runs: it is out, even while the saved copy of GitHub's list doesn't have it yet.
+ */
+export async function recentReleases(limit = 15, opts: { bundledDir?: string; installed?: string | null } = {}): Promise<ReleaseNote[]> {
   const byVersion = new Map<string, ReleaseNote>();
   for (const r of bundledReleaseNotes(opts.bundledDir)) byVersion.set(r.version, r);
   try {
@@ -84,7 +87,8 @@ export async function recentReleases(limit = 15, opts: { bundledDir?: string } =
         html_url?: string;
       }[];
       // Notes written ahead of their release (deployed with the site) aren't news until it is out.
-      const newest = highestVersion(...list.filter((x) => !x.draft).map((x) => x.tag_name.replace(/^v/, '')));
+      const listed = highestVersion(...list.filter((x) => !x.draft).map((x) => x.tag_name.replace(/^v/, '')));
+      const newest = listed && highestVersion(listed, opts.installed);
       if (newest) for (const v of byVersion.keys()) if (compareVersions(v, newest) > 0) byVersion.delete(v);
       for (const x of list) {
         if (x.draft || !/^v?\d+\.\d+\.\d+$/.test(x.tag_name)) continue;
