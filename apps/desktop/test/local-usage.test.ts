@@ -1,10 +1,10 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { zstdCompressSync } from 'node:zlib';
 import { afterAll, describe, expect, it } from 'vitest';
 import { agMetadata, agModelName, agRecords, claudeLine, codexText, grokLine, openCodeRow, protoFields } from '../src/main/local-usage/parse';
-import { localDay, scan, tierOf, windowStart, type LocalUsageReport } from '../src/main/local-usage/scan';
+import { localDay, scan, tierOf, unpackedLimit, windowStart, type LocalUsageReport } from '../src/main/local-usage/scan';
 
 // Usage → This Mac (0.1.53): the desktop reads the token usage other AI apps log on this computer. Only
 // usage fields are read; the same request logged twice counts once; links aren't followed.
@@ -221,6 +221,31 @@ describe('the scan of this computer', () => {
     expect(tierOf({ ...base, input: 1000, cacheRead: 0 })).toBe(0);
     expect(tierOf({ ...base, input: 1000, cacheRead: 250_000 })).toBe(200_000);
     expect(tierOf({ ...base, input: 0, cacheRead: 300_000 })).toBe(272_000);
+  });
+
+  it('reads a Codex log of hundreds of MB, passes over its long lines, and stops at a zip bomb (0.1.68)', async () => {
+    const h = mkdtempSync(join(tmpdir(), 'wren-usage-big-'));
+    const dir = join(h, '.codex/sessions/2026/12/19');
+    mkdirSync(dir, { recursive: true });
+    try {
+      // 300 MB on disk (a hole, so it takes no space), with usage before and after it, and a long line of tool output
+      // that talks about usage without being any.
+      const big = join(dir, 'rollout-big.jsonl');
+      writeFileSync(big, [meta(), turn('gpt-6.3-astra'), rec('b1', u(100, 60, 10)), J({ timestamp: new Date(now).toISOString(), type: 'response_item', payload: { type: 'function_call_output', output: `${'x'.repeat(2_000_000)} "token_usage_record"` } }), ''].join('\n'));
+      truncateSync(big, 300 * 1024 * 1024);
+      appendFileSync(big, `\n${rec('b2', u(200, 100, 20))}\n`);
+      // Long lines that do hold usage are still read: a session's first line carries its instructions.
+      const long = J({ ...JSON.parse(turn('gpt-6.2-sol')), padding: 'y'.repeat(300_000) });
+      writeFileSync(join(dir, 'rollout-long.jsonl.zst'), zstdCompressSync(Buffer.from([meta(), long, rec('l1', u(50, 0, 5))].join('\n'))));
+      writeFileSync(join(dir, 'rollout-bomb.jsonl.zst'), zstdCompressSync(Buffer.alloc(300 * 1024 * 1024)));
+      const r = await scan({ home: h, dataDir: join(h, 'data-none'), env: {}, now });
+      expect(r.apps.find((a) => a.id === 'codex')).toMatchObject({ files: 3, unreadable: 1 });
+      expect(Object.fromEntries(r.rows.map((x) => [x.model, [x.requests, x.input + x.cacheRead + x.output]]))).toEqual({ 'gpt-6.3-astra': [2, 330], 'gpt-6.2-sol': [1, 55] });
+    } finally {
+      rmSync(h, { recursive: true, force: true });
+    }
+    expect(unpackedLimit(10_000)).toBe(256 * 1024 * 1024);
+    expect(unpackedLimit(230_000_000)).toBe(16 * 1024 ** 3);
   });
 
   it('recovers from corrupted cache, ignores bogus timestamps/tokens, and refuses virtual/generated SQLite tables (0.1.58)', async () => {

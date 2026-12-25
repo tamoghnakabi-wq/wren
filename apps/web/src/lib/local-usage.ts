@@ -28,7 +28,7 @@ export interface LocalSummary {
   days: string[];
   total: Amount & { input: number; cacheRead: number; cacheWrite: number; output: number; reasoning: number; requests: number; sessions: number; savings: number };
   /** Every app, found or not, busiest first. */
-  apps: (Amount & { id: LocalApp; label: string; found: boolean; sessions: number })[];
+  apps: (Amount & { id: LocalApp; label: string; found: boolean; sessions: number; unreadable: number })[];
   /** One entry per day of the range, oldest first. */
   daily: { day: string; total: Amount; apps: Partial<Record<LocalApp, Amount>> }[];
   models: (Amount & { model: string; app: LocalApp; requests: number })[];
@@ -47,8 +47,8 @@ export function summarize(report: LocalUsageReport, days: number, prices: PriceT
   const range = report.days.slice(-days);
   const from = range[0] ?? '';
   const total = { ...zero(), input: 0, cacheRead: 0, cacheWrite: 0, output: 0, reasoning: 0, requests: 0, sessions: 0, savings: 0 };
-  const apps = new Map(report.apps.map((a) => [a.id, { ...zero(), id: a.id, label: appLabel(a.id), found: a.found, sessions: 0 }]));
-  for (const { id, label } of LOCAL_APPS) if (!apps.has(id)) apps.set(id, { ...zero(), id, label, found: false, sessions: 0 });
+  const apps = new Map(report.apps.map((a) => [a.id, { ...zero(), id: a.id, label: appLabel(a.id), found: a.found, sessions: 0, unreadable: a.unreadable }]));
+  for (const { id, label } of LOCAL_APPS) if (!apps.has(id)) apps.set(id, { ...zero(), id, label, found: false, sessions: 0, unreadable: 0 });
   const daily = new Map(range.map((day) => [day, { day, total: zero(), apps: {} as Partial<Record<LocalApp, Amount>> }]));
   const models = new Map<string, LocalSummary['models'][number]>();
   const unpriced = new Set<string>();

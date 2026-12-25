@@ -265,6 +265,11 @@ export function LocalUsage({ bridge, place }: { bridge: Required<Pick<WrenDeskto
                     {a.label} {a.tokens > 0 && <span className="font-normal text-faint">{a.sessions} {a.sessions === 1 ? 'session' : 'sessions'}</span>}
                   </p>
                   <p className="text-[12.5px] text-muted">{!a.found ? `Not on this ${place}` : a.tokens === 0 ? 'Nothing in this range' : `${share(a.tokens, s.total.tokens)} of tokens${priced ? ` · ${costText(a)}` : ''}`}</p>
+                  {a.unreadable > 0 && (
+                    <p className="text-[12.5px] text-muted">
+                      {a.unreadable === 1 ? 'One log' : `${a.unreadable} logs`} couldn’t be read, so some usage is missing here.
+                    </p>
+                  )}
                 </div>
                 {a.tokens > 0 && <p className="text-sm tabular-nums">{showCost && a.unpriced === a.tokens ? <span className="text-faint">No price</span> : fmt(value(a))}</p>}
               </li>

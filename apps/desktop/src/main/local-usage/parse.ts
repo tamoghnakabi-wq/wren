@@ -123,6 +123,8 @@ function codexUsage(v: unknown): CodexUsage | null {
 const sameUsage = (a: CodexUsage, b: CodexUsage) => a.input === b.input && a.cached === b.cached && a.cacheWrite === b.cacheWrite && a.output === b.output && a.reasoning === b.reasoning;
 const FORK_BURST_MS = 1000;
 const CODEX_MARKERS = /"(session_meta|turn_context|token_usage_record|token_count|thread_settings_applied)"/;
+/** Whether a long line can hold usage, by its start: Codex writes a line's types within its first 100 characters. */
+export const codexWanted = (head: string): boolean => CODEX_MARKERS.test(head);
 
 /** Streaming parser for Codex rollout JSONL files so huge or compressed files never load whole into memory. */
 export function createCodexParser(): { feed: (line: string) => void; finish: () => UsageRec[] } {

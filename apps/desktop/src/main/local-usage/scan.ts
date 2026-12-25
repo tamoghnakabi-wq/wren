@@ -3,21 +3,30 @@
 // cached per file (size and modification time), so later reads only open files that changed.
 
 import { randomBytes } from 'node:crypto';
-import { closeSync, constants, createReadStream, fstatSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, createReadStream, fstatSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, type ReadStream } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createZstdDecompress } from 'node:zlib';
-import { agMetadata, agRecords, claudeLine, createCodexParser, grokLine, mergeInto, MIN_USAGE_TS, openCodeRow, total, type AgEntry, type AppId, type Speed, type UsageRec } from './parse';
+import { agMetadata, agRecords, claudeLine, codexWanted, createCodexParser, grokLine, mergeInto, MIN_USAGE_TS, openCodeRow, total, type AgEntry, type AppId, type Speed, type UsageRec } from './parse';
 
 export const APPS: AppId[] = ['claude-code', 'codex', 'grok-build', 'antigravity', 'opencode'];
 /** The report's days go back at least this far (all of the logs since 0.1.57, which brought "All time"). */
 export const WINDOW_DAYS = 90;
 /** Prompt sizes past which some models charge more: every `above_<n>k_tokens` tier in the price list. */
 export const PROMPT_TIERS = [32_000, 100_000, 128_000, 200_000, 256_000, 272_000, 512_000];
-/** Maximum decompressed/uncompressed bytes read from a single Codex rollout (guards against zip bombs). */
-const MAX_CODEX_BYTES = 256 * 1024 * 1024;
+/**
+ * How much of one Codex rollout is read. A long session's log is really this big (847 MB in a week, nearly all of it
+ * tool output), so a log on disk only has a ceiling, and a compressed one may unpack to 100 times its size: the most
+ * among 279 real ones was 24 times, a zip bomb reaches thousands.
+ */
+const MAX_LOG_BYTES = 16 * 1024 ** 3;
+const MIN_UNPACKED_BYTES = 256 * 1024 * 1024;
+export const unpackedLimit = (compressedBytes: number) => Math.min(MAX_LOG_BYTES, Math.max(MIN_UNPACKED_BYTES, compressedBytes * 100));
 /** Maximum single line length in any JSONL log; longer lines are skipped without buffering unbounded memory. */
 const MAX_LINE_BYTES = 8 * 1024 * 1024;
+/** How much of a line `wanted` sees. */
+const HEAD_BYTES = 1024;
+const CHUNK_BYTES = 1024 * 1024;
 // 3 (0.1.57): every request is kept, not just the last 90 days', so older caches are read again from the files.
 const CACHE_VERSION = 3;
 
@@ -138,22 +147,26 @@ function unpack(p: unknown): UsageRec {
 }
 
 /** Open a regular file without following symlinks or blocking on FIFOs/devices. */
-function openRegularStream(path: string, maxFileBytes?: number) {
+function openRegularStream(path: string, maxFileBytes?: number): { stream: ReadStream; size: number } {
   const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
   const fd = openSync(path, flags);
   try {
     const st = fstatSync(fd);
     if (!st.isFile()) throw new Error('not a regular file');
     if (maxFileBytes !== undefined && st.size > maxFileBytes) throw new Error('file too large');
-    return createReadStream('', { fd, autoClose: true });
+    return { stream: createReadStream('', { fd, autoClose: true, highWaterMark: CHUNK_BYTES }), size: st.size };
   } catch (e) {
     closeSync(fd);
     throw e;
   }
 }
 
-/** Stream UTF-8 lines with bounded memory per line and an optional total byte cap. */
-function forEachLine(stream: NodeJS.ReadableStream, onLine: (line: string) => void, maxBytes?: number): Promise<void> {
+/**
+ * Stream UTF-8 lines with bounded memory per line and an optional total byte cap. `wanted` looks at the start of a line
+ * longer than that: a line it turns down is passed over without being kept or decoded (most are megabytes of tool output).
+ */
+function forEachLine(stream: NodeJS.ReadableStream, onLine: (line: string) => void, opts: { maxBytes?: number; wanted?: (head: string) => boolean } = {}): Promise<void> {
+  const { maxBytes, wanted } = opts;
   return new Promise((resolve, reject) => {
     let settled = false;
     const fail = (e: Error) => {
@@ -171,6 +184,7 @@ function forEachLine(stream: NodeJS.ReadableStream, onLine: (line: string) => vo
     let parts: Buffer[] = [];
     let partBytes = 0;
     let skip = false;
+    let checked = !wanted;
     const emit = () => {
       if (!skip && partBytes > 0) {
         let line = Buffer.concat(parts, partBytes).toString('utf8');
@@ -180,6 +194,7 @@ function forEachLine(stream: NodeJS.ReadableStream, onLine: (line: string) => vo
       parts = [];
       partBytes = 0;
       skip = false;
+      checked = !wanted;
     };
     stream.on('data', (chunk: Buffer | string) => {
       if (settled) return;
@@ -202,6 +217,14 @@ function forEachLine(stream: NodeJS.ReadableStream, onLine: (line: string) => vo
           } else if (segLen > 0) {
             parts.push(buf.subarray(off, end));
             partBytes += segLen;
+            if (!checked && partBytes >= HEAD_BYTES) {
+              checked = true;
+              if (!wanted!(Buffer.concat(parts, partBytes).toString('latin1', 0, HEAD_BYTES))) {
+                parts = [];
+                partBytes = 0;
+                skip = true;
+              }
+            }
           }
         }
         if (nl >= 0) {
@@ -223,8 +246,8 @@ function forEachLine(stream: NodeJS.ReadableStream, onLine: (line: string) => vo
 
 async function readLines(path: string, parseLine: (l: string) => UsageRec[]): Promise<UsageRec[]> {
   const out: UsageRec[] = [];
-  const src = openRegularStream(path);
-  await forEachLine(src, (line) => {
+  const { stream } = openRegularStream(path);
+  await forEachLine(stream, (line) => {
     for (const r of parseLine(line)) out.push(r);
   });
   return out;
@@ -233,16 +256,16 @@ async function readLines(path: string, parseLine: (l: string) => UsageRec[]): Pr
 async function readCodex(path: string): Promise<UsageRec[]> {
   const parser = createCodexParser();
   const compressed = path.endsWith('.zst');
-  const src = openRegularStream(path, compressed ? undefined : MAX_CODEX_BYTES);
+  const { stream: src, size } = openRegularStream(path, MAX_LOG_BYTES);
   if (!compressed) {
-    await forEachLine(src, parser.feed, MAX_CODEX_BYTES);
+    await forEachLine(src, parser.feed, { maxBytes: MAX_LOG_BYTES, wanted: codexWanted });
     return parser.finish();
   }
-  const gunzip = createZstdDecompress();
+  const gunzip = createZstdDecompress({ chunkSize: CHUNK_BYTES });
   src.on('error', (e) => gunzip.destroy(e));
   src.pipe(gunzip);
   try {
-    await forEachLine(gunzip, parser.feed, MAX_CODEX_BYTES);
+    await forEachLine(gunzip, parser.feed, { maxBytes: unpackedLimit(size), wanted: codexWanted });
   } finally {
     src.destroy();
     gunzip.destroy();

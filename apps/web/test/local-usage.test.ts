@@ -75,7 +75,7 @@ describe('the summary for a range', () => {
     days: ['2026-11-20', '2026-11-21', '2026-11-22', '2026-11-23', '2026-11-24', '2026-11-25', '2026-11-26'],
     apps: [
       { id: 'claude-code', found: true, files: 2, unreadable: 0 },
-      { id: 'codex', found: true, files: 1, unreadable: 0 },
+      { id: 'codex', found: true, files: 3, unreadable: 2 },
       { id: 'opencode', found: false, files: 0, unreadable: 0 },
     ],
     rows: [
@@ -106,6 +106,8 @@ describe('the summary for a range', () => {
       ['grok-build', 0, false, 0],
       ['opencode', 0, false, 0],
     ]);
+    // Logs that couldn't be read are named beside their app, never left out in silence.
+    expect(Object.fromEntries(s.apps.map((a) => [a.id, a.unreadable]))).toMatchObject({ 'claude-code': 0, codex: 2, opencode: 0 });
     expect(s.daily.map((d) => d.total.tokens)).toEqual([0, 0, 3e6]);
     expect(s.models[0]).toMatchObject({ model: 'claude-opus-5-5', requests: 3 });
   });
