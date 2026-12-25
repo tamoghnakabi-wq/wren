@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { closeSync, constants, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, rmdirSync, statSync, unlinkSync, writeSync, type BigIntStats } from 'node:fs';
+import { chmodSync, closeSync, constants, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, rmdirSync, statSync, unlinkSync, writeSync, type BigIntStats } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { confinePath, reachesAny } from './paths';
@@ -220,6 +220,47 @@ export async function writeConfined(path: string, content: Buffer, roots: string
   } finally {
     closeSync(fd);
   }
+}
+
+/** Delete one file inside `roots` (never a folder, and a link itself rather than what it leads to): putting back what a task added. */
+export async function removeConfined(path: string, roots: string[], dataDir: string): Promise<void> {
+  refusePrivate(path, dataDir);
+  refuseSecrets(path, roots);
+  refuseAutorun(path, roots);
+  if (hasSeatbelt()) {
+    await helper(['/bin/rm', '-f', '--', path], roots, dataDir, null, 0);
+    return;
+  }
+  checkFolder(dirname(path), roots);
+  const st = lstatOrNull(path);
+  if (!st) return;
+  if (st.isSymbolicLink() || !st.isFile()) throw new Error(`"${path}" is not a file.`);
+  unlinkSync(path);
+}
+
+/** Remove a folder inside `roots` if nothing is in it; anything else about it is left alone, quietly. */
+export async function removeEmptyFolder(path: string, roots: string[], dataDir: string): Promise<void> {
+  try {
+    refusePrivate(path, dataDir);
+    refuseSecrets(path, roots);
+    if (hasSeatbelt()) await helper(['/bin/rmdir', '--', path], roots, dataDir, null, 0);
+    else {
+      checkFolder(path, roots);
+      rmdirSync(path);
+    }
+  } catch {
+    /* not empty, or gone already */
+  }
+}
+
+/** Give a file inside `roots` its permissions back (a script that could be run). */
+export async function modeConfined(path: string, mode: number, roots: string[], dataDir: string): Promise<void> {
+  if (process.platform === 'win32') return;
+  refusePrivate(path, dataDir);
+  refuseSecrets(path, roots);
+  const m = (mode & 0o777).toString(8);
+  if (hasSeatbelt()) await helper(['/bin/chmod', '-h', m, path], roots, dataDir, null, 0);
+  else chmodSync(path, mode & 0o777);
 }
 
 /** Remove the file just created at `path`, but only if the name still leads to that very file. */

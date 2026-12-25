@@ -17,6 +17,7 @@ export function taskQueries(id: string) {
     plan: { table: 'events', eq: { session_id: id, type: 'plan' }, order: { column: 'seq', ascending: false }, limit: 1, realtimeFilter: live },
     runs: { table: 'runs', eq: { session_id: id }, order: { column: 'created_at' }, limit: 20, realtimeFilter: live },
     live: { table: 'run_live', eq: { session_id: id }, pk: 'run_id', realtimeFilter: live },
+    changes: { table: 'run_changes', eq: { session_id: id }, pk: 'run_id', order: { column: 'created_at' }, limit: 50, realtimeFilter: live },
     files: { table: 'artifacts', eq: { session_id: id }, order: { column: 'created_at' }, realtimeFilter: live },
   } satisfies Record<string, LiveOptions>;
 }

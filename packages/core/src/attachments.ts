@@ -1,8 +1,8 @@
 import type { MessageData, SessionEvent } from './types';
 
 // Files the user attaches reach the agent with the message: images as images (each model client and engine
-// loads those), text files as text, added here to the message the model is given (nothing is saved). Before
-// this, an agent got only the names of non-image files.
+// loads those), text files as text, added here to the message the model is given (nothing is saved). PDFs and
+// Word files come as the words in them, which the server reads out.
 
 export type Attachment = NonNullable<MessageData['attachments']>[number];
 
@@ -30,6 +30,15 @@ const isImageMime = (mime: string) => mime.toLowerCase().startsWith('image/');
 /** Whether an attachment is a text file small enough to read for the agent (its bytes are checked too). */
 export function isTextAttachment(a: Pick<Attachment, 'name' | 'mime' | 'size'>): boolean {
   return !isImageMime(a.mime) && a.size <= TEXT_FILE_MAX_BYTES && textLike(a);
+}
+
+/** PDFs and Word files up to this size have their words read out by the server (apps/web lib/file-text.ts). */
+export const DOCUMENT_MAX_BYTES = 20 * 1024 * 1024;
+
+/** A PDF or Word file (.docx): the loader gives its words as text, or nothing at all when it has none. */
+export function isDocumentAttachment(a: Pick<Attachment, 'name' | 'mime' | 'size'>): boolean {
+  const kind = extension(a.name);
+  return a.size <= DOCUMENT_MAX_BYTES && (kind === 'pdf' || kind === 'docx' || /^application\/(pdf|vnd\.openxmlformats-officedocument\.wordprocessingml\.document)$/.test(a.mime.toLowerCase()));
 }
 
 /** The bytes as text, or null when they aren't UTF-8 text (a binary file with a text name or type). */
@@ -77,8 +86,9 @@ export async function attachedText(d: MessageData, load: LoadAttachment, budget:
   const notes: string[] = [];
   for (const a of files) {
     const name = label(a.name);
-    if (!isTextAttachment(a)) {
-      notes.push(`${name} (${textLike(a) ? 'over 1 MB' : 'not a text file'})`);
+    const doc = isDocumentAttachment(a);
+    if (!doc && !isTextAttachment(a)) {
+      notes.push(`${name} (${textLike(a) ? 'over 1 MB' : 'not a text, PDF or Word file'})`);
       continue;
     }
     if (left <= 0) {
@@ -94,6 +104,10 @@ export async function attachedText(d: MessageData, load: LoadAttachment, budget:
     const text = bytes ? decodeText(bytes) : null;
     if (text === null) {
       notes.push(`${name} (${bytes ? 'not a text file' : 'it couldn’t be loaded'})`);
+      continue;
+    }
+    if (doc && !text.trim()) {
+      notes.push(`${name} (no words could be read in it; it may be a scan or locked)`);
       continue;
     }
     const slice = text.slice(0, left);

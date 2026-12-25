@@ -133,7 +133,8 @@ export interface MessageData {
   role: 'user' | 'assistant';
   text: string;
   images?: ImageRef[];
-  attachments?: { artifactId: string; name: string; mime: string; size: number }[];
+  /** `pinned`: one of the files the agent always has (added by Wren, not attached by the user this time). */
+  attachments?: { artifactId: string; name: string; mime: string; size: number; pinned?: boolean }[];
   raw?: RawTurn;
   model?: string;
   source?: string;

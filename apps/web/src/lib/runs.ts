@@ -26,6 +26,7 @@ import { notifyUser, nudgeDevice } from './notify';
 import { SandboxHost } from './runner/sandbox-host';
 import { sourceInfo } from './client/sources';
 import { filesNote, withoutFilesNote } from './files-note';
+import { comparedWith, pinnedAttachments, putBackSince, withPinned, type TaskAttachment } from './task-context';
 import { continuedTranscript, handoffTranscript } from './handoff';
 import { scrubForSession } from './task-secrets';
 
@@ -39,7 +40,7 @@ export interface StartTaskInput {
   sessionId?: string;
   text: string;
   attachments?: { artifactId: string; name: string; mime: string; size: number }[];
-  trigger?: 'user' | 'schedule' | 'agent';
+  trigger?: 'user' | 'schedule' | 'agent' | 'link' | 'folder';
   scheduleId?: string;
   scheduleName?: string;
   /** A one-off schedule (said so in the task's context). */
@@ -52,7 +53,21 @@ export interface StartTaskInput {
   handoff?: { fromSessionId: string; fromAgent: string; title: string; transcript: string };
   /** A new goal's first task: the new session becomes the goal's (createGoal). */
   goalId?: string;
+  /** Started through a start link (lib/start-links.ts): what the agent is told about it. */
+  link?: { name: string; instructed: boolean };
+  /** Started because a file arrived in a watched folder. */
+  watched?: { folder: string };
+  /** The same task goes to another agent too, to compare the answers (lib/compare.ts). */
+  compare?: { id: string; withAgent: string };
+  /** The task's name, when its first words don't make a good one. */
+  title?: string;
 }
+
+/**
+ * Started by something from outside (a link anyone holding it can use, a file that arrived), not by the user's own
+ * words just now: such a task asks before anything sensitive, also when its agent otherwise works on its own.
+ */
+const UNATTENDED = new Set(['link', 'folder']);
 
 interface AskParent {
   runId: string;
@@ -66,15 +81,18 @@ interface AskParent {
   autonomy: Autonomy;
 }
 
+const imagesOf = (atts: TaskAttachment[]) => atts.filter((a) => a.mime?.startsWith('image/')).map((a) => ({ artifactId: a.artifactId, mime: a.mime }));
+
 export async function startTask(i: StartTaskInput): Promise<{ sessionId: string; runId: string; continued: boolean }> {
   const sql = db();
   const [agent] = await sql`select * from public.agents where id = ${i.agentId} and user_id = ${i.userId} and archived_at is null`;
   if (!agent) throw new HttpError(404, 'Agent not found.', 'not_found');
   const text = i.text.trim().slice(0, 20000);
   if (!text && !i.attachments?.length) throw new HttpError(400, 'Say what the agent should do.', 'invalid');
-  const imageRefs = (i.attachments ?? []).filter((a) => a.mime.startsWith('image/')).map((a) => ({ artifactId: a.artifactId, mime: a.mime }));
-  const attachNote = filesNote((i.attachments ?? []).map((a) => a.name));
-  const userMessage = { role: 'user', text: text + attachNote, images: imageRefs, attachments: i.attachments ?? [] };
+  const own = i.attachments ?? [];
+  const attachNote = filesNote(own.map((a) => a.name));
+  const messageWith = (attachments: TaskAttachment[]) => ({ role: 'user', text: text + attachNote, images: imagesOf(attachments), attachments });
+  const userMessage = messageWith(own);
 
   // Continue the session's active run if it has one. Everything happens under a lock on the
   // session row, so two follow-ups sent at once can't each start a run, and a reply can't miss
@@ -121,6 +139,9 @@ export async function startTask(i: StartTaskInput): Promise<{ sessionId: string;
     : i.sessionId
       ? await sql`select title, details, steps, status, note from public.goals where session_id = ${i.sessionId} and user_id = ${i.userId}`
       : [];
+  // The files this agent always has go with a new task's first message (and one pinned since with the next).
+  const pinned = await pinnedAttachments(sql, i.userId, String(agent.id), i.sessionId);
+  const given = withPinned(own, pinned);
   const context = runContext({
     now: new Date(),
     timezone: profile?.timezone ?? 'UTC',
@@ -129,6 +150,12 @@ export async function startTask(i: StartTaskInput): Promise<{ sessionId: string;
     platform: device?.platform,
     allowedFolders: (device?.policy?.folders as string[] | undefined) ?? undefined,
     memories: memories.map((m) => ({ id: String(m.id), content: m.content })),
+    pinned: given.filter((a) => a.pinned).map((a) => a.name),
+    putBack: i.sessionId ? await putBackSince(sql, i.sessionId) : undefined,
+    link: i.link,
+    watched: i.watched,
+    compare: i.compare && { withAgent: i.compare.withAgent },
+    compared: i.sessionId ? await comparedWith(sql, i.sessionId) : undefined,
     trigger: i.trigger ?? 'user',
     scheduleName: i.scheduleName,
     scheduleOnce: i.scheduleOnce,
@@ -137,7 +164,7 @@ export async function startTask(i: StartTaskInput): Promise<{ sessionId: string;
     playbook: typeof agent.playbook === 'string' ? agent.playbook : undefined,
     goal: goal ? { title: goal.title, details: goal.details, steps: cleanSteps(goal.steps), status: goal.status, note: goal.note || undefined } : undefined,
   });
-  const msg: MessageData & { context: string } = { ...(userMessage as MessageData), context };
+  const msg: MessageData & { context: string } = { ...(messageWith(given) as MessageData), context };
 
   // Session (if new), run, first message and session state are created together.
   const created = await taskTx(async (tx) => {
@@ -172,15 +199,15 @@ export async function startTask(i: StartTaskInput): Promise<{ sessionId: string;
       const [active] = await tx`select id from public.runs where session_id = ${sessionId} and status in ('queued', 'running', 'waiting', 'paused') limit 1`;
       if (active) return { sessionId, runId: null as string | null };
     } else {
-      const title = (text.split('\n')[0] || 'New task').slice(0, 80);
-      const [s] = await tx`insert into public.sessions (user_id, agent_id, title, status, runtime, device_id, parent_session_id, parent_run_id, parent_ask_key, handed_from)
-        values (${i.userId}, ${agent.id}, ${title}, 'queued', ${runtime}, ${deviceId}, ${i.parent?.sessionId ?? null}, ${i.parent?.runId ?? null}, ${i.parent?.key ?? null}, ${i.handoff?.fromSessionId ?? null}) returning id`;
+      const title = (i.title?.trim() || text.split('\n')[0] || 'New task').slice(0, 80);
+      const [s] = await tx`insert into public.sessions (user_id, agent_id, title, status, runtime, device_id, parent_session_id, parent_run_id, parent_ask_key, handed_from, compare_id)
+        values (${i.userId}, ${agent.id}, ${title}, 'queued', ${runtime}, ${deviceId}, ${i.parent?.sessionId ?? null}, ${i.parent?.runId ?? null}, ${i.parent?.key ?? null}, ${i.handoff?.fromSessionId ?? null}, ${i.compare?.id ?? null}) returning id`;
       sessionId = s.id as string;
       if (i.goalId) await tx`update public.goals set session_id = ${sessionId} where id = ${i.goalId} and user_id = ${i.userId} and session_id is null`;
     }
     const [run] = await tx`
       insert into public.runs (user_id, agent_id, session_id, status, runtime, device_id, trigger, schedule_id, model, autonomy_cap)
-      values (${i.userId}, ${agent.id}, ${sessionId!}, 'queued', ${runtime}, ${deviceId}, ${i.parent ? 'agent' : (i.trigger ?? 'user')}, ${i.scheduleId ?? null}, ${tx.json(modelRef as unknown as Json)}, ${i.parent?.autonomy ?? null})
+      values (${i.userId}, ${agent.id}, ${sessionId!}, 'queued', ${runtime}, ${deviceId}, ${i.parent ? 'agent' : (i.trigger ?? 'user')}, ${i.scheduleId ?? null}, ${tx.json(modelRef as unknown as Json)}, ${i.parent?.autonomy ?? (UNATTENDED.has(i.trigger ?? '') || i.compare ? 'balanced' : null)})
       returning id`;
     await tx`insert into public.events (user_id, session_id, run_id, type, status, data) values (${i.userId}, ${sessionId!}, ${run.id}, 'message', 'done', ${tx.json(msg as unknown as Json)})`;
     await tx`update public.sessions set status = 'queued', runtime = ${runtime}, device_id = ${deviceId}, last_event_at = now() where id = ${sessionId!}`;
@@ -262,12 +289,10 @@ export async function editSessionMessage(i: {
     if (!target || targetData.role !== 'user') throw new HttpError(404, 'Message not found.', 'not_found');
     if (targetData.answersCallId) throw new HttpError(400, 'Answers to an agent’s question can’t be edited.', 'invalid');
 
-    const atts = Array.isArray(targetData.attachments)
-      ? (targetData.attachments as { artifactId: string; name: string; mime: string; size: number }[])
-      : [];
-    if (!text && !atts.length) throw new HttpError(400, 'Say what the agent should do.', 'invalid');
-    const imageRefs = atts.filter((a) => a.mime?.startsWith('image/')).map((a) => ({ artifactId: a.artifactId, mime: a.mime }));
-    const attachNote = filesNote(atts.map((a) => a.name));
+    // The files the user attached to it stay; the ones the agent always has are added again as they are now (below).
+    const own = (Array.isArray(targetData.attachments) ? (targetData.attachments as TaskAttachment[]) : []).filter((a) => !a.pinned);
+    if (!text && !own.length) throw new HttpError(400, 'Say what the agent should do.', 'invalid');
+    const attachNote = filesNote(own.map((a) => a.name));
 
     const earlier = await tx`select type, status, data from public.events where session_id = ${i.sessionId} and user_id = ${i.userId} and seq < ${i.seq} order by seq asc`;
     const isFirstUser = !earlier.some((e) => e.type === 'message' && (e.data as Record<string, unknown>)?.role === 'user');
@@ -291,9 +316,12 @@ export async function editSessionMessage(i: {
     // changed to another model, which it would pick up again when changed back (2026-12-22 audit).
     await tx`delete from public.events where session_id = ${i.sessionId} and user_id = ${i.userId} and type = 'reasoning' and data ? 'engine'`;
 
+    const atts = withPinned(own, await pinnedAttachments(tx, i.userId, String(agent.id), i.sessionId));
     const context = runContext({
       now: new Date(),
       timezone: profile?.timezone ?? 'UTC',
+      pinned: atts.filter((a) => a.pinned).map((a) => a.name),
+      putBack: await putBackSince(tx, i.sessionId),
       runtime,
       deviceName: device?.name,
       platform: device?.platform,
@@ -305,7 +333,7 @@ export async function editSessionMessage(i: {
       goal: goal ? { title: goal.title, details: goal.details, steps: cleanSteps(goal.steps), status: goal.status, note: goal.note || undefined } : undefined,
     });
     const keepEdited = i.regenerate ? targetData.edited === true : true;
-    const msg = { role: 'user', text: text + attachNote, images: imageRefs, attachments: atts, ...(keepEdited ? { edited: true } : {}), context };
+    const msg = { role: 'user', text: text + attachNote, images: imagesOf(atts), attachments: atts, ...(keepEdited ? { edited: true } : {}), context };
 
     const [run] = await tx`
       insert into public.runs (user_id, agent_id, session_id, status, runtime, device_id, trigger, model)
@@ -434,8 +462,8 @@ export const LONG_RUN_NOTIFY_MS = 45_000;
 export function shouldNotifyCompletion(run: { trigger?: string | null; startedAt?: Date | string | null; createdAt?: Date | string | null; nowMs?: number }): boolean {
   // An asked agent's answer goes to the agent that asked, which reports to the user.
   if (run.trigger === 'agent') return false;
-  // Scheduled runs happen autonomously in the background: always notify when they finish.
-  if (run.trigger === 'schedule') return true;
+  // Scheduled runs, and those a link or a new file started, happen in the background: always notify when they finish.
+  if (run.trigger === 'schedule' || UNATTENDED.has(run.trigger ?? '')) return true;
   const start = run.startedAt ?? run.createdAt;
   if (!start) return false;
   const startMs = start instanceof Date ? start.getTime() : new Date(start).getTime();

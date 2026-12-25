@@ -8,6 +8,7 @@ import { fetchReadable } from '@wren/core/net';
 import { BrowserController, registerSelectors } from '@wren/core/browser/controller';
 import type { BrowserContext } from 'playwright-core';
 import { deviceJson } from './api';
+import { beforeWrite } from './changes';
 import { uploadArtifact } from './upload';
 import { dataDir, type Policy } from './config';
 import { listConfined, readConfined, TooLarge, writeConfined } from './confined';
@@ -71,6 +72,7 @@ export class LocalHost implements ToolHost {
   }
 
   private write(p: string, content: string) {
+    beforeWrite(this.runId, p); // kept as it was, so the user can put it back
     return writeConfined(p, Buffer.from(content), this.roots(), dataDir());
   }
 

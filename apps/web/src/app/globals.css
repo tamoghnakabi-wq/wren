@@ -222,6 +222,44 @@
   scrollbar-width: thin;
   scrollbar-color: var(--border-strong) transparent;
 }
+@utility scrollbar-none {
+  scrollbar-width: none;
+}
+
+/* A scrolling list whose top and bottom edges fade while there is more that way (no fade at the ends, or where
+   the browser has no scroll-driven animations). */
+@property --fade-top {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+@property --fade-bottom {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+@supports (animation-timeline: scroll()) {
+  .scroll-fade {
+    mask-image: linear-gradient(to bottom, transparent, #000 var(--fade-top), #000 calc(100% - var(--fade-bottom)), transparent);
+    animation:
+      scroll-fade-top 1ms linear both,
+      scroll-fade-bottom 1ms linear both;
+    animation-timeline: scroll(self);
+    animation-range:
+      0 2.5rem,
+      calc(100% - 2.5rem) 100%;
+  }
+}
+@keyframes scroll-fade-top {
+  to {
+    --fade-top: 1.75rem;
+  }
+}
+@keyframes scroll-fade-bottom {
+  from {
+    --fade-bottom: 1.75rem;
+  }
+}
 
 /* Markdown rendered from agents */
 .prose-wren {

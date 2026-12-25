@@ -1,10 +1,12 @@
 'use client';
 
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
-import { Brain, CalendarClock, Copy, Plus, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { Brain, Copy, Plus, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { Suspense, useEffect, useMemo, useState } from 'react';
 import { AgentAvatar } from '@/components/agent-avatar';
 import { CHARACTERS, characterFor, type Mood } from '@/lib/characters';
+import { AgentFilesTab } from '@/components/app/agent-files-tab';
+import { AutomationsTab } from '@/components/app/automations-tab';
 import { AgentForm, draftFromAgent, toPayload, type AgentDraft } from '@/components/app/agent-form';
 import { Composer } from '@/components/app/composer';
 import { MemoryImport } from '@/components/app/memory-import';
@@ -15,9 +17,8 @@ import { Button, ButtonLink, Dialog, EmptyState, Input, Label, Select, Skeleton,
 import { api } from '@/lib/client/api';
 import { useLive } from '@/lib/client/live';
 import { EFFORT_LABEL, effortChoices, engineModels, mergeOpenAIModels, modelLabel, type ModelChoice } from '@/lib/client/sources';
-import type { Agent, Schedule, Session } from '@/lib/client/types';
+import type { Agent, Session } from '@/lib/client/types';
 import type { Effort } from '@wren/core/types';
-import { describeCronClient } from '@/lib/client/cron';
 import { rebaseDraft } from '@/lib/client/rebase';
 
 export default function AgentPage() {
@@ -28,8 +29,8 @@ export default function AgentPage() {
   );
 }
 
-type AgentTab = 'tasks' | 'settings' | 'memory' | 'playbook' | 'schedules';
-const parseTab = (v: string | null): AgentTab => (v === 'memory' || v === 'playbook' || v === 'settings' || v === 'schedules' ? v : 'tasks');
+type AgentTab = 'tasks' | 'settings' | 'memory' | 'playbook' | 'files' | 'schedules';
+const parseTab = (v: string | null): AgentTab => (v === 'memory' || v === 'playbook' || v === 'settings' || v === 'files' || v === 'schedules' ? v : 'tasks');
 
 function AgentView() {
   const { id } = useParams<{ id: string }>();
@@ -134,7 +135,8 @@ function AgentView() {
           { value: 'settings', label: 'Settings' },
           { value: 'memory', label: 'Memory' },
           { value: 'playbook', label: 'Playbook' },
-          { value: 'schedules', label: 'Schedules' },
+          { value: 'files', label: 'Files' },
+          { value: 'schedules', label: 'Automations' },
         ]}
       />
       <div className="mt-6">
@@ -160,7 +162,8 @@ function AgentView() {
         {tab === 'settings' && <AgentSettings key={agent.id} onDirtyChange={setSettingsDirty} />}
         {tab === 'memory' && <MemoryTab key={id} agentId={id} agentName={agent.name} userId={userId} />}
         {tab === 'playbook' && <PlaybookTab key={id} agent={agent} />}
-        {tab === 'schedules' && <AgentSchedules agentId={id} />}
+        {tab === 'files' && <AgentFilesTab key={id} agent={agent} />}
+        {tab === 'schedules' && <AutomationsTab key={id} agent={agent} />}
       </div>
     </div>
   );
@@ -331,7 +334,7 @@ function AgentSettings({ onDirtyChange }: { onDirtyChange: (dirty: boolean) => v
           variant="ghost"
           className="text-danger"
           onClick={async () => {
-            const ok = await confirm({ title: `Delete ${agent.name}?`, body: 'Its cloud computer and schedules are removed. Past tasks stay in your history.', confirmLabel: 'Delete agent', danger: true });
+            const ok = await confirm({ title: `Delete ${agent.name}?`, body: 'Its cloud computer, schedules and start links are removed. Past tasks stay in your history.', confirmLabel: 'Delete agent', danger: true });
             if (!ok) return;
             try {
               await api(`/api/agents/${agent.id}`, { method: 'DELETE' });
@@ -464,35 +467,6 @@ function MemoryTab({ agentId, agentName, userId }: { agentId: string; agentName:
         ))}
       </ul>
     </>
-  );
-}
-
-function AgentSchedules({ agentId }: { agentId: string }) {
-  const { userId } = useApp();
-  const s = useLive<Schedule>({ table: 'schedules', eq: { agent_id: agentId, user_id: userId }, order: { column: 'next_run_at', ascending: true } });
-  const [, force] = useState(0);
-  useEffect(() => {
-    const t = setInterval(() => force((n) => n + 1), 30000);
-    return () => clearInterval(t);
-  }, []);
-  if (s.loading) return <SkeletonList rows={2} avatar={false} />;
-  return (
-    <div className="space-y-3">
-      {s.rows.map((x) => (
-        <div key={x.id} className="flex items-center gap-3 rounded-2xl border border-border bg-surface px-4 py-3 shadow-card">
-          <CalendarClock className="h-5 w-5 text-faint" />
-          <div className="min-w-0 flex-1">
-            <p className="truncate text-sm font-medium">{x.name}</p>
-            <p className="text-[12.5px] text-muted">
-              {x.cron ? describeCronClient(x.cron) : 'Once'} · {x.enabled ? (x.next_run_at ? `${x.cron ? 'next ' : ''}${new Date(x.next_run_at).toLocaleString()}` : 'pending') : x.cron ? 'paused' : 'didn’t start'}
-            </p>
-          </div>
-        </div>
-      ))}
-      <ButtonLink href={`/app/schedules?agent=${agentId}`} variant="secondary">
-        <CalendarClock className="h-4 w-4" aria-hidden /> {s.rows.length ? 'Manage schedules' : 'Add a schedule'}
-      </ButtonLink>
-    </div>
   );
 }
 

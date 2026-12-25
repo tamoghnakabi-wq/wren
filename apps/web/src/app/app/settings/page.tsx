@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   Bell,
@@ -37,6 +38,8 @@ import { api } from '@/lib/client/api';
 import { useDesktop, type DesktopPolicy, type DesktopStatus, type WrenDesktop } from '@/lib/client/desktop';
 import { resolveSettingsTarget, searchSettings, SETTINGS_LOC_EVENT, SETTINGS_TABS, visibleTabs, type SettingsSearchItem, type SettingsTab } from '@/lib/client/settings-sections';
 import { supabase } from '@/lib/client/supabase';
+import { hourText, morningHour } from '@/lib/digest-text';
+import { compareVersions } from '@wren/core/semver';
 
 const TAB_ICONS: Record<SettingsTab, LucideIcon> = {
   general: SlidersHorizontal,
@@ -381,7 +384,12 @@ export default function SettingsPage() {
                   </>
                 )}
 
-                {activeTab === 'notifications' && <Notifications />}
+                {activeTab === 'notifications' && (
+                  <>
+                    <Notifications />
+                    <MorningSummary />
+                  </>
+                )}
 
                 {activeTab === 'computer' && d && (
                   <ThisComputer d={d} policy={desktopPolicy.policy} setPolicy={desktopPolicy.setPolicy} update={desktopPolicy.update} />
@@ -694,6 +702,59 @@ function UsageLimits() {
           }}
         />
       </Row>
+    </Section>
+  );
+}
+
+/** One message a day (lib/digest.ts, made by the server at the hour chosen). */
+function MorningSummary() {
+  const { profile, devices } = useApp();
+  const toast = useToast();
+  const on = profile?.settings?.morningSummary === true;
+  const hour = morningHour(profile?.settings?.morningHour);
+  const save = async (settings: { morningSummary?: boolean; morningHour?: number; morningLimits?: boolean }) => {
+    try {
+      await api('/api/account/settings', { body: { settings } });
+    } catch (e) {
+      toast((e as Error).message, 'error');
+      throw e;
+    }
+  };
+  // An older desktop app doesn't send them (0.1.67 and later do).
+  const canSend = devices.some((d) => d.app_version && compareVersions(d.app_version, '0.1.67') >= 0);
+  return (
+    <Section id="morning" title="Morning summary" subtitle="One message a day, so you know where things stand before you start.">
+      <Row
+        title="Send me a morning summary"
+        body={
+          <>
+            What finished since the last one, what waits for you and what runs today. A day with nothing to say sends nothing. <Link href="/app/summary" className="font-medium text-text underline underline-offset-2">{on ? 'Open the latest' : 'See what it looks like'}</Link>
+          </>
+        }
+      >
+        <Switch label="Send me a morning summary" checked={on} onChange={(v) => save({ morningSummary: v })} />
+      </Row>
+      {on && (
+        <Row title="When" body={`In your time zone${profile?.timezone ? ` (${profile.timezone.replace(/_/g, ' ')})` : ''}.`}>
+          <div className="w-32 shrink-0">
+            <Select value={String(hour)} onChange={(e) => void save({ morningHour: Number(e.target.value) }).catch(() => {})} aria-label="When the morning summary comes">
+              {Array.from({ length: 24 }, (_, h) => (
+                <option key={h} value={h}>
+                  {hourText(h)}
+                </option>
+              ))}
+            </Select>
+          </div>
+        </Row>
+      )}
+      {on && (
+        <Row
+          title="Include plan limits"
+          body={`How much of your Claude, Codex and Grok plans is used. While this is on, your computer sends Wren the percentages and reset times every few hours, and nothing else about those apps. Turning it off deletes them.${canSend ? '' : ' It needs the desktop app, version 0.1.67 or later.'}`}
+        >
+          <Switch label="Include plan limits in the morning summary" checked={profile?.settings?.morningLimits === true} onChange={(v) => save({ morningLimits: v })} />
+        </Row>
+      )}
     </Section>
   );
 }

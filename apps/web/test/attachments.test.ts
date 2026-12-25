@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-// Attached text files are read for the model only from the run's own account, only text, at most 1 MB.
+// Attached text files are read for the model only from the run's own account, only text (or the words in a PDF or Word file).
 const h = vi.hoisted(() => ({ rows: [] as Record<string, unknown>[], queries: [] as unknown[][], reads: [] as string[] }));
 const db = () => (strings: TemplateStringsArray, ...values: unknown[]) => (h.queries.push([strings.join('?'), ...values]), Promise.resolve(h.rows));
 vi.mock('../src/lib/db', () => ({ db }));
@@ -27,7 +27,8 @@ describe('reading attached text for the model', () => {
 
   it.each([
     ['another account’s file (no row)', []],
-    ['a PDF', [{ blob_path: 'p', name: 'r.pdf', mime: 'application/pdf', size: 9 }]],
+    ['a zip file', [{ blob_path: 'p', name: 'r.zip', mime: 'application/zip', size: 9 }]],
+    ['a PDF over 20 MB', [{ blob_path: 'p', name: 'r.pdf', mime: 'application/pdf', size: 21 * 1024 * 1024 }]],
     ['an image', [{ blob_path: 'p', name: 'a.png', mime: 'image/png', size: 9 }]],
     ['a text file over 1 MB', [{ blob_path: 'p', name: 'big.csv', mime: 'text/csv', size: 2 * 1024 * 1024 }]],
   ])('reads nothing for %s', async (_what, rows) => {

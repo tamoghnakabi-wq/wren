@@ -20,6 +20,9 @@ const Schema = z.object({
       notifyOnComplete: z.boolean(),
       notifyOnApproval: z.boolean(),
       resumeAfterLimits: z.boolean(),
+      morningSummary: z.boolean(),
+      morningHour: z.number().int().min(0).max(23),
+      morningLimits: z.boolean(),
       seenVersion: z.string().regex(/^\d+\.\d+\.\d+$/).max(32),
     })
     .partial()
@@ -44,6 +47,11 @@ export const POST = route(async (req) => {
       onboarded_at = case when ${b.onboarded ?? false} then coalesce(onboarded_at, now()) else onboarded_at end,
       settings = settings || ${sql.json((b.settings ?? {}) as Json)}
     where id = ${user.id} returning *`;
+  // Plan limits are kept only while the summary shows them, in earlier summaries too.
+  if (b.settings?.morningSummary === false || b.settings?.morningLimits === false) {
+    await sql`update public.devices set plan_limits = null, plan_limits_at = null where user_id = ${user.id} and plan_limits_at is not null`;
+    await sql`update public.digests set data = jsonb_set(data, '{limits}', '[]'::jsonb) where user_id = ${user.id} and jsonb_array_length(data->'limits') > 0`;
+  }
   return json(p);
 });
 

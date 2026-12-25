@@ -5,7 +5,7 @@ export interface Profile {
   display_name: string | null;
   email: string | null;
   timezone: string;
-  settings: { openaiAccess?: "chatgpt" | "api"; openaiAllowFallback?: boolean; chatgptWelcomed?: boolean; tzChecked?: boolean; notifyOnComplete?: boolean; notifyOnApproval?: boolean; resumeAfterLimits?: boolean; seenVersion?: string };
+  settings: { openaiAccess?: "chatgpt" | "api"; openaiAllowFallback?: boolean; chatgptWelcomed?: boolean; tzChecked?: boolean; notifyOnComplete?: boolean; notifyOnApproval?: boolean; resumeAfterLimits?: boolean; morningSummary?: boolean; morningHour?: number; morningLimits?: boolean; seenVersion?: string };
   onboarded_at: string | null;
 }
 
@@ -62,6 +62,52 @@ export interface Session {
   parent_session_id?: string | null;
   /** The task this one was carried on from, with another agent (handOff). */
   handed_from?: string | null;
+  /** The same task given to two agents: both have this id, and /app/compare/<id> shows them side by side. */
+  compare_id?: string | null;
+}
+
+/** One file a task changed on a computer: no contents, which only that computer has. */
+export interface FileChange {
+  n: number;
+  kind: 'added' | 'edited' | 'deleted' | 'moved';
+  path: string;
+  /** Where a moved file was. */
+  from?: string;
+  add: number;
+  del: number;
+  binary?: boolean;
+  size: number;
+  undoable: boolean;
+  /** Put back to how it was before the task. */
+  undone: boolean;
+}
+
+/** What a task changed on the computer it ran on (run_changes). */
+export interface RunChanges {
+  run_id: string;
+  session_id: string;
+  device_id: string | null;
+  files: FileChange[];
+  total: number;
+  /** The folders held more files than Wren keeps track of. */
+  partial: boolean;
+  /** Another task worked in them at the same time. */
+  shared: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+/** A private address that starts a task for an agent (start_links); the address itself is never stored. */
+export interface StartLink {
+  id: string;
+  agent_id: string;
+  name: string;
+  instructions: string;
+  paused: boolean;
+  uses: number;
+  last_used_at: string | null;
+  last_session_id: string | null;
+  created_at: string;
 }
 
 export interface Run {
@@ -71,7 +117,7 @@ export interface Run {
   status: SessionStatus;
   runtime: 'cloud' | 'desktop';
   device_id: string | null;
-  /** 'agent' for a task another agent asked. */
+  /** How it started: 'user', 'schedule', 'agent' (another agent asked), 'link' or 'folder'. */
   trigger: string;
   model: ModelRef;
   step: number;

@@ -21,7 +21,7 @@ vi.mock('@/lib/client/api', () => ({ api: async () => ({}) }));
 vi.mock('@/lib/client/desktop', () => import('../src/lib/client/desktop'));
 vi.mock('@/components/ui', () => import('../src/components/ui'));
 vi.mock('../src/components/app/approval-card', () => ({ ApprovalCard: () => null })); // no approvals here
-const { Timeline } = await import('../src/components/app/timeline');
+const { Timeline, closeRuns } = await import('../src/components/app/timeline');
 
 const at = new Date(Date.now() - 5_000).toISOString();
 let seq = 0;
@@ -81,5 +81,17 @@ describe('a timeline with an ask in it', () => {
       }),
     );
     expect(html).toContain('Regenerate');
+  });
+});
+
+describe('what closes a run in the timeline', () => {
+  const user = (run: string) => ({ kind: 'user' as const, ev: row(run, 'message', 'done', { role: 'user', text: 'Go' }) });
+  const steps = (run: string) => ({ kind: 'tools' as const, tools: [row(run, 'tool', 'done', { name: 'computer.shell' })] });
+  const changed = (run: string) => ({ run_id: run }) as Parameters<typeof closeRuns>[2][number];
+  const order = (l: ReturnType<typeof closeRuns>) => l.map((i) => (i.kind === 'stopped' ? `stopped ${i.runId}` : i.kind === 'changes' ? `changes ${i.row.run_id}` : i.kind));
+  it('puts each run’s changes after its last step, a stopped line first, and leaves out runs not shown', () => {
+    const items = [user('r1'), steps('r1'), user('r2'), steps('r2')];
+    expect(order(closeRuns(items, ['r1'], [changed('r2'), changed('r1'), changed('gone')]))).toEqual(['user', 'tools', 'stopped r1', 'changes r1', 'user', 'tools', 'changes r2']);
+    expect(closeRuns(items, [], [])).toBe(items);
   });
 });

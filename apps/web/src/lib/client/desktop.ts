@@ -1,6 +1,7 @@
 'use client';
 
-import { useSyncExternalStore } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
+import type { FileChange } from './types';
 
 // Bridge exposed by the Wren desktop app's preload script. Everything here is
 // optional: the same web app runs in browsers, where `window.wren` is absent.
@@ -114,6 +115,28 @@ export interface PlanLimitsReport {
   }[];
 }
 
+/** One file's lines before and after a task (core diffText). */
+export interface FileDiff {
+  add: number;
+  del: number;
+  hunks: { before: number; after: number; lines: { t: ' ' | '+' | '-'; s: string }[] }[];
+  /** Too long to show whole. */
+  cut?: boolean;
+  binary?: boolean;
+}
+
+/** A folder whose new files start a task on this computer (desktop 0.1.67+). */
+export interface WatchedFolder {
+  id: string;
+  folder: string;
+  agentId: string;
+  instructions: string;
+  paused: boolean;
+  problem?: string;
+  lastSessionId?: string;
+  lastAt?: string;
+}
+
 export interface WrenDesktop {
   /** 'hidden' when the window has no title bar (macOS, desktop 0.1.52+); lib/prefs.ts marks the page from it. */
   titleBar?: 'hidden';
@@ -134,7 +157,9 @@ export interface WrenDesktop {
   installUpdate(): Promise<'started' | 'failed' | 'busy' | void>;
   openExternal(url: string): Promise<void>;
   /** Show a native OS notification owned by Wren desktop. Added in 0.1.61. */
-  notify?(n: { title: string; body?: string; url?: string; tag?: string }): Promise<boolean>;
+  notify?(n: { title: string; body?: string; url?: string; tag?: string; /** Buttons that answer it (0.1.67+). */ approval?: { id: string; whole: boolean } }): Promise<boolean>;
+  /** Approve or Deny pressed on a notification for a task that runs elsewhere: the page answers it. Added in 0.1.67. */
+  onApprovalAnswer?(cb: (a: { id: string; approve: boolean; url?: string }) => void): () => void;
   /** Send a native test notification from Wren desktop. Added in 0.1.61. */
   testNotification?(): Promise<{ ok: boolean }>;
   /** Update the Dock / taskbar unread count badge. Added in 0.1.61. */
@@ -146,8 +171,20 @@ export interface WrenDesktop {
   onStatus(cb: (s: DesktopStatus) => void): () => void;
   /** Usage of the other AI apps on this computer, read from their logs (0.1.53+). Never sent to Wren. */
   localUsage?(opts?: { refresh?: boolean }): Promise<LocalUsageReport>;
-  /** How much of the AI apps' plan limits is used, asked from the apps (0.1.54+). Never sent to Wren. */
+  /** How much of the AI apps' plan limits is used, asked from the apps (0.1.54+). The page never sends it to Wren. */
   planLimits?(opts?: { refresh?: boolean }): Promise<PlanLimitsReport>;
+  /** The files a task changed on this computer; null once their copies are gone. Added in 0.1.67, with the three below. */
+  taskChanges?(runId: string): Promise<{ files: FileChange[]; total: number; partial: boolean } | null>;
+  changeDiff?(runId: string, n: number): Promise<FileDiff>;
+  /** Put files back to how they were (`before`) or the task's changes back in (`after`); all of them without `ns`. */
+  putBack?(runId: string, ns: number[] | null, opts: { to: 'before' | 'after'; force?: boolean }): Promise<{ done: number[]; conflicts: number[]; failed: { n: number; path: string; error: string }[]; files: FileChange[] }>;
+  showChanged?(runId: string, n: number): Promise<void>;
+  /** Folders on this computer whose new files start a task. Added in 0.1.67, with the three below. */
+  watchedFolders?(): Promise<WatchedFolder[]>;
+  /** Choose a folder in this computer's own dialog and watch it; null when that was cancelled. */
+  watchFolder?(agentId: string, instructions: string): Promise<WatchedFolder[] | null>;
+  setWatchedFolder?(id: string, p: { instructions?: string; paused?: boolean }): Promise<WatchedFolder[]>;
+  unwatchFolder?(id: string): Promise<WatchedFolder[]>;
 }
 
 declare global {
@@ -161,6 +198,21 @@ export const desktop = (): WrenDesktop | undefined => (typeof window !== 'undefi
 /** The desktop bridge, available only after mount (keeps server and client renders identical). */
 export function useDesktop(): WrenDesktop | undefined {
   return useSyncExternalStore(noSubscribe, () => window.wren, () => undefined);
+}
+/** The id this computer is linked under, in the desktop app; undefined in a browser and until it's known. */
+export function useThisComputer(): string | undefined {
+  const d = useDesktop();
+  const [id, setId] = useState<string>();
+  useEffect(() => {
+    let gone = false;
+    d?.status()
+      .then((s) => !gone && setId(s.deviceId))
+      .catch(() => {});
+    return () => {
+      gone = true;
+    };
+  }, [d]);
+  return id;
 }
 function noSubscribe() {
   return () => {};

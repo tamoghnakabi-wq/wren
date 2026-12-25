@@ -1,6 +1,7 @@
 import { app, dialog, Notification } from 'electron';
 import { createClient, type RealtimeChannel, type SupabaseClient } from '@supabase/supabase-js';
 import {
+  approvalNotice,
   approvalText,
   cachedLoader,
   createModelClient,
@@ -24,6 +25,7 @@ import {
   type ToolSpec,
 } from '@wren/core';
 import { removeRunSecrets } from '../engines/common';
+import { planLimits } from './plan-limits';
 import { runClaudeCode } from '../engines/claude-code';
 import { runCodex } from '../engines/codex';
 import { runGrokBuild } from '../engines/grok-build';
@@ -31,6 +33,7 @@ import { runOpenCode } from '../engines/opencode';
 import { removeRunTemp, removeRunTempSecrets, type Engine } from './sandbox';
 import { stopContainersOutside, stopRunDocker } from './docker-broker';
 import { deviceJson } from './api';
+import { beginChanges, dropChanges, endChanges } from './changes';
 import { engineImages, withSkipped } from '../engines/images';
 import { detect, type Capabilities } from './capabilities';
 import * as chatgpt from './chatgpt';
@@ -63,6 +66,8 @@ interface Heartbeat {
   account?: { email?: string; name?: string };
   device: { id: string; name: string };
   settings: { openaiAccess: 'chatgpt' | 'api'; openaiAllowFallback: boolean; openaiKey?: boolean; notifyOnApproval?: boolean };
+  /** The user has "plan limits" on for their morning summary, and Wren's copy is hours old. */
+  wants?: { planLimits?: boolean };
   /** `asked`: another agent asked this task and waits for its answer. */
   work: { id: string; status: string; cancel: boolean; pause: boolean; leased: boolean; asked?: boolean }[];
 }
@@ -73,6 +78,16 @@ export interface DesktopNotification {
   url?: string;
   urgency?: 'normal' | 'critical' | 'low';
   tag?: string;
+  approval?: NotifiedApproval;
+}
+
+/** An approval that can be answered from its notification. */
+export interface NotifiedApproval {
+  id: string;
+  /** The run on this computer that asks; without it, the page answers (a task that runs elsewhere). */
+  runId?: string;
+  /** The notification says everything it would do, so Approve is a button on it. */
+  whole: boolean;
 }
 
 export interface RunnerState {
@@ -110,12 +125,18 @@ export class DeviceRunner {
   private engineRuns = new Set<string>();
   /** Why a run was stopped by this app (not by the user), reported as its outcome. */
   private stopReasons = new Map<string, string>();
+  /** Tasks that worked at the same time as another one. */
+  private overlapped = new Set<string>();
   /** Each running task's look at Stop and its lease (its keepalive's), by run id, so a wake can run them at once. */
   private checks = new Map<string, () => void>();
   /** Runs the heartbeat found stopped by the user, so they end cancelled whatever the cut-short call reports. */
   private userStops = new Set<string>();
   /** Engine runs the heartbeat or control check found paused by the user. */
   private userPauses = new Set<string>();
+  /** This computer's open approval dialogs (remote approvals off), closed when the notification was answered instead. */
+  private prompts = new Map<string, AbortController>();
+  /** When this computer last looked up the plan limits for the morning summary. */
+  private limitsAt = 0;
   private ticking = false;
   private again = false;
   /** Set while an update is being installed: no new work is picked up. */
@@ -166,6 +187,11 @@ export class DeviceRunner {
     this.channel = null;
     this.sb = null;
     this.state.connected = false;
+  }
+
+  /** Whether this run is at work here right now (watched folders wait for theirs). */
+  isWorking(runId: string): boolean {
+    return this.active.has(runId);
   }
 
   abortAll() {
@@ -236,6 +262,7 @@ export class DeviceRunner {
       // With remote approvals off, approvals already waiting for this computer's runs become
       // approvable here only (each heartbeat, so it also happens after a failed attempt).
       if (!policy.remoteApprovals) await deviceJson('/api/device/approvals/local-only', {}).catch((e) => log(`local-only approvals: ${(e as Error).message}`));
+      if (hb.wants?.planLimits) void this.sendLimits();
       if (hb.work.length) log(`work: ${hb.work.map((w) => `${w.id.slice(0, 8)}:${w.status}${w.leased ? ':leased' : ''}`).join(', ')}`);
       for (const w of hb.work) {
         const running = this.active.get(w.id);
@@ -268,6 +295,22 @@ export class DeviceRunner {
     }
   }
 
+  /**
+   * Tell Wren how much of the plans is used, for the morning summary: only the windows' names, percentages and reset
+   * times, and only when the server asks (the user has that switch on). At most every half hour, also when it failed.
+   */
+  private async sendLimits() {
+    if (Date.now() - this.limitsAt < 30 * 60_000) return;
+    this.limitsAt = Date.now();
+    try {
+      const r = await planLimits(loadPolicy().folders);
+      const apps = r.apps.filter((a) => a.state === 'ok' && a.windows.length).map((a) => ({ app: a.app, plan: a.plan, windows: a.windows.slice(0, 12).map((w) => ({ id: w.id, label: w.label, minutes: w.minutes === null ? null : Math.round(w.minutes), used: w.used, resetsAt: w.resetsAt === null ? null : Math.round(w.resetsAt) })) }));
+      await deviceJson('/api/device/plan-limits', { apps });
+    } catch (e) {
+      log(`plan limits: ${(e as Error).message}`);
+    }
+  }
+
   private async execute(runId: string, settings: Heartbeat['settings']) {
     const abort = new AbortController();
     this.active.set(runId, abort);
@@ -279,11 +322,16 @@ export class DeviceRunner {
     // The user pressed Stop or Pause (seen by the keepalive), as opposed to a lost lease or an unlink.
     let userStopped = false;
     let userPaused = false;
+    // Tasks working at the same time share the folders, so either's list of changed files may hold the other's.
+    if (this.active.size > 1) for (const id of this.active.keys()) this.overlapped.add(id);
+    // Noted while the server is asked for the task, and before the agent does anything.
+    const noted = beginChanges(runId, loadPolicy().folders).catch((e) => log(`noting files: ${(e as Error).message}`));
     try {
       const c = await deviceJson<Claim>(`/api/device/runs/${runId}/claim`, {});
       if (!c.claimed) return;
       lease = c.leaseId;
       const policy = loadPolicy();
+      await noted;
       const store = new RemoteStore(runId, lease);
       // Keep the lease while long actions run (shell commands, model calls) and
       // notice Stop/Pause/lease loss promptly; the loop also checks between actions.
@@ -344,6 +392,14 @@ export class DeviceRunner {
         stopRunDocker(runId);
       }
       log(`run ${runId.slice(0, 8)} -> ${outcome.kind}`);
+      const final = outcome.kind === 'completed' || outcome.kind === 'failed' || outcome.kind === 'cancelled';
+      if (!lease) void noted.then(() => dropChanges(runId));
+      else if (final || outcome.kind === 'waiting_input' || outcome.kind === 'paused') {
+        // What it changed is there when the task shows as done, unless the folders take long to read.
+        const listed = noted.then(() => endChanges(runId, { final, shared: this.overlapped.has(runId) })).catch((e) => log(`changed files: ${(e as Error).message}`));
+        await Promise.race([listed, new Promise((r) => setTimeout(r, 2500))]);
+      }
+      if (final) this.overlapped.delete(runId);
       if (lease) await deviceJson(`/api/device/runs/${runId}/finish`, outcome, { lease }).catch(() => {});
       this.active.delete(runId);
       this.state.running = this.active.size;
@@ -561,9 +617,9 @@ export class DeviceRunner {
   private approvalPrompt(id: string, req: ApprovalRequest, c: Claim, signal: AbortSignal, notifyBanner = true) {
     if (notifyBanner) {
       const title = `${c.agent.name} needs your approval`;
-      const body = `${req.title}${req.reason ? ` — ${req.reason}` : ''}`;
+      const { body, whole } = approvalNotice(req);
       if (this.onNotify) {
-        this.onNotify({ title, body, url: `/app/s/${c.run.sessionId}?approval=${id}`, urgency: 'critical', tag: `approval-${id}` });
+        this.onNotify({ title, body, url: `/app/s/${c.run.sessionId}?approval=${id}`, urgency: 'critical', tag: `approval-${id}`, approval: { id, runId: c.run.id, whole } });
       } else if (Notification.isSupported()) {
         const n = new Notification({ title, body, urgency: 'critical' });
         n.on('click', () => this.onOpenTask(c.run.sessionId));
@@ -571,6 +627,8 @@ export class DeviceRunner {
       }
     }
     if (loadPolicy().remoteApprovals) return;
+    const answered = new AbortController();
+    this.prompts.set(id, answered);
     void dialog
       .showMessageBox({
         type: 'warning',
@@ -580,10 +638,18 @@ export class DeviceRunner {
         buttons: ['Deny', 'Approve'],
         defaultId: 0,
         cancelId: 0,
-        signal,
+        signal: AbortSignal.any([signal, answered.signal]),
       })
-      .then((r) => deviceJson(`/api/device/runs/${c.run.id}/decide`, { id, approve: r.response === 1 }))
-      .catch(() => {});
+      .then((r) => (answered.signal.aborted ? undefined : deviceJson(`/api/device/runs/${c.run.id}/decide`, { id, approve: r.response === 1 })))
+      .catch(() => {})
+      .finally(() => this.prompts.delete(id));
+  }
+
+  /** Answer one of this computer's approvals from its notification. Throws when it couldn't be, with the reason. */
+  async decide(runId: string, approvalId: string, approve: boolean): Promise<void> {
+    const r = await deviceJson<{ status: string }>(`/api/device/runs/${runId}/decide`, { id: approvalId, approve });
+    this.prompts.get(approvalId)?.abort();
+    if (r.status !== (approve ? 'approved' : 'denied')) throw new Error('It was already answered, or it ran out.');
   }
 }
 

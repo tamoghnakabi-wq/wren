@@ -98,6 +98,14 @@ export const SETTINGS_INDEX: SettingsSearchItem[] = [
     keywords: 'complete finish approval permission alert toggle reply chat message quiet schedule',
   },
   {
+    id: 'morning-summary',
+    tab: 'notifications',
+    sectionId: 'morning',
+    title: 'Morning summary',
+    description: 'One message a day with what finished, what waits for you, what runs today, and how much of your plans is used.',
+    keywords: 'digest daily brief report recap overnight plan limits left hour time',
+  },
+  {
     id: 'device-link',
     tab: 'computer',
     sectionId: 'computer',
@@ -178,6 +186,7 @@ const HASH_TO_TAB: Record<string, { tab: SettingsTab; sectionId: string }> = {
   'local-model': { tab: 'models', sectionId: 'local-model' },
   models: { tab: 'models', sectionId: 'model-access' },
   notifications: { tab: 'notifications', sectionId: 'notifications' },
+  morning: { tab: 'notifications', sectionId: 'morning' },
   push: { tab: 'notifications', sectionId: 'notifications' },
   computer: { tab: 'computer', sectionId: 'computer' },
   'this-computer': { tab: 'computer', sectionId: 'computer' },

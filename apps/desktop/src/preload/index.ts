@@ -28,13 +28,26 @@ if (origin && location.origin === origin) {
     checkUpdate: () => invoke('checkUpdate'),
     installUpdate: () => invoke('installUpdate'),
     openExternal: (url: string) => invoke('openExternal', url),
-    notify: (n: { title: string; body?: string; url?: string; tag?: string }) => invoke('notify', n),
+    notify: (n: { title: string; body?: string; url?: string; tag?: string; approval?: { id: string; whole: boolean } }) => invoke('notify', n),
     testNotification: () => invoke('testNotification'),
     setBadge: (count: number) => invoke('setBadge', count),
     setTheme: (theme: string) => invoke('setTheme', theme),
+    taskChanges: (runId: string) => invoke('taskChanges', runId),
+    changeDiff: (runId: string, n: number) => invoke('changeDiff', runId, n),
+    putBack: (runId: string, ns: number[] | null, opts: { to: 'before' | 'after'; force?: boolean }) => invoke('putBack', runId, ns, { to: opts.to, force: opts.force === true }),
+    showChanged: (runId: string, n: number) => invoke('showChanged', runId, n),
+    watchedFolders: () => invoke('watchedFolders'),
+    watchFolder: (agentId: string, instructions: string) => invoke('watchFolder', agentId, instructions),
+    setWatchedFolder: (id: string, p: { instructions?: string; paused?: boolean }) => invoke('setWatchedFolder', id, { instructions: p.instructions, paused: p.paused }),
+    unwatchFolder: (id: string) => invoke('unwatchFolder', id),
     localUsage: (opts?: { refresh?: boolean }) => invoke('localUsage', { refresh: opts?.refresh === true }),
     planLimits: (opts?: { refresh?: boolean }) => invoke('planLimits', { refresh: opts?.refresh === true }),
     decideApproval: (runId: string, approvalId: string) => invoke('decideApproval', runId, approvalId),
+    onApprovalAnswer: (cb: (a: unknown) => void) => {
+      const listener = (_e: unknown, a: unknown) => cb(a);
+      ipcRenderer.on('wren:approval', listener);
+      return () => ipcRenderer.removeListener('wren:approval', listener);
+    },
     onStatus: (cb: (s: unknown) => void) => {
       const listener = (_e: unknown, s: unknown) => cb(s);
       ipcRenderer.on('wren:status', listener);

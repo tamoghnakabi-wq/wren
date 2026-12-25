@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ATTACHED_TEXT_MAX_CHARS, ATTACHED_TEXT_TOTAL_CHARS, attachedText, cachedLoader, decodeText, isTextAttachment, TEXT_FILE_MAX_BYTES, withAttachedText, type Attachment } from '../src/attachments';
+import { ATTACHED_TEXT_MAX_CHARS, ATTACHED_TEXT_TOTAL_CHARS, attachedText, cachedLoader, decodeText, DOCUMENT_MAX_BYTES, isDocumentAttachment, isTextAttachment, TEXT_FILE_MAX_BYTES, withAttachedText, type Attachment } from '../src/attachments';
 import type { MessageData, SessionEvent } from '../src/types';
 
 const enc = (t: string) => new TextEncoder().encode(t);
@@ -19,6 +19,14 @@ describe('which attachments are text', () => {
     expect(isTextAttachment(file('README', 'application/octet-stream'))).toBe(false);
   });
 
+  it('knows PDFs and Word files by type or extension, up to their own limit', () => {
+    expect(isDocumentAttachment(file('CV.pdf', 'application/octet-stream'))).toBe(true);
+    expect(isDocumentAttachment(file('CV', 'application/pdf'))).toBe(true);
+    expect(isDocumentAttachment(file('letter.docx', ''))).toBe(true);
+    expect(isDocumentAttachment(file('old.doc', 'application/msword'))).toBe(false);
+    expect(isDocumentAttachment(file('big.pdf', 'application/pdf', DOCUMENT_MAX_BYTES + 1))).toBe(false);
+  });
+
   it('reads only UTF-8 without NUL bytes, dropping a byte-order mark', () => {
     expect(decodeText(enc('﻿hé'))).toBe('hé');
     expect(decodeText(new Uint8Array([0x68, 0, 0x69]))).toBeNull();
@@ -28,14 +36,14 @@ describe('which attachments are text', () => {
 
 describe('attached text in the message the model gets', () => {
   it('adds each text file and says which files it couldn’t pass on', async () => {
-    const d = msg('Look at these', [file('a.txt', 'text/plain'), file('shot.png', 'image/png'), file('r.pdf', 'application/pdf'), file('bin.txt', 'text/plain'), file('gone.md', 'text/markdown')]).data as MessageData;
-    const load = async (id: string) => (id === 'a.txt' ? enc('alpha') : id === 'bin.txt' ? new Uint8Array([1, 0, 2]) : null);
+    const d = msg('Look at these', [file('a.txt', 'text/plain'), file('shot.png', 'image/png'), file('scan.pdf', 'application/pdf'), file('cv.pdf', 'application/pdf'), file('app.zip', 'application/zip'), file('bin.txt', 'text/plain'), file('gone.md', 'text/markdown')]).data as MessageData;
+    const load = async (id: string) => (id === 'a.txt' ? enc('alpha') : id === 'cv.pdf' ? enc('Ada') : id === 'scan.pdf' ? enc('') : id === 'bin.txt' ? new Uint8Array([1, 0, 2]) : null);
     const r = await attachedText(d, load, ATTACHED_TEXT_TOTAL_CHARS);
     expect(r.text).toBe(
-      'Look at these\n\n<attached-file name="a.txt">\nalpha\n</attached-file>\n\n' +
-        '[Wren can\'t give you the contents of: r.pdf (not a text file); bin.txt (not a text file); gone.md (it couldn’t be loaded).]',
+      'Look at these\n\n<attached-file name="a.txt">\nalpha\n</attached-file>\n\n<attached-file name="cv.pdf">\nAda\n</attached-file>\n\n' +
+        '[Wren can\'t give you the contents of: scan.pdf (no words could be read in it; it may be a scan or locked); app.zip (not a text, PDF or Word file); bin.txt (not a text file); gone.md (it couldn’t be loaded).]',
     );
-    expect(r.used).toBe(5);
+    expect(r.used).toBe(8);
   });
 
   it('cuts a message’s files at its limit and says so', async () => {

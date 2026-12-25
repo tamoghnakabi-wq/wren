@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { cleanLesson, createModelClient, DEFAULT_TOOLS, goalUpdate, LESSON_MAX_CHARS, EFFORTS, friendlyModelError, isTextAttachment, systemPrompt, withAttachedText, type AgentTools, type ImageRef, type LoopOutcome, type ModelRef, type ModelStreamEvent } from '@wren/core';
+import { cleanLesson, createModelClient, DEFAULT_TOOLS, goalUpdate, LESSON_MAX_CHARS, EFFORTS, friendlyModelError, isDocumentAttachment, isTextAttachment, systemPrompt, withAttachedText, type AgentTools, type ImageRef, type LoopOutcome, type ModelRef, type ModelStreamEvent } from '@wren/core';
 import { HttpError, requireDevice, type AuthDevice } from '@/lib/auth';
-import { attachmentLoader } from '@/lib/attachments';
+import { artifactText, attachmentLoader } from '@/lib/attachments';
 import { readArtifactBytes } from '@/lib/blob';
 import { db } from '@/lib/db';
 import { body, json, route, uuid } from '@/lib/http';
@@ -254,6 +254,11 @@ export const POST = route<Ctx>(async (req, ctx) => {
       // Bytes for model input, scoped to this run's user: images (an uploaded screenshot) and attached text files.
       const b = z.object({ id: z.string().uuid() }).parse(raw);
       const [a] = await sql`select blob_path, name, mime, size from public.artifacts where id = ${b.id} and user_id = ${run.user_id}`;
+      if (a && isDocumentAttachment({ name: a.name, mime: a.mime, size: Number(a.size) })) {
+        // A PDF or Word file goes as the words in it.
+        const text = await artifactText(b.id, a.blob_path);
+        return json(text === null ? { found: false } : { found: true, mime: 'text/plain', data: Buffer.from(text).toString('base64') });
+      }
       const usable = a && (String(a.mime).startsWith('image/') ? Number(a.size) <= 20 * 1024 * 1024 : isTextAttachment({ name: a.name, mime: a.mime, size: Number(a.size) }));
       if (!usable) return json({ found: false });
       const bytes = await readArtifactBytes(a.blob_path);

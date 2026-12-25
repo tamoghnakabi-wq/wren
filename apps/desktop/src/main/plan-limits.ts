@@ -6,7 +6,8 @@
 // - Grok Build: `grok usage --json`, which answers only while Grok's background service runs (its "daemon
 //   route"); otherwise Wren says so. Its JSON isn't documented, so it is read by common field names.
 // No prompt is sent to any of them, so nothing reaches a model and nothing counts against the limits. Only the
-// windows, the plan's name and banked resets are kept; nothing is sent to Wren's server.
+// windows, the plan's name and banked resets are kept. They go to Wren's server only for the morning summary, while the
+// user has "Include plan limits" on (runner.ts sendLimits).
 
 import { spawn } from 'node:child_process';
 import { mkdirSync } from 'node:fs';

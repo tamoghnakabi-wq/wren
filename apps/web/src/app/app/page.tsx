@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { ArrowRight, Check, KeyRound, Laptop, Sparkles, X } from 'lucide-react';
+import { ArrowRight, Check, KeyRound, Laptop, Sparkles, Sunrise, X } from 'lucide-react';
 import { Suspense, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { ApprovalCard } from '@/components/app/approval-card';
 import { Composer, FILL_EVENT } from '@/components/app/composer';
@@ -29,7 +29,9 @@ function greeting() {
 }
 
 function Home() {
-  const { agents, agentsLoading, agentsFailed, reloadAgents, approvals, active, profile, userId, devices, flags } = useApp();
+  const { agents, agentsLoading, agentsFailed, reloadAgents, approvals, active, profile, userId, devices, flags, notifications } = useApp();
+  // The morning summary, until it's opened.
+  const digest = notifications.find((n) => n.kind === 'digest' && !n.read_at);
   const router = useRouter();
   const params = useSearchParams();
   const [picked, setAgent] = useState<Agent | undefined>();
@@ -85,10 +87,19 @@ function Home() {
           {name ? `, ${name}` : ''}.
         </h1>
         <p className="mt-1 text-[15px] text-muted">{agents.length ? 'Give an agent something to do — it will keep working while you are away.' : 'Create your first agent to get started.'}</p>
+        {digest && (
+          <Link href="/app/summary" className="mt-5 flex items-center gap-3 rounded-2xl border border-border bg-surface px-4 py-3 shadow-card transition-colors hover:border-border-strong">
+            <Sunrise className="h-5 w-5 shrink-0 text-warning" aria-hidden />
+            <span className="min-w-0 flex-1 text-sm">
+              <span className="font-semibold">{digest.title}</span> <span className="text-muted">{digest.body}</span>
+            </span>
+            <ArrowRight className="h-4 w-4 shrink-0 text-faint" aria-hidden />
+          </Link>
+        )}
         <div className="mt-6">
           {agents.length ? (
             <>
-              <Composer key={linked.key} agent={agent} onAgentChange={setAgent} autoFocus={composing.times > 0 || !!linked.text} focusKey={composing.times} initialText={linked.text} onSent={(r) => router.push(`/app/s/${r.sessionId}`)} />
+              <Composer key={linked.key} agent={agent} onAgentChange={setAgent} autoFocus={composing.times > 0 || !!linked.text} focusKey={composing.times} initialText={linked.text} onSent={(r) => router.push(r.compareId ? `/app/compare/${r.compareId}` : `/app/s/${r.sessionId}`)} />
               {agent && hasModel && <Suggestions agent={agent} github={connections.rows.some((c) => c.provider === 'github')} />}
             </>
           ) : (

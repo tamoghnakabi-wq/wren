@@ -22,6 +22,8 @@ export interface NotifyInput {
   url?: string;
   sessionId?: string | null;
   tag?: string;
+  /** An approval, to answer from the notification: `whole` when it says everything, so Approve can be a button. */
+  approval?: { id: string; whole: boolean };
 }
 
 /**
@@ -103,7 +105,7 @@ export async function sendPush(n: NotifyInput): Promise<number> {
       where user_id = ${n.userId}::uuid and revoked_at is null and last_seen_at > now() - interval '3 minutes'`;
     onlinePlatforms = new Set(online.map((r) => String(r.platform)));
   }
-  const payload = JSON.stringify({ title: n.title, body: n.body ?? '', url: n.url ?? '/app', tag: n.tag ?? n.kind });
+  const payload = JSON.stringify({ title: n.title, body: n.body ?? '', url: n.url ?? '/app', tag: n.tag ?? n.kind, approval: n.approval });
   let sent = 0;
   await Promise.all(
     subs.map(async (s) => {

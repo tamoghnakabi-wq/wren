@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
-import { ArrowDown, ArrowLeft, Archive, Check, Clock, Cloud, Copy, Download, FileText, Forward, Laptop, LayoutTemplate, Maximize2, MoreHorizontal, PanelRightClose, PanelRightOpen, Pause, Pencil, Play, Quote, RotateCcw, Square, Trash2, Upload, X } from 'lucide-react';
+import { ArrowDown, ArrowLeft, Archive, Check, Clock, Cloud, Columns2, Copy, Download, FileText, Forward, Laptop, LayoutTemplate, Maximize2, MoreHorizontal, PanelRightClose, PanelRightOpen, Pause, Pencil, Play, Quote, RotateCcw, Square, Trash2, Upload, X } from 'lucide-react';
 import { Suspense, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { flushSync } from 'react-dom';
 import { AgentAvatar } from '@/components/agent-avatar';
@@ -28,7 +28,7 @@ import { messagesBefore, transcriptMarkdown } from '@/lib/client/transcript';
 import { addPending, landPending, type PendingMessage } from '@/lib/client/pending';
 import { droppedFiles, FOLDER_DROPPED } from '@/lib/client/upload';
 import { withoutFilesNote } from '@/lib/files-note';
-import { isLiveDevice, type Artifact, type EventRow, type PlanItem, type Run, type RunLive, type Session, type SessionStatus } from '@/lib/client/types';
+import { isLiveDevice, type Artifact, type EventRow, type PlanItem, type Run, type RunChanges, type RunLive, type Session, type SessionStatus } from '@/lib/client/types';
 
 /** Events per page of task history. */
 const PAGE = TASK_EVENTS_PAGE;
@@ -160,6 +160,12 @@ function SessionView() {
   const runs = useLive<Run>(q.runs);
   const live = useLive<RunLive>(q.live);
   const files = useLive<Artifact>(q.files);
+  const changesLive = useLive<RunChanges>(q.changes);
+  // Shown once a run rests: while it works, its list is still the one from before.
+  const changes = useMemo(() => {
+    const going = new Set(runs.rows.filter((r) => r.status === 'queued' || r.status === 'running').map((r) => r.id));
+    return changesLive.rows.filter((c) => !going.has(c.run_id));
+  }, [changesLive.rows, runs.rows]);
   const [panel, setPanel] = useState<'activity' | 'screen' | 'files'>('activity');
   const [handing, setHanding] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -190,6 +196,9 @@ function SessionView() {
   // A task carried on from another agent's task: link back to it.
   const handedFrom = useLive<Session>({ table: 'sessions', eq: { id: s?.handed_from ?? undefined }, enabled: !!s?.handed_from });
   const earlier = handedFrom.rows[0];
+  // The same task went to another agent too: link to the two answers side by side.
+  const compared = useLive<Session>({ table: 'sessions', eq: { compare_id: s?.compare_id ?? undefined }, enabled: !!s?.compare_id });
+  const rival = compared.rows.find((o) => o.id !== id && o.compare_id === s?.compare_id);
   const plan = useMemo(() => {
     const p = [...latestPlan.rows].sort((a, b) => b.seq - a.seq)[0];
     return (p?.data.items as PlanItem[] | undefined) ?? null;
@@ -829,6 +838,17 @@ function SessionView() {
                   </span>
                 </p>
               )}
+              {rival && (
+                <p className="mb-5 flex items-center justify-center gap-2 text-center text-[12.5px] text-muted" role="note">
+                  <Columns2 className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                  <span>
+                    {agentById(rival.agent_id)?.name ?? 'Another agent'} got this task too.{' '}
+                    <Link href={`/app/compare/${s.compare_id}`} className="font-medium text-text underline decoration-border-strong underline-offset-2 hover:decoration-text">
+                      Compare the answers
+                    </Link>
+                  </span>
+                </p>
+              )}
               {earlier && (
                 <p className="mb-5 flex items-center justify-center gap-2 text-center text-[12.5px] text-muted" role="note">
                   <Forward className="h-3.5 w-3.5 shrink-0" aria-hidden />
@@ -844,7 +864,7 @@ function SessionView() {
               {events.loading ? (
                 <TimelineSkeleton />
               ) : (
-                <Timeline events={timelineEvents} agent={agent} engineLabel={sourceInfo(run?.model?.source ?? agent?.model?.source)?.label} approvals={sessionApprovals} working={effectiveWorking} waitingFor={waitingForComputer ? (device?.name ?? 'your computer') : undefined} stoppedRuns={runs.rows.filter((r) => r.status === 'cancelled').map((r) => r.id)} endedRuns={runs.rows.filter((r) => ['completed', 'failed', 'cancelled'].includes(r.status)).map((r) => r.id)} cleaningRuns={runs.rows.filter((r) => r.cleanup_pending).map((r) => r.id)} onEditMessage={agent && !s.parent_session_id ? editMessage : undefined} onRegenerate={agent && !s.parent_session_id ? regenerateMessage : undefined} />
+                <Timeline events={timelineEvents} agent={agent} engineLabel={sourceInfo(run?.model?.source ?? agent?.model?.source)?.label} approvals={sessionApprovals} working={effectiveWorking} waitingFor={waitingForComputer ? (device?.name ?? 'your computer') : undefined} stoppedRuns={runs.rows.filter((r) => r.status === 'cancelled').map((r) => r.id)} endedRuns={runs.rows.filter((r) => ['completed', 'failed', 'cancelled'].includes(r.status)).map((r) => r.id)} cleaningRuns={runs.rows.filter((r) => r.cleanup_pending).map((r) => r.id)} changes={changes} devices={devices} onEditMessage={agent && !s.parent_session_id ? editMessage : undefined} onRegenerate={agent && !s.parent_session_id ? regenerateMessage : undefined} />
               )}
               {run?.status === 'failed' && run.error && !events.rows.some((e) => e.type === 'status' && e.data.text === run.error) && <p className="mt-4 text-center text-sm text-danger">{run.error}</p>}
             </div>

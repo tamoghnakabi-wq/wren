@@ -280,6 +280,16 @@ export function Dialog({ open, onClose, title, children, footer, wide, busy }: {
 // ---------------------------------------------------------------- Tabs
 
 export function Tabs<T extends string>({ value, onChange, items, className }: { value: T; onChange: (v: T) => void; items: { value: T; label: ReactNode }[]; className?: string }) {
+  // On a phone the row is wider than the screen: the selected tab is brought into view (sideways only, never the page).
+  const row = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = row.current;
+    const tab = el?.querySelector<HTMLElement>(`[data-tab="${value}"]`);
+    if (!el || !tab || el.scrollWidth <= el.clientWidth) return;
+    const r = tab.getBoundingClientRect();
+    const box = el.getBoundingClientRect();
+    if (r.left < box.left || r.right > box.right) el.scrollLeft += r.left - box.left - (box.width - r.width) / 2;
+  }, [value]);
   // Arrow keys move between tabs (only the selected one is in the Tab order).
   const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     const i = items.findIndex((it) => it.value === value);
@@ -291,7 +301,7 @@ export function Tabs<T extends string>({ value, onChange, items, className }: { 
     (e.currentTarget.querySelector(`[data-tab="${it.value}"]`) as HTMLElement | null)?.focus();
   };
   return (
-    <div className={cx('flex gap-1 overflow-x-auto border-b border-border scrollbar-thin', className)} role="tablist" onKeyDown={onKeyDown}>
+    <div ref={row} className={cx('flex gap-1 overflow-x-auto border-b border-border scrollbar-thin', className)} role="tablist" onKeyDown={onKeyDown}>
       {items.map((it) => (
         <button
           key={it.value}

@@ -2,7 +2,7 @@ import type { NextConfig } from 'next';
 
 const nextConfig: NextConfig = {
   transpilePackages: ['@wren/core'],
-  serverExternalPackages: ['web-push'],
+  serverExternalPackages: ['web-push', 'unpdf'],
   poweredByHeader: false,
   outputFileTracingIncludes: {
     '/api/releases': ['../../releases/*.md'],

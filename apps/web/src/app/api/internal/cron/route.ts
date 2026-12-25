@@ -5,6 +5,7 @@ import { env } from '@/lib/env';
 import { json, route } from '@/lib/http';
 import { notifyUser } from '@/lib/notify';
 import { runCleanups } from '@/lib/cleanup';
+import { sendDigests } from '@/lib/digest';
 import { endOrphanedRuns, revokeUnclaimedDevices } from '@/lib/devices';
 import { checkInGoals } from '@/lib/goals';
 import { cleanUpCloudRun, endRemovedAgentRuns, kickRun, kickTick, resumeLimitedRuns, startTask, taskTx, tidyAsks } from '@/lib/runs';
@@ -14,7 +15,7 @@ import { nextRunAfter } from '@/lib/schedules';
 //  1. re-kick cloud runs whose tick died (lease expired) or whose retry is due, and carry on tasks that
 //     were paused by a usage limit once it has reset
 //  2. start due scheduled tasks
-//  3. expire stale approvals and tell the user
+//  3. expire stale approvals and tell the user, and send morning summaries whose hour has come
 //  4. unlink computers that never checked in with the sign-in they were handed (W-151), end the tasks
 //     of computers that were unlinked (W-147) and what removed agents left unfinished (W-163)
 //  5. finish cleaning up ended cloud runs whose commands weren't confirmed stopped
@@ -38,7 +39,7 @@ export const POST = route(async (req) => {
   const until = Date.now() + DEADLINE_MS;
   const left = () => until - Date.now();
   const sql = db();
-  const report = { kicked: 0, limits: 0, scheduled: 0, goals: 0, goalsPaused: 0, secrets: 0, expired: 0, cleaned: 0, orphaned: 0, unclaimed: 0, deleted: 0, removed: 0, asks: { woken: 0, stopped: 0 }, errors: [] as string[], skipped: [] as string[], late: [] as string[] };
+  const report = { kicked: 0, limits: 0, scheduled: 0, goals: 0, goalsPaused: 0, digests: 0, secrets: 0, expired: 0, cleaned: 0, orphaned: 0, unclaimed: 0, deleted: 0, removed: 0, asks: { woken: 0, stopped: 0 }, errors: [] as string[], skipped: [] as string[], late: [] as string[] };
   /** Wait for `work` at most `ms`, and never past the deadline: false if it was still going. */
   const inTime = async (work: Promise<unknown>, ms = Infinity): Promise<boolean> => {
     let timer: NodeJS.Timeout | undefined;
@@ -132,6 +133,11 @@ export const POST = route(async (req) => {
     const r = await checkInGoals(until);
     report.goals = r.started;
     report.goalsPaused = r.failed;
+  });
+
+  await stage('digests', async () => {
+    // Morning summaries whose hour has come.
+    report.digests = await sendDigests(until);
   });
 
   await stage('secrets', async () => {

@@ -20,11 +20,15 @@ export async function* exportJson(userId: string): AsyncGenerator<string> {
   yield field('alwaysAllowed', await sql`select id, agent_id, tool, label, uses, last_used_at, created_at from public.approval_rules where user_id = ${userId} order by created_at`);
   yield field('goals', await sql`select id, agent_id, session_id, title, details, steps, status, check_in, next_check_in, last_check_in, note, created_at, updated_at from public.goals where user_id = ${userId} order by created_at`);
   yield field('schedules', await sql`select id, agent_id, name, prompt, cron, run_at, timezone, enabled, next_run_at, last_run_at, source_session_id, created_at from public.schedules where user_id = ${userId} order by created_at`);
+  yield field('startLinks', await sql`select id, agent_id, name, instructions, paused, uses, last_used_at, created_at from public.start_links where user_id = ${userId} order by created_at`);
+  yield field('pinnedFiles', await sql`select agent_id, artifact_id, created_at from public.agent_files where user_id = ${userId} order by created_at`);
+  yield field('morningSummaries', await sql`select day, since, data, created_at from public.digests where user_id = ${userId} order by day`);
   yield field('connections', await sql`select id, kind, provider, label, status, created_at from public.connections where user_id = ${userId} order by created_at`);
   yield field('computers', await sql`select id, name, platform, arch, app_version, last_seen_at, created_at, revoked_at from public.devices where user_id = ${userId} order by created_at`);
-  yield field('tasks', await sql`select id, agent_id, title, status, runtime, archived_at, parent_session_id, handed_from, created_at, last_event_at from public.sessions where user_id = ${userId} order by created_at`);
+  yield field('tasks', await sql`select id, agent_id, title, status, runtime, archived_at, parent_session_id, handed_from, compare_id, created_at, last_event_at from public.sessions where user_id = ${userId} order by created_at`);
   yield field('approvals', await sql`select id, agent_id, session_id, tool, title, detail, risk, status, decided_at, decided_via, note, created_at from public.approvals where user_id = ${userId} order by created_at`);
   yield field('files', await sql`select id, agent_id, session_id, name, mime, size, kind, source, created_at from public.artifacts where user_id = ${userId} order by created_at`);
+  yield field('fileChanges', await sql`select * from public.run_changes where user_id = ${userId} order by created_at`);
   yield field('usage', await sql`select agent_id, source, model, input_tokens, output_tokens, cached_tokens, created_at from public.usage_records where user_id = ${userId} order by created_at`);
   // What was said and done in every task, in pages (the largest part by far).
   yield ',"events":[';

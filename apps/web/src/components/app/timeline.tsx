@@ -1,15 +1,16 @@
 'use client';
 
-import { AlertTriangle, ArrowDownUp, Bell, NotebookPen, Target, Brain, CalendarClock, Camera, Check, ChevronRight, CircleHelp, CircleX, Code2, Copy, Download, ExternalLink, Eye, EyeOff, FileText, FolderTree, Globe, Hand, Info, KeyRound, Keyboard, LayoutTemplate, ListChecks, Loader2, MessagesSquare, Monitor, MousePointerClick, Pencil, Plug, RotateCcw, Search, Share2, Terminal, Undo2, X } from 'lucide-react';
+import { AlertTriangle, ArrowDownUp, Bell, NotebookPen, Target, Brain, CalendarClock, Camera, Check, ChevronRight, CircleHelp, CircleX, Code2, Copy, Download, ExternalLink, Eye, EyeOff, FileText, FolderTree, Globe, Hand, Info, KeyRound, Keyboard, LayoutTemplate, ListChecks, Loader2, MessagesSquare, Monitor, MousePointerClick, Pencil, Pin, Plug, RotateCcw, Search, Share2, Terminal, Undo2, X } from 'lucide-react';
 import Link from 'next/link';
 import { GithubMark as Github } from '../brand';
 import { createContext, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { Approval, EventRow, PlanItem } from '@/lib/client/types';
+import type { Approval, Device, EventRow, PlanItem, RunChanges } from '@/lib/client/types';
 import { AgentAvatar } from '../agent-avatar';
 import { Markdown } from '../markdown';
 import { api } from '@/lib/client/api';
 import { Button, cx, formatBytes, useToast } from '../ui';
 import { ApprovalCard } from './approval-card';
+import { ChangesCard } from './changes-card';
 import { PageCard } from './page-frame';
 import { CodeText } from '@/components/app/code-text';
 import { ANSWER_EVENT, type AnswerDetail } from './composer-events';
@@ -78,12 +79,12 @@ type Item =
   | { kind: 'tools'; tools: EventRow[] }
   | { kind: 'status'; ev: EventRow }
   | { kind: 'plan'; ev: EventRow }
-  | { kind: 'stopped'; runId: string };
+  | { kind: 'stopped'; runId: string }
+  | { kind: 'changes'; row: RunChanges };
 
 const itemRuns = (it: Item): (string | null | undefined)[] =>
-  it.kind === 'tools' ? it.tools.map((t) => t.run_id) : it.kind === 'assistant' ? [it.ev.run_id, ...it.tools.map((t) => t.run_id)] : it.kind === 'stopped' ? [] : [it.ev.run_id];
+  it.kind === 'tools' ? it.tools.map((t) => t.run_id) : it.kind === 'assistant' ? [it.ev.run_id, ...it.tools.map((t) => t.run_id)] : it.kind === 'stopped' || it.kind === 'changes' ? [] : [it.ev.run_id];
 
-/** After the last thing a stopped run did, a line says it was stopped. */
 /**
  * Runs that have ended, and whether their cleanup is still pending. A step of theirs still marked running
  * never reported how it went (a crash, or history an engine replayed): it shows "Didn't finish" rather than
@@ -94,17 +95,22 @@ const EndedRuns = createContext<Map<string, 'ended' | 'stopping'>>(new Map());
 const EngineLabel = createContext<string>('the CLI');
 const OpenLightbox = createContext<((img: LightboxImage) => void) | null>(null);
 
-function markStopped(items: Item[], stopped: Set<string>): Item[] {
-  if (!stopped.size) return items;
+/** Each run's own closing item, after the last thing it did. */
+function afterRuns(items: Item[], closing: Map<string, Item>): Item[] {
+  if (!closing.size) return items;
   const lastIndex = new Map<string, number>();
-  items.forEach((it, i) => itemRuns(it).forEach((r) => r && stopped.has(r) && lastIndex.set(r, i)));
+  items.forEach((it, i) => itemRuns(it).forEach((r) => r && closing.has(r) && lastIndex.set(r, i)));
   const out: Item[] = [];
   items.forEach((it, i) => {
     out.push(it);
-    for (const [run, at] of lastIndex) if (at === i) out.push({ kind: 'stopped', runId: run });
+    for (const [run, at] of lastIndex) if (at === i) out.push(closing.get(run)!);
   });
   return out;
 }
+
+/** What a run changed on the computer follows its last step; a line saying it was stopped goes between them. */
+export const closeRuns = (items: Item[], stopped: string[], changes: RunChanges[]): Item[] =>
+  afterRuns(afterRuns(items, new Map(changes.map((row) => [row.run_id, { kind: 'changes', row }]))), new Map(stopped.map((runId) => [runId, { kind: 'stopped', runId }])));
 
 function group(events: EventRow[]): Item[] {
   const items: Item[] = [];
@@ -163,7 +169,7 @@ function findRegenerateTarget(items: Item[]): { assistantId: string; seq: number
   return null;
 }
 
-export function Timeline({ events, agent, engineLabel, approvals, working, waitingFor, stoppedRuns, endedRuns, cleaningRuns, onEditMessage, onRegenerate }: { events: EventRow[]; agent?: { name: string; icon: string; color: string }; engineLabel?: string; approvals: Approval[]; working: boolean; /** The (offline) computer a queued task waits for. */ waitingFor?: string; stoppedRuns?: string[]; endedRuns?: string[]; /** Ended runs whose commands aren't confirmed stopped yet. */ cleaningRuns?: string[]; onEditMessage?: (seq: number, text: string) => Promise<void>; onRegenerate?: (seq: number, text: string) => Promise<void> }) {
+export function Timeline({ events, agent, engineLabel, approvals, changes, devices, working, waitingFor, stoppedRuns, endedRuns, cleaningRuns, onEditMessage, onRegenerate }: { events: EventRow[]; agent?: { name: string; icon: string; color: string }; engineLabel?: string; approvals: Approval[]; working: boolean; /** The (offline) computer a queued task waits for. */ waitingFor?: string; stoppedRuns?: string[]; endedRuns?: string[]; /** Ended runs whose commands aren't confirmed stopped yet. */ cleaningRuns?: string[]; /** What ended runs changed on a computer. */ changes?: RunChanges[]; devices?: Device[]; onEditMessage?: (seq: number, text: string) => Promise<void>; onRegenerate?: (seq: number, text: string) => Promise<void> }) {
   const stoppedKey = (stoppedRuns ?? []).join(',');
   const endedKey = (endedRuns ?? []).join(',');
   const cleaningKey = (cleaningRuns ?? []).join(',');
@@ -171,7 +177,7 @@ export function Timeline({ events, agent, engineLabel, approvals, working, waiti
     const cleaning = new Set(cleaningKey ? cleaningKey.split(',') : []);
     return new Map((endedKey ? endedKey.split(',') : []).map((id) => [id, cleaning.has(id) ? ('stopping' as const) : ('ended' as const)]));
   }, [endedKey, cleaningKey]);
-  const items = useMemo(() => markStopped(group(events), new Set(stoppedKey ? stoppedKey.split(',') : [])), [events, stoppedKey]);
+  const items = useMemo(() => closeRuns(group(events), stoppedKey ? stoppedKey.split(',') : [], changes ?? []), [events, stoppedKey, changes]);
   const lastVisible = useMemo(() => lastVisibleEvent(events), [events]);
   const mode = useMemo(() => thinkingMode(events, { working, ended }), [events, working, ended]);
   const [settledId, setSettledId] = useState<string | null>(null);
@@ -243,6 +249,12 @@ export function Timeline({ events, agent, engineLabel, approvals, working, waiti
             return <StatusLine key={it.ev.id} ev={it.ev} />;
           case 'plan':
             return null;
+          case 'changes':
+            return (
+              <div key={`changes-${it.row.run_id}`} className="-mt-3 sm:pl-11">
+                <ChangesCard row={it.row} deviceName={devices?.find((d) => d.id === it.row.device_id)?.name} busy={working} />
+              </div>
+            );
           case 'stopped':
             return (
               <div key={`stopped-${it.runId}`} className="flex items-center gap-3 text-[12.5px] text-faint" role="note">
@@ -352,7 +364,9 @@ function UserBubble({
   const toast = useToast();
   const openLightbox = useContext(OpenLightbox);
   const text = withoutFilesNote(String(ev.data.text ?? ''));
-  const atts = ((ev.data.attachments as { artifactId: string; name: string; mime: string; size: number }[] | undefined) ?? []).filter((a) => isUuid(a.artifactId));
+  const given = ((ev.data.attachments as { artifactId: string; name: string; mime: string; size: number; pinned?: boolean }[] | undefined) ?? []).filter((a) => isUuid(a.artifactId));
+  const atts = given.filter((a) => !a.pinned);
+  const always = given.filter((a) => a.pinned);
   const answered = !!ev.data.answersCallId;
   const pending = ev.status === 'sending' || ev.data.pending === true;
   const edited = ev.data.edited === true;
@@ -472,6 +486,18 @@ function UserBubble({
                   ),
                 )}
               </div>
+            )}
+            {always.length > 0 && (
+              <p className="mt-1.5 flex max-w-full flex-wrap items-center justify-end gap-x-1.5 text-right text-[12px] text-faint">
+                <Pin className="h-3 w-3 shrink-0" aria-hidden />
+                <span>Also has</span>
+                {always.map((a, i) => (
+                  <a key={a.artifactId} href={`/api/files/${a.artifactId}?download`} className="max-w-[200px] truncate underline decoration-border-strong underline-offset-2 hover:text-text">
+                    {a.name}
+                    {i < always.length - 1 ? ',' : ''}
+                  </a>
+                ))}
+              </p>
             )}
             <div className="mt-1 flex items-center justify-end gap-0.5 text-[11.5px] text-faint">
               {pending ? (

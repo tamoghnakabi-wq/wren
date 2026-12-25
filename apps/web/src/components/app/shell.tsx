@@ -73,7 +73,7 @@ export function Shell({ children }: { children: ReactNode }) {
     setDrawerFor(pathname);
     setDrawer(false);
   }
-  const fullBleed = pathname.startsWith('/app/s/') || pathname.startsWith('/app/page/');
+  const fullBleed = pathname.startsWith('/app/s/') || pathname.startsWith('/app/page/') || pathname.startsWith('/app/compare/');
   const closeDrawer = useCallback(() => setDrawer(false), []);
   const [palette, setPalette] = useState(false);
   const closePalette = useCallback(() => setPalette(false), []);
@@ -117,11 +117,15 @@ export function Shell({ children }: { children: ReactNode }) {
       label = named || match?.title || 'Task';
     } else if (pathname.startsWith('/app/page/')) {
       label = named || 'Page';
+    } else if (pathname.startsWith('/app/compare/')) {
+      label = named || 'Two answers';
     } else if (pathname.startsWith('/app/agents/')) {
       const aid = pathname.slice('/app/agents/'.length).split('/')[0];
       label = aid === 'new' ? 'New agent' : agents.find((a) => a.id === aid)?.name || 'Agent';
     } else if (pathname.startsWith('/app/tasks')) {
       label = 'Tasks';
+    } else if (pathname.startsWith('/app/summary')) {
+      label = 'Morning summary';
     } else {
       const nav = NAV.find((n) => (n.exact ? pathname === n.href : pathname.startsWith(n.href)));
       label = nav && nav.href !== '/app' ? nav.label : '';
@@ -171,6 +175,7 @@ export function Shell({ children }: { children: ReactNode }) {
       </a>
       <aside className="wren-sidebar sticky top-0 z-20 hidden h-dvh w-[264px] shrink-0 flex-col border-r border-border bg-bg-subtle/60 pt-[var(--wren-titlebar)] transition-[width] duration-200 ease-out motion-reduce:transition-none lg:flex rail:w-[68px]">
         <SidebarContent collapsible />
+        <RailTips />
       </aside>
 
       {drawer && <Drawer onClose={closeDrawer} />}
@@ -332,11 +337,43 @@ function Drawer({ onClose }: { onClose: () => void }) {
   );
 }
 
-/** Label shown beside a rail icon on hover or keyboard focus (only while the sidebar is a rail). */
-function RailTip({ children }: { children: ReactNode }) {
+/**
+ * The label beside a rail icon on hover or keyboard focus: whatever has `data-tip`, only while the sidebar is a
+ * rail. One label placed over the page, because the rail's middle scrolls and would cut off one drawn inside it.
+ */
+function RailTips() {
+  const collapsed = usePaneCollapsed('sidebar');
+  const anchor = useRef<HTMLSpanElement>(null);
+  const [tip, setTip] = useState<{ text: string; top: number; left: number } | null>(null);
+  useEffect(() => {
+    const bar = anchor.current?.closest('aside');
+    if (!bar || !collapsed) return;
+    const show = (e: Event) => {
+      const el = (e.target as Element).closest<HTMLElement>('[data-tip]');
+      if (!el || (e.type === 'focusin' && !el.matches(':focus-visible'))) return setTip(null);
+      const r = el.getBoundingClientRect();
+      setTip({ text: el.dataset.tip!, top: r.top + r.height / 2, left: bar.getBoundingClientRect().right + 8 });
+    };
+    const hide = () => setTip(null);
+    const showOn = ['pointerover', 'focusin'] as const;
+    const hideOn = ['pointerleave', 'focusout', 'pointerdown'] as const;
+    for (const t of showOn) bar.addEventListener(t, show);
+    for (const t of hideOn) bar.addEventListener(t, hide);
+    bar.addEventListener('scroll', hide, true); // the middle's own scrolling doesn't bubble
+    return () => {
+      for (const t of showOn) bar.removeEventListener(t, show);
+      for (const t of hideOn) bar.removeEventListener(t, hide);
+      bar.removeEventListener('scroll', hide, true);
+      setTip(null);
+    };
+  }, [collapsed]);
   return (
-    <span aria-hidden className="pointer-events-none absolute top-1/2 left-full z-50 ml-3 hidden -translate-y-1/2 rounded-md bg-primary px-2 py-1 text-[12px] font-medium whitespace-nowrap text-primary-fg opacity-0 shadow-pop transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100 rail:block">
-      {children}
+    <span ref={anchor} aria-hidden>
+      {tip && (
+        <span className="fade-in pointer-events-none fixed z-50 -translate-y-1/2 rounded-md bg-primary px-2 py-1 text-[12px] font-medium whitespace-nowrap text-primary-fg shadow-pop" style={{ top: tip.top, left: tip.left }}>
+          {tip.text}
+        </span>
+      )}
     </span>
   );
 }
@@ -360,8 +397,9 @@ function SidebarToggle() {
       onClick={() => togglePane('sidebar')}
       aria-label={label}
       aria-expanded={!collapsed}
-      title={`${label} (${mac ? '⌘' : 'Ctrl+'}\\)`}
-      className="group relative flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-faint transition-colors hover:bg-surface hover:text-text"
+      title={collapsed ? undefined : `${label} (${mac ? '⌘' : 'Ctrl+'}\\)`}
+      data-tip={`${label} (${mac ? '⌘' : 'Ctrl+'}\\)`}
+      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-faint transition-colors hover:bg-surface hover:text-text"
     >
       <PanelLeftClose className="h-4 w-4 rail:hidden" aria-hidden />
       <PanelLeftOpen className="hidden h-4 w-4 rail:block" aria-hidden />
@@ -377,12 +415,12 @@ function SearchButton() {
       type="button"
       onClick={openPalette}
       aria-keyshortcuts={mac ? 'Meta+K' : 'Control+K'}
-      className="group relative mt-2 flex h-9 w-full items-center gap-3 rounded-lg border border-border bg-surface/60 px-3 text-sm text-muted transition-colors hover:bg-surface hover:text-text rail:mx-auto rail:h-10 rail:w-10 rail:justify-center rail:px-0"
+      data-tip={`Search (${mac ? '⌘K' : 'Ctrl K'})`}
+      className="mt-2 flex h-9 w-full items-center gap-3 rounded-lg border border-border bg-surface/60 px-3 text-sm text-muted transition-colors hover:bg-surface hover:text-text rail:mx-auto rail:h-10 rail:w-10 rail:justify-center rail:px-0"
     >
       <Search className="h-4 w-4 shrink-0" aria-hidden />
       <span className="flex-1 text-left rail:sr-only">Search</span>
       <kbd className="font-sans text-[11px] text-faint rail:hidden">{mac ? '⌘K' : 'Ctrl K'}</kbd>
-      <RailTip>Search</RailTip>
     </button>
   );
 }
@@ -393,6 +431,7 @@ function SidebarContent({ collapsible = false }: { collapsible?: boolean }) {
   const { agents, agentsLoading, active, approvals, devices, desktop: deskStatus, email, profile } = useApp();
   const inbox = useInboxCount();
   const hasWhatsNew = useHasWhatsNew();
+  const rail = usePaneCollapsed('sidebar') && collapsible;
   const asked = new Set(approvals.map((a) => a.session_id));
   const liveAgents = new Map<string, 'waiting' | 'running'>();
   for (const s of active) {
@@ -413,94 +452,101 @@ function SidebarContent({ collapsible = false }: { collapsible?: boolean }) {
         {collapsible && <SidebarToggle />}
       </div>
       <div className="px-3 rail:px-0">
-        <Link href="/app?compose=1" prefetch aria-label="New task" className="group relative flex h-10 items-center justify-center gap-2 rounded-xl bg-primary text-sm font-medium text-primary-fg shadow-sm transition hover:opacity-90 rail:mx-auto rail:w-10">
+        <Link href="/app?compose=1" prefetch aria-label="New task" data-tip="New task" className="flex h-10 items-center justify-center gap-2 rounded-xl bg-primary text-sm font-medium text-primary-fg shadow-sm transition hover:opacity-90 rail:mx-auto rail:w-10">
           <Plus className="h-4 w-4 shrink-0" aria-hidden /> <span className="rail:sr-only">New task</span>
-          <RailTip>New task</RailTip>
         </Link>
         <SearchButton />
       </div>
-      <nav className="mt-3 space-y-0.5 px-3 rail:px-2.5" aria-label="Main">
-        {NAV.map((n) => {
-          const on = n.exact ? pathname === n.href : pathname.startsWith(n.href);
-          return (
-            <Link
-              key={n.href}
-              href={n.href}
-              // Prefetched whole (page and its code), not just the layout: every app page is dynamic, and
-              // without this a click waited for the server twice (the page, then its code) before anything moved.
-              prefetch
-              aria-current={on ? 'page' : undefined}
-              className={cx('group relative flex h-9 items-center gap-3 rounded-lg px-3 text-sm transition-colors rail:justify-center rail:px-0', on ? 'bg-surface font-medium text-text shadow-sm' : 'text-muted hover:bg-surface/70 hover:text-text')}
-            >
-              <n.icon className="h-4 w-4 shrink-0" aria-hidden />
-              <span className="flex-1 rail:sr-only">{n.label}</span>
-              {n.badge && inbox > 0 && (
-                <span className="rounded-full bg-brand-solid px-1.5 text-[11px] font-semibold text-brand-fg tabular-nums rail:absolute rail:top-0.5 rail:right-1 rail:px-1 rail:text-[9.5px] rail:leading-[14px]" aria-label={`${inbox} new`}>
-                  {badge(inbox)}
-                </span>
-              )}
-              <RailTip>{n.label}</RailTip>
-            </Link>
-          );
-        })}
-      </nav>
-      <ActiveTasks pathname={pathname} />
-      <div className="mt-6 flex items-center justify-between px-6 text-[13px] font-semibold text-muted rail:mt-4 rail:justify-center rail:border-t rail:border-border rail:px-0 rail:pt-4">
-        <span className="rail:sr-only">Agents</span>
-        <Link href="/app/agents/new" className="group relative rounded p-0.5 transition-colors hover:bg-surface hover:text-text rail:p-1.5" aria-label="New agent">
-          <Plus className="h-3.5 w-3.5" aria-hidden />
-          <RailTip>New agent</RailTip>
-        </Link>
-      </div>
-      <div className="mt-1.5 flex-1 space-y-0.5 overflow-y-auto px-3 scrollbar-thin rail:px-2.5">
-        {agents.map((a) => (
-          <Link
-            key={a.id}
-            href={`/app/agents/${a.id}`}
-            prefetch
-            aria-current={pathname === `/app/agents/${a.id}` ? 'page' : undefined}
-            title={collapsible ? a.name : undefined}
-            className={cx('flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm transition-colors rail:justify-center rail:px-0', pathname === `/app/agents/${a.id}` ? 'bg-surface font-medium shadow-sm' : 'text-muted hover:bg-surface/70 hover:text-text')}
-          >
-            <AgentAvatar icon={a.icon} color={a.color} size={24} live={liveAgents.get(a.id) ?? null} seed={a.id} />
-            <span className="truncate rail:sr-only">{a.name}</span>
+      {/* The menu, the active tasks and the agents scroll together: when each had its own room, a short window (or a
+          few active tasks) left the agents a sliver of theirs. The edges fade while there is more that way. */}
+      <div className="scroll-fade mt-1 min-h-0 flex-1 overflow-y-auto py-2 scrollbar-thin rail:scrollbar-none">
+        <nav className="space-y-0.5 px-3 rail:px-2.5" aria-label="Main">
+          {NAV.map((n) => {
+            const on = n.exact ? pathname === n.href : pathname.startsWith(n.href);
+            return (
+              <Link
+                key={n.href}
+                href={n.href}
+                // Prefetched whole (page and its code), not just the layout: every app page is dynamic, and
+                // without this a click waited for the server twice (the page, then its code) before anything moved.
+                prefetch
+                aria-current={on ? 'page' : undefined}
+                data-tip={n.label}
+                className={cx('relative flex h-9 items-center gap-3 rounded-lg px-3 text-sm transition-colors rail:h-8 rail:justify-center rail:px-0 rail:[@media(max-height:760px)]:h-7', on ? 'bg-surface font-medium text-text shadow-sm' : 'text-muted hover:bg-surface/70 hover:text-text')}
+              >
+                <n.icon className="h-4 w-4 shrink-0" aria-hidden />
+                <span className="flex-1 rail:sr-only">{n.label}</span>
+                {n.badge && inbox > 0 && (
+                  <span className="rounded-full bg-brand-solid px-1.5 text-[11px] font-semibold text-brand-fg tabular-nums rail:absolute rail:top-0.5 rail:right-1 rail:px-1 rail:text-[9.5px] rail:leading-[14px]" aria-label={`${inbox} new`}>
+                    {badge(inbox)}
+                  </span>
+                )}
+              </Link>
+            );
+          })}
+        </nav>
+        <ActiveTasks pathname={pathname} />
+        <div className="mt-6 flex items-center justify-between px-6 text-[13px] font-semibold text-muted rail:mx-2.5 rail:mt-2.5 rail:border-t rail:border-border rail:px-0 rail:pt-2.5">
+          <span className="rail:sr-only">Agents</span>
+          <Link href="/app/agents/new" className="rounded p-0.5 transition-colors hover:bg-surface hover:text-text rail:hidden" aria-label="New agent">
+            <Plus className="h-3.5 w-3.5" aria-hidden />
           </Link>
-        ))}
-        {!agents.length && !agentsLoading && <p className="px-3 py-1 text-[13px] text-faint rail:sr-only">No agents yet.</p>}
+        </div>
+        <div className="mt-1.5 space-y-0.5 px-3 rail:mt-0 rail:px-2.5">
+          {agents.map((a) => (
+            <Link
+              key={a.id}
+              href={`/app/agents/${a.id}`}
+              prefetch
+              aria-current={pathname === `/app/agents/${a.id}` ? 'page' : undefined}
+              data-tip={a.name}
+              title={collapsible && !rail ? a.name : undefined}
+              className={cx('flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm transition-colors rail:justify-center rail:px-0', pathname === `/app/agents/${a.id}` ? 'bg-surface font-medium shadow-sm' : 'text-muted hover:bg-surface/70 hover:text-text')}
+            >
+              <AgentAvatar icon={a.icon} color={a.color} size={24} live={liveAgents.get(a.id) ?? null} seed={a.id} />
+              <span className="truncate rail:sr-only">{a.name}</span>
+            </Link>
+          ))}
+          {!agents.length && !agentsLoading && <p className="px-3 py-1 text-[13px] text-faint rail:sr-only">No agents yet.</p>}
+          {/* On the rail the agents themselves come first, and adding one after them. */}
+          <Link href="/app/agents/new" data-tip="New agent" className="hidden h-8 items-center justify-center rounded-lg text-faint transition-colors hover:bg-surface/70 hover:text-text rail:flex" aria-label="New agent">
+            <Plus className="h-3.5 w-3.5" aria-hidden />
+          </Link>
+        </div>
       </div>
       <div className="border-t border-border p-3 rail:px-2.5">
         {deskStatus?.update?.ready && (
           <Link
             href="/app/settings#updates"
             onClick={notifySettingsLocation}
-            className="group relative mb-1.5 flex w-full items-center gap-2 rounded-lg bg-brand-soft/80 px-2.5 py-1.5 text-[13px] font-medium text-brand transition-colors hover:bg-brand-soft rail:justify-center rail:px-0"
+            data-tip={`Update ${deskStatus.update.version} ready`}
+            className="mb-1.5 flex w-full items-center gap-2 rounded-lg bg-brand-soft/80 px-2.5 py-1.5 text-[13px] font-medium text-brand transition-colors hover:bg-brand-soft rail:justify-center rail:px-0"
           >
             <ArrowDownToLine className="h-4 w-4 shrink-0" aria-hidden />
             <span className="flex-1 truncate text-left rail:sr-only">Update {deskStatus.update.version} ready</span>
-            <RailTip>Update {deskStatus.update.version} ready</RailTip>
           </Link>
         )}
         <button
           type="button"
           onClick={openWhatsNew}
-          className="group relative mb-1.5 flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[13px] text-muted transition-colors hover:bg-surface/70 hover:text-text rail:justify-center rail:px-0"
+          data-tip="What’s new"
+          className="relative mb-1.5 flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[13px] text-muted transition-colors hover:bg-surface/70 hover:text-text rail:justify-center rail:px-0"
         >
           <Sparkles className="h-4 w-4 shrink-0" aria-hidden />
           <span className="flex-1 truncate text-left rail:sr-only">What’s new</span>
           {hasWhatsNew && (
             <span className="h-2 w-2 shrink-0 rounded-full bg-brand-solid rail:absolute rail:top-1 rail:right-3" aria-label="New update notes" />
           )}
-          <RailTip>What’s new</RailTip>
         </button>
         {devices.length > 0 && (
-          <Link href="/app/connections#devices" title={collapsible ? deviceLabel : undefined} className="mb-2 flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[13px] text-muted transition-colors hover:bg-surface/70 rail:relative rail:justify-center rail:px-0">
+          <Link href="/app/connections#devices" data-tip={deviceLabel} title={collapsible && !rail ? deviceLabel : undefined} className="mb-2 flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[13px] text-muted transition-colors hover:bg-surface/70 rail:relative rail:justify-center rail:px-0">
             <Monitor className="h-4 w-4 shrink-0" aria-hidden />
             <span className="flex-1 truncate rail:sr-only">{deviceLabel}</span>
             <span className={cx('h-2 w-2 shrink-0 rounded-full rail:absolute rail:top-1 rail:right-3', online.length ? 'bg-success' : 'bg-border-strong')} aria-hidden />
           </Link>
         )}
         <div className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 rail:flex-col rail:px-0">
-          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-surface text-xs font-semibold shadow-sm" title={collapsible ? email : undefined}>
+          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-surface text-xs font-semibold shadow-sm" data-tip={email} title={collapsible && !rail ? email : undefined}>
             {(profile?.display_name ?? email ?? '?').slice(0, 1).toUpperCase()}
           </span>
           <span className="min-w-0 flex-1 truncate text-[13px] text-muted rail:sr-only">{email}</span>
@@ -511,9 +557,10 @@ function SidebarContent({ collapsible = false }: { collapsible?: boolean }) {
               router.replace('/login');
               router.refresh();
             }}
+            data-tip="Sign out"
             className="rounded-md p-1 text-faint transition-colors hover:bg-surface hover:text-text"
             aria-label="Sign out"
-            title="Sign out"
+            title={rail ? undefined : 'Sign out'}
           >
             <LogOut className="h-4 w-4" aria-hidden />
           </button>

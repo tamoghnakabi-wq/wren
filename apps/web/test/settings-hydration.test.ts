@@ -24,6 +24,7 @@ vi.mock('@/lib/client/api', () => ({ api: async () => ({}) }));
 vi.mock('@/lib/client/supabase', () => ({ supabase: () => ({ auth: {} }) }));
 vi.mock('@/lib/client/desktop', () => import('../src/lib/client/desktop'));
 vi.mock('@/lib/client/settings-sections', () => import('../src/lib/client/settings-sections'));
+vi.mock('@/lib/digest-text', () => import('../src/lib/digest-text'));
 vi.mock('@/components/ui', () => import('../src/components/ui'));
 vi.mock('@/lib/cx', () => import('../src/lib/cx'));
 

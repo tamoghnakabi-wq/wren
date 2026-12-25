@@ -1,4 +1,4 @@
-import { approvalRule, PLAYBOOK_MAX_CHARS, pageFileName, type GoalUpdate, type TaskSecret, type AgentAnswer, type ApprovalRequest, type ApprovalState, type AskAgentRequest, type AskAgentStart, type ModelUsage, type RunStore, type ScheduleRequest, type ScheduleResult, type SessionEvent } from '@wren/core';
+import { approvalNotice, approvalRule, PLAYBOOK_MAX_CHARS, pageFileName, type GoalUpdate, type TaskSecret, type AgentAnswer, type ApprovalRequest, type ApprovalState, type AskAgentRequest, type AskAgentStart, type ModelUsage, type RunStore, type ScheduleRequest, type ScheduleResult, type SessionEvent } from '@wren/core';
 import { HttpError } from '../auth';
 import { saveArtifact } from '../blob';
 import { db, type Json } from '../db';
@@ -160,7 +160,8 @@ export class DbRunStore implements RunStore {
       if (auto) return { id: auto.id, approved: true };
     }
     const title = `${this.r.agentName} needs your approval`;
-    const body = `${cleanTitle}${cleanReason ? ` — ${cleanReason}` : ''}`;
+    const notice = approvalNotice({ tool: req.tool, title: cleanTitle, risk: req.risk, reason: cleanReason, args: cleanArgs });
+    const body = notice.body;
     const page = `/app/s/${this.r.sessionId}`;
     // Only for one of this run's own events, and only while holding the lease. The approval and its
     // in-app notification go in together, in one statement, so a worker that lost the lease adds
@@ -180,7 +181,7 @@ export class DbRunStore implements RunStore {
       await this.assertLease();
       throw new Error('Approval event does not belong to this run.');
     }
-    await sendPush({ userId: this.r.userId, kind: 'approval', title, body, url: `${page}?approval=${row.id}`, sessionId: this.r.sessionId, tag: `approval-${row.id}` }).catch((e) =>
+    await sendPush({ userId: this.r.userId, kind: 'approval', title, body, url: `${page}?approval=${row.id}`, sessionId: this.r.sessionId, tag: `approval-${row.id}`, ...(opts.localOnly ? {} : { approval: { id: row.id, whole: notice.whole && !leakedSecret } }) }).catch((e) =>
       console.warn('push failed', e?.message),
     );
     return { id: row.id, approved: false };

@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { Cloud, Laptop } from 'lucide-react';
+import { Cloud, Columns2, Laptop } from 'lucide-react';
 import { preloadTask } from '@/lib/client/task-queries';
 import { isLiveDevice, type Session } from '@/lib/client/types';
 import { AgentAvatar, sessionMood } from '../agent-avatar';
@@ -39,6 +39,12 @@ export function SessionList({ sessions, showAgent = true, empty }: { sessions: S
                   <span className="min-w-0 truncate">{s.runtime === 'cloud' ? 'Cloud' : dev?.name ?? 'Computer'}</span>
                   <span aria-hidden>·</span>
                   <span className="shrink-0">{timeAgo(s.last_event_at)}</span>
+                  {s.compare_id && (
+                    <span className="flex shrink-0 items-center gap-1" title="Another agent got this task too, to compare the answers">
+                      <span aria-hidden>·</span>
+                      <Columns2 className="h-3 w-3" aria-hidden /> <span className="hidden sm:inline">Compared</span>
+                    </span>
+                  )}
                 </p>
               </div>
               <StatusPill status={s.status} computerOffline={offline} />

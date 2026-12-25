@@ -55,16 +55,16 @@ describe('attached files in an engine’s prompt', () => {
     h.files[id(1)] = 'line one\nline two';
     const attachments = [
       { artifactId: id(1), name: 'Pasted text 1.txt', mime: 'text/plain', size: 17 },
-      { artifactId: id(2), name: 'deck.pdf', mime: 'application/pdf', size: 900 },
+      { artifactId: id(2), name: 'deck.key', mime: 'application/octet-stream', size: 900 },
     ];
-    events.push({ seq: 1, type: 'message', status: 'done', data: { role: 'user', text: 'Sum this up\n\n[Attached files: Pasted text 1.txt, deck.pdf]', attachments } });
+    events.push({ seq: 1, type: 'message', status: 'done', data: { role: 'user', text: 'Sum this up\n\n[Attached files: Pasted text 1.txt, deck.key]', attachments } });
     expect(await runEngine()).toMatchObject({ kind: 'completed' });
     expect(h.prompts[0]).toContain('<attached-file name="Pasted text 1.txt">\nline one\nline two\n</attached-file>');
-    expect(h.prompts[0]).toContain("[Wren can't give you the contents of: deck.pdf (not a text file).]");
+    expect(h.prompts[0]).toContain("[Wren can't give you the contents of: deck.key (not a text, PDF or Word file).]");
     // Only the text file is asked for, with the run's lease.
     expect(h.asked.filter((a) => a.path.endsWith('/artifact'))).toEqual([{ path: '/api/device/runs/run-1/artifact', body: { id: id(1) }, lease: 'lease-1' }]);
     // The saved message keeps only what the user wrote.
-    expect(events[0].data.text).toBe('Sum this up\n\n[Attached files: Pasted text 1.txt, deck.pdf]');
+    expect(events[0].data.text).toBe('Sum this up\n\n[Attached files: Pasted text 1.txt, deck.key]');
   });
 
   it('sends a message without files as it was', async () => {

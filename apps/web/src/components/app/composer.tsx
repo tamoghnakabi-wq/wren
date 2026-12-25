@@ -1,7 +1,7 @@
 'use client';
 
-import { ArchiveRestore, ArrowUp, ChevronDown, Cloud, Laptop, Link2, Loader2, Paperclip, Square, X } from 'lucide-react';
-import { useEffect, useRef, useState, useSyncExternalStore, type ClipboardEvent, type RefObject } from 'react';
+import { ArchiveRestore, ArrowUp, ChevronDown, Cloud, Columns2, Laptop, Link2, Loader2, Paperclip, Square, X } from 'lucide-react';
+import { useEffect, useRef, useState, useSyncExternalStore, type ClipboardEvent, type ComponentProps, type ReactNode, type RefObject } from 'react';
 import { api } from '@/lib/client/api';
 import { MAX_MESSAGE_CHARS, PASTE_AS_FILE_CHARS, pastedFileName, READABLE_TEXT_BYTES } from '@/lib/client/paste';
 import { droppedFiles, FOLDER_DROPPED, uploadFile, type Attachment } from '@/lib/client/upload';
@@ -61,7 +61,8 @@ export function Composer({
   autoFocus?: boolean | 'desktop';
   /** Focuses the box again each time it changes (New task pressed while already here). */
   focusKey?: number;
-  onSent?: (r: { sessionId: string; runId: string; localId?: string }) => void;
+  /** `compareId`: the task went to two agents, and /app/compare/<id> shows both answers. */
+  onSent?: (r: { sessionId: string; runId: string; compareId?: string; localId?: string }) => void;
   onSending?: (pending: { localId: string; text: string; attachments: Attachment[] }) => void;
   onSendFailed?: (localId: string) => void;
   working?: boolean;
@@ -100,17 +101,13 @@ export function Composer({
   const pendingUploads = useRef(0);
   const pendingNames = useRef<string[]>([]);
   const [uploading, setUploading] = useState(0);
-  const [pickAgent, setPickAgent] = useState(false);
-  // The list drops down from the composer (it sits near the top of the home page), unless there
-  // isn't room below and there's more above: then it opens upward, so no agent ends up off screen.
-  const [pickDown, setPickDown] = useState(true);
-  // If neither side has room for every agent (a short window), the list shrinks to fit and scrolls.
-  const [pickMax, setPickMax] = useState(320);
+  // A second agent to give the same task to (lib/compare.ts), so the user can keep the better answer.
+  const [alsoId, setAlsoId] = useState<string | null>(null);
+  const also = alsoId && alsoId !== agent?.id && onAgentChange ? agents.find((a) => a.id === alsoId) : undefined;
   const [runtime, setRuntime] = useState<'cloud' | 'desktop' | undefined>(undefined);
   const [dragging, setDragging] = useState(false);
   const ta = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
-  const picker = useRef<HTMLDivElement>(null);
   // Drafts put aside with ⌘S (lib/client/stash.ts): how many, for the button that brings one back.
   const drafts = useSyncExternalStore(
     subscribeStash,
@@ -123,24 +120,6 @@ export function Composer({
     },
     () => 0,
   );
-
-  // The agent list closes on a click elsewhere or Escape (focus goes back to its button).
-  useEffect(() => {
-    if (!pickAgent) return;
-    const away = (e: PointerEvent) => !picker.current?.contains(e.target as Node) && setPickAgent(false);
-    const esc = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      setPickAgent(false);
-      picker.current?.querySelector<HTMLElement>('[aria-haspopup]')?.focus();
-    };
-    document.addEventListener('pointerdown', away);
-    document.addEventListener('keydown', esc);
-    picker.current?.querySelector<HTMLElement>('[aria-selected="true"], [role="option"]')?.focus();
-    return () => {
-      document.removeEventListener('pointerdown', away);
-      document.removeEventListener('keydown', esc);
-    };
-  }, [pickAgent]);
 
   useEffect(() => {
     if (!autoFocus) return;
@@ -356,8 +335,8 @@ export function Composer({
     }
     if (localId) onSending?.({ localId, text: sentText.trim(), attachments: sentFiles });
     try {
-      const r = await api<{ sessionId: string; runId: string }>('/api/tasks', {
-        body: { agentId: agent.id, sessionId, text: sentText, attachments: sentFiles, runtime: sessionId ? undefined : runtime },
+      const r = await api<{ sessionId: string; runId: string; compareId?: string }>('/api/tasks', {
+        body: { agentId: agent.id, sessionId, text: sentText, attachments: sentFiles, runtime: sessionId ? undefined : runtime, compareWith: sessionId ? undefined : also?.id },
       });
       if (!sessionId) {
         setText('');
@@ -458,7 +437,7 @@ export function Composer({
           }
         }}
         rows={compact ? 1 : 2}
-        placeholder={placeholder ?? (agent ? `What should ${agent.name} do?` : 'Create an agent to get started')}
+        placeholder={placeholder ?? (agent ? (also ? `What should ${agent.name} and ${also.name} answer?` : `What should ${agent.name} do?`) : 'Create an agent to get started')}
         className="block w-full resize-none overflow-y-auto bg-transparent px-2 py-1.5 text-[15px] leading-relaxed text-text scrollbar-thin placeholder:text-faint focus:outline-none"
         aria-label="Task description"
         disabled={!agent}
@@ -467,64 +446,52 @@ export function Composer({
       />
       <div className="mt-1 flex items-center gap-1.5">
         {!sessionId && onAgentChange && (
-          <div className="relative" ref={picker}>
-            <button
-              type="button"
-              onClick={(e) => {
-                const r = e.currentTarget.getBoundingClientRect();
-                const need = Math.min(320, agents.length * 53 + 10);
-                const below = window.innerHeight - r.bottom;
-                const down = below >= need + 8 || below >= r.top;
-                setPickDown(down);
-                setPickMax(Math.max(120, Math.min(320, (down ? below : r.top) - 12)));
-                setPickAgent((v) => !v);
-              }}
-              aria-haspopup="listbox"
-              aria-expanded={pickAgent}
-              aria-label={agent ? `Agent: ${agent.name}. Change agent` : 'Choose agent'}
-              className="flex h-8 items-center gap-1.5 rounded-full border border-border px-1.5 pr-2.5 text-[13px] font-medium whitespace-nowrap transition-colors hover:bg-bg-subtle"
-              disabled={!agents.length}
-            >
-              {agent ? <AgentAvatar icon={agent.icon} color={agent.color} size={22} seed={agent.id} /> : null}
-              <span className="max-w-[90px] truncate sm:max-w-[140px]">{agent?.name ?? 'Choose agent'}</span>
-              <ChevronDown className={cx('h-3.5 w-3.5 text-faint transition-transform', pickAgent && 'rotate-180')} aria-hidden />
-            </button>
-            {pickAgent && (
-              <div
-                role="listbox"
-                aria-label="Choose an agent"
-                onKeyDown={(e) => {
-                  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
-                  e.preventDefault();
-                  const list = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('[role="option"]'));
-                  const i = list.indexOf(document.activeElement as HTMLElement);
-                  list[(i + (e.key === 'ArrowDown' ? 1 : -1) + list.length) % list.length]?.focus();
-                }}
-                style={{ maxHeight: pickMax }}
-                className={cx('pop-in absolute left-0 z-20 w-64 overflow-y-auto rounded-xl border border-border bg-surface p-1 shadow-pop scrollbar-thin', pickDown ? 'top-10 origin-top-left' : 'bottom-10 origin-bottom-left')}
-              >
-                {agents.map((a) => (
-                  <button
-                    key={a.id}
-                    type="button"
-                    role="option"
-                    aria-selected={a.id === agent?.id}
-                    onClick={() => {
-                      onAgentChange(a);
-                      setPickAgent(false);
-                    }}
-                    className={cx('flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm transition-colors hover:bg-bg-subtle focus:outline-none focus-visible:bg-bg-subtle', a.id === agent?.id && 'bg-bg-subtle')}
-                  >
-                    <AgentAvatar icon={a.icon} color={a.color} size={28} seed={a.id} />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate font-medium">{a.name}</span>
-                      <span className="block truncate text-[12px] text-faint">{a.runtime === 'desktop' ? 'On your computer' : 'Cloud computer'}</span>
-                    </span>
-                  </button>
-                ))}
-              </div>
+          <AgentPicker
+            agents={agents}
+            value={agent?.id}
+            onPick={onAgentChange}
+            label={agent ? `Agent: ${agent.name}. Change agent` : 'Choose agent'}
+            className="flex h-8 items-center gap-1.5 rounded-full border border-border px-1.5 pr-2.5 text-[13px] font-medium whitespace-nowrap transition-colors hover:bg-bg-subtle"
+          >
+            {(open) => (
+              <>
+                {agent ? <AgentAvatar icon={agent.icon} color={agent.color} size={22} seed={agent.id} /> : null}
+                <span className={cx('max-w-[90px] truncate sm:max-w-[140px]', also && 'hidden sm:inline')}>{agent?.name ?? 'Choose agent'}</span>
+                <ChevronDown className={cx('h-3.5 w-3.5 text-faint transition-transform', open && 'rotate-180')} aria-hidden />
+              </>
             )}
-          </div>
+          </AgentPicker>
+        )}
+        {!sessionId && onAgentChange && agent && agents.length > 1 && (
+          <span className={cx('flex h-8 items-center', also && 'pop-in rounded-full border border-border')}>
+            <AgentPicker
+              agents={agents.filter((a) => a.id !== agent.id)}
+              value={also?.id}
+              onPick={(a) => {
+                setAlsoId(a.id);
+                caretToEnd(ta);
+              }}
+              title="Ask a second agent too, and compare the answers"
+              label={also ? `Also asking ${also.name}. Change` : 'Ask a second agent too, and compare the answers'}
+              className={cx('flex h-8 items-center gap-1.5 rounded-full text-[13px] font-medium whitespace-nowrap transition-colors hover:bg-bg-subtle', also ? 'pr-1 pl-1.5' : 'w-8 justify-center text-faint hover:text-text')}
+            >
+              {() =>
+                also ? (
+                  <>
+                    <AgentAvatar icon={also.icon} color={also.color} size={22} seed={also.id} />
+                    <span className="hidden max-w-[90px] truncate sm:inline sm:max-w-[140px]">{also.name}</span>
+                  </>
+                ) : (
+                  <Columns2 className="h-4 w-4" aria-hidden />
+                )
+              }
+            </AgentPicker>
+            {also && (
+              <button type="button" onClick={() => setAlsoId(null)} aria-label={`Don’t ask ${also.name}`} className="mr-1 rounded-full p-1 text-faint transition-colors hover:bg-bg-subtle hover:text-text">
+                <X className="h-3.5 w-3.5" aria-hidden />
+              </button>
+            )}
+          </span>
         )}
         {!sessionId && agent && (
           <button
@@ -591,9 +558,104 @@ export function Composer({
           </button>
         )}
       </div>
+      {also && agent && (
+        <p className="mt-2 px-2 text-[12.5px] text-muted">
+          {agent.name} and {also.name} both answer, and you keep the better one. Neither changes your files or sends anything while you compare.
+        </p>
+      )}
       {usesPlan && <ChatGPTPlanBadge />}
       {!sessionId && agent && effectiveRuntime === 'desktop' && !deviceOnline && (
         <p className="mt-2 px-2 text-[12.5px] text-warning">{device ? `${device.name} is offline — the task will start when it comes online.` : 'No computer is linked yet — install the desktop app to run tasks locally.'}</p>
+      )}
+    </div>
+  );
+}
+
+/** A button that opens a list of agents to pick from. */
+function AgentPicker({ agents, value, onPick, label, title, className, children }: { agents: Agent[]; value?: string; onPick: (a: Agent) => void; label: string; children: (open: boolean) => ReactNode } & Pick<ComponentProps<'button'>, 'title' | 'className'>) {
+  const [open, setOpen] = useState(false);
+  // The list drops down from the composer (it sits near the top of the home page), unless there
+  // isn't room below and there's more above: then it opens upward, so no agent ends up off screen.
+  const [down, setDown] = useState(true);
+  // If neither side has room for every agent (a short window), the list shrinks to fit and scrolls.
+  const [max, setMax] = useState(320);
+  // Moved left by this much on a narrow phone, where it would reach past the edge.
+  const [shift, setShift] = useState(0);
+  const box = useRef<HTMLDivElement>(null);
+  // The list closes on a click elsewhere or Escape (focus goes back to its button).
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: PointerEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
+    const esc = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      setOpen(false);
+      box.current?.querySelector<HTMLElement>('[aria-haspopup]')?.focus();
+    };
+    document.addEventListener('pointerdown', away);
+    document.addEventListener('keydown', esc);
+    (box.current?.querySelector<HTMLElement>('[aria-selected="true"]') ?? box.current?.querySelector<HTMLElement>('[role="option"]'))?.focus();
+    return () => {
+      document.removeEventListener('pointerdown', away);
+      document.removeEventListener('keydown', esc);
+    };
+  }, [open]);
+  return (
+    <div className="relative" ref={box}>
+      <button
+        type="button"
+        onClick={(e) => {
+          const r = e.currentTarget.getBoundingClientRect();
+          const need = Math.min(320, agents.length * 53 + 10);
+          const below = window.innerHeight - r.bottom;
+          const fits = below >= need + 8 || below >= r.top;
+          setDown(fits);
+          setShift(Math.min(0, document.documentElement.clientWidth - 12 - (r.left + 256)));
+          setMax(Math.max(120, Math.min(320, (fits ? below : r.top) - 12)));
+          setOpen((v) => !v);
+        }}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label={label}
+        title={title}
+        className={className}
+        disabled={!agents.length}
+      >
+        {children(open)}
+      </button>
+      {open && (
+        <div
+          role="listbox"
+          aria-label="Choose an agent"
+          onKeyDown={(e) => {
+            if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+            e.preventDefault();
+            const list = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('[role="option"]'));
+            const i = list.indexOf(document.activeElement as HTMLElement);
+            list[(i + (e.key === 'ArrowDown' ? 1 : -1) + list.length) % list.length]?.focus();
+          }}
+          style={{ maxHeight: max, left: shift }}
+          className={cx('pop-in absolute z-20 w-64 overflow-y-auto rounded-xl border border-border bg-surface p-1 shadow-pop scrollbar-thin', down ? 'top-10 origin-top-left' : 'bottom-10 origin-bottom-left')}
+        >
+          {agents.map((a) => (
+            <button
+              key={a.id}
+              type="button"
+              role="option"
+              aria-selected={a.id === value}
+              onClick={() => {
+                onPick(a);
+                setOpen(false);
+              }}
+              className={cx('flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm transition-colors hover:bg-bg-subtle focus:outline-none focus-visible:bg-bg-subtle', a.id === value && 'bg-bg-subtle')}
+            >
+              <AgentAvatar icon={a.icon} color={a.color} size={28} seed={a.id} />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate font-medium">{a.name}</span>
+                <span className="block truncate text-[12px] text-faint">{a.runtime === 'desktop' ? 'On your computer' : 'Cloud computer'}</span>
+              </span>
+            </button>
+          ))}
+        </div>
       )}
     </div>
   );

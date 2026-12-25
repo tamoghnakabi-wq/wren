@@ -459,7 +459,8 @@ function limitsNote(state: PlanLimitsReport['apps'][number]['state'], name: stri
   return `${name} didn’t say${note ? ` (${note})` : ''}. Check that it’s signed in.`;
 }
 
-function LimitRow({ w, now }: { w: LimitWindow; now: number }) {
+/** One limit window: its bar, pace and reset (also on the morning summary). */
+export function LimitRow({ w, now }: { w: LimitWindow; now: number }) {
   const used = Math.round(w.used);
   const { elapsed, runsOutAt } = limitPace(w, now);
   const pace = paceText(w, now);

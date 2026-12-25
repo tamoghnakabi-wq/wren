@@ -12,3 +12,5 @@ await build({ ...common, entryPoints: ['src/engines/mcp-approve.ts'], outfile: '
 await build({ ...common, entryPoints: ['src/engines/grok-hook.ts'], outfile: 'dist-electron/grok-hook.mjs', format: 'esm', sourcemap: false });
 // Reads other AI apps' usage logs off the main thread (main/local-usage).
 await build({ ...common, entryPoints: ['src/main/local-usage/worker.ts'], outfile: 'dist-electron/local-usage-worker.js', format: 'cjs', sourcemap: false });
+// Notes the allowed folders before a task and compares them after it (main/changes).
+await build({ ...common, entryPoints: ['src/main/changes/worker.ts'], outfile: 'dist-electron/changes-worker.js', format: 'cjs', sourcemap: false });

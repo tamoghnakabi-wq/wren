@@ -1,7 +1,10 @@
 'use client';
 
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { approvalNotice } from '@wren/core/approval-notice';
+import { api } from '@/lib/client/api';
 import { useLive } from '@/lib/client/live';
+import { supabase } from '@/lib/client/supabase';
 import { desktop, type DesktopStatus } from '@/lib/client/desktop';
 import { safeNext } from '@/lib/next-path';
 import type { Agent, Approval, Device, Notification, Profile, Session } from '@/lib/client/types';
@@ -27,6 +30,14 @@ interface AppState {
 }
 
 const Ctx = createContext<AppState | null>(null);
+
+/** What an approval asks for, as its notification says it: null when it can't be answered from there. */
+async function askedFor(id: string): Promise<{ id: string; body: string; whole: boolean } | null> {
+  const { data } = await supabase().from('approvals').select('tool,title,risk,status,detail').eq('id', id).maybeSingle();
+  const a = data as Pick<Approval, 'tool' | 'title' | 'risk' | 'status' | 'detail'> | null;
+  if (!a || a.status !== 'pending' || a.detail?.localOnly) return null;
+  return { id, ...approvalNotice({ tool: a.tool, title: a.title, risk: a.risk, reason: a.detail?.reason, args: a.detail?.args }) };
+}
 
 export function useApp(): AppState {
   const c = useContext(Ctx);
@@ -104,7 +115,9 @@ export function AppProvider({ userId, email, children }: { userId: string; email
       const approvalId = n.kind === 'approval' && n.url ? /[?&]approval=([0-9a-f-]{36})/i.exec(n.url)?.[1] : undefined;
       const tag = approvalId ? `approval-${approvalId}` : n.id;
       if (d.notify) {
-        void d.notify({ title: n.title, body: n.body, url: n.url ?? undefined, tag });
+        const note = { title: n.title, body: n.body, url: n.url ?? undefined, tag };
+        if (!approvalId || !d.onApprovalAnswer) void d.notify(note);
+        else void askedFor(approvalId).then((approval) => d.notify!({ ...note, ...(approval?.id ? { body: approval.body, approval: { id: approval.id, whole: approval.whole } } : {}) }));
       } else if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
         const native = new Notification(n.title, { body: n.body, tag });
         native.onclick = () => {
@@ -113,6 +126,16 @@ export function AppProvider({ userId, email, children }: { userId: string; email
       }
     }
   }, [notifications.loading, notifications.rows, prof?.settings]);
+
+  // Approve or Deny pressed on the desktop app's notification, for a task that runs elsewhere (its own tasks' it answers itself).
+  useEffect(() => {
+    const d = desktop();
+    return d?.onApprovalAnswer?.(({ id, approve, url }) => {
+      api<{ status: string }>(`/api/approvals/${id}`, { body: { approve, via: 'push' } })
+        .then((r) => (r.status === (approve ? 'approved' : 'denied') ? undefined : Promise.reject(new Error('It was already answered, or it ran out.'))))
+        .catch((e: Error) => void d.notify?.({ title: approve ? 'Couldn’t approve it' : 'Couldn’t deny it', body: e.message, url }));
+    });
+  }, []);
 
   // Sync unread inbox count (approvals + unread notifications) to Dock/taskbar badge and PWA app badge.
   const inboxCount = approvals.rows.length + notifications.rows.filter((n) => !n.read_at).length;

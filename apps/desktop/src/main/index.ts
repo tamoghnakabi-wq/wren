@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerSaveBlocker, screen, session, shell, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, powerSaveBlocker, screen, session, shell, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron';
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
@@ -9,7 +9,7 @@ import { clearCapabilitiesCache } from './capabilities';
 import { clampWindowBounds, loadWindowState, parseDeepLink, safeAppPath, saveWindowState, windowBackground, type ThemeChoice } from './desktop-ux';
 import { guardWindow, loadPage } from './window-guard';
 import * as chatgpt from './chatgpt';
-import { APP_ORIGIN, changedPolicy, dataDir, APP_URL, loadDevice, loadPolicy, permissionsReduced, readPolicy, saveDevice, savePolicy, type Policy } from './config';
+import { APP_ORIGIN, changedPolicy, dataDir, APP_URL, loadDevice, loadPolicy, permissionsReduced, readJson, readPolicy, saveDevice, savePolicy, writeJson, type Policy } from './config';
 import { stopAllEngines } from '../engines/common';
 import { engineProgram } from '../engines/program';
 import { closeBrowser, stopAllJobs } from './host';
@@ -18,9 +18,12 @@ import { engineLoginScript, type LoginEngine } from './login';
 import { createPairing, type PairAnswer, type PairStart } from './pairing';
 import { KeepAwake } from './keepawake';
 import { giveBack, retryGiveBacks } from './revoke';
-import { DeviceRunner, setApproveScript } from './runner';
+import { allowedRoots, isConfined } from './paths';
+import { DeviceRunner, setApproveScript, type NotifiedApproval } from './runner';
+import { FolderWatcher, readWatches } from './watch';
 import { Updater } from './updater';
 import { approveScriptPath } from '../engines/claude-code';
+import { changeDiff, changedPath, changesWorker, putBack, setChangesDist, taskChanges } from './changes';
 import { localUsage, workerPath as localUsageWorker } from './local-usage';
 import { planLimits } from './plan-limits';
 import { dropHandover, takeHandover } from './handover';
@@ -28,6 +31,7 @@ import { approvalText } from '@wren/core';
 
 const DIST = __dirname;
 setApproveScript(approveScriptPath(DIST));
+setChangesDist(DIST);
 
 /** The Electron version package.json pins, set by scripts/build.mjs. */
 declare const __WREN_ELECTRON__: string | undefined;
@@ -73,13 +77,14 @@ if (process.argv.includes('--selftest')) {
       approveHelper: existsSync(approve) && (await approveHelperSelfTest(approve).catch(() => false)),
       grokHook: existsSync(approve.replace(/mcp-approve\.mjs$/, 'grok-hook.mjs')),
       localUsageWorker: existsSync(localUsageWorker(DIST)),
+      changesWorker: existsSync(changesWorker()),
       preload: existsSync(join(DIST, 'preload.js')),
       ...(updateDownload && { updateDownload }),
       ...(proctree && { proctree }),
       ...(browser && { browser }),
     };
     process.stdout.write(JSON.stringify(result) + '\n');
-    app.exit(result.electron === result.electronExpected && result.playwright && result.approveHelper && result.grokHook && result.localUsageWorker && result.preload && !(updateDownload && 'error' in updateDownload) && (!proctree || proctree.ok) && (!browser || browser.ok) ? 0 : 1);
+    app.exit(result.electron === result.electronExpected && result.playwright && result.approveHelper && result.grokHook && result.localUsageWorker && result.changesWorker && result.preload && !(updateDownload && 'error' in updateDownload) && (!proctree || proctree.ok) && (!browser || browser.ok) ? 0 : 1);
   });
 }
 /** Start the approval server like Claude Code would and ask it once; true when Wren's answer comes back. */
@@ -277,7 +282,7 @@ let pendingDeepLink: string | null = process.argv.map(parseDeepLink).find(Boolea
 const activeNotifications = new Set<Notification>();
 const recentNotifTags = new Map<string, number>();
 
-function showNativeNotification(opts: { title: string; body?: string; url?: string; urgency?: 'normal' | 'critical' | 'low'; tag?: string }): boolean {
+function showNativeNotification(opts: { title: string; body?: string; url?: string; urgency?: 'normal' | 'critical' | 'low'; tag?: string; approval?: NotifiedApproval }): boolean {
   if (!Notification.isSupported()) return false;
   const now = Date.now();
   if (opts.tag) {
@@ -292,6 +297,7 @@ function showNativeNotification(opts: { title: string; body?: string; url?: stri
     title: opts.title.slice(0, 200),
     body: (opts.body ?? '').slice(0, 1000),
     ...(process.platform === 'linux' && opts.urgency ? { urgency: opts.urgency } : {}),
+    ...(opts.approval ? { actions: [{ type: 'button' as const, text: opts.approval.whole ? 'Approve' : 'Review' }, { type: 'button' as const, text: 'Deny' }] } : {}),
   });
   activeNotifications.add(n);
   const drop = () => activeNotifications.delete(n);
@@ -301,8 +307,33 @@ function showNativeNotification(opts: { title: string; body?: string; url?: stri
     drop();
     showWindow(opts.url ? safeAppPath(opts.url) : undefined);
   });
+  n.once('action', (e, i) => {
+    drop();
+    const first = (e.actionIndex ?? i) === 0;
+    if (opts.approval && !(first && !opts.approval.whole)) void answerApproval(opts.approval, first, opts.url);
+    else showWindow(opts.url ? safeAppPath(opts.url) : undefined); // Review
+  });
   n.show();
   return true;
+}
+
+/** The screen is locked: whoever pressed Approve on it may not be the user. */
+let locked = false;
+
+/** Approve or Deny pressed on an approval's notification. */
+async function answerApproval(a: NotifiedApproval, approve: boolean, url?: string) {
+  const open = () => showWindow(url ? safeAppPath(url) : undefined);
+  if (approve && (locked || powerMonitor.getSystemIdleState(60) === 'locked')) return open(); // there once it's unlocked
+  if (!a.runId) {
+    // A task that runs elsewhere: the page answers, signed in as the user.
+    if (!win || win.isDestroyed()) return open();
+    return win.webContents.send('wren:approval', { id: a.id, approve, url });
+  }
+  try {
+    await runner.decide(a.runId, a.id, approve);
+  } catch (e) {
+    showNativeNotification({ title: approve ? 'Couldn’t approve it' : 'Couldn’t deny it', body: (e as Error).message, url });
+  }
 }
 
 function setBadge(count: number) {
@@ -324,10 +355,23 @@ const runner: DeviceRunner = new DeviceRunner(
   () => {
     keepAwake.update(runner.state.running > 0, loadPolicy().keepAwake);
     pushStatus();
+    folders.soon(); // a task that ended may free its folder for the next files
   },
   (sessionId) => showWindow(`/app/s/${sessionId}`),
   (n) => void showNativeNotification(n),
 );
+// Folders whose new files start a task here (watch.ts).
+const folders = new FolderWatcher({
+  load: () => readWatches(readJson('watch.json', [])),
+  save: (w) => writeJson('watch.json', w),
+  deviceId: () => loadDevice()?.deviceId ?? null,
+  allowed: (folder) => isConfined(folder, allowedRoots(loadPolicy().folders)),
+  start: (b) => deviceJson('/api/device/start', b, { signal: AbortSignal.timeout(45_000) }),
+  working: (runId) => runner.isWorking(runId),
+  changed: () => pushStatus(),
+  notify: (n) => void showNativeNotification(n),
+  log: (m) => console.log(`[wren folders] ${m}`),
+});
 const updater = new Updater(() => pushStatus());
 // Check for Updates… in the menu bar and the tray: each choice gets an answer in a dialog.
 const updates = updatePrompts({
@@ -712,6 +756,7 @@ let cleaning: Promise<void> | null = null;
 function shutdown(e: Electron.Event) {
   quitting = true;
   keepAwake.stop();
+  folders.stop();
   if (cleanedUp) return;
   e.preventDefault();
   cleaning ??= (async () => {
@@ -946,13 +991,15 @@ function registerIpc() {
   });
   handle('notify', (raw) => {
     if (!raw || typeof raw !== 'object') return false;
-    const n = raw as { title?: unknown; body?: unknown; url?: unknown; tag?: unknown };
+    const n = raw as { title?: unknown; body?: unknown; url?: unknown; tag?: unknown; approval?: { id?: unknown; whole?: unknown } };
+    const asked = n.approval && typeof n.approval.id === 'string' && /^[0-9a-f-]{36}$/i.test(n.approval.id) ? { id: n.approval.id, whole: n.approval.whole === true } : undefined;
     if (typeof n.title !== 'string' || !n.title.trim()) return false;
     return showNativeNotification({
       title: n.title.trim(),
       body: typeof n.body === 'string' ? n.body : undefined,
       url: typeof n.url === 'string' ? n.url : undefined,
       tag: typeof n.tag === 'string' ? n.tag : undefined,
+      approval: asked,
     });
   });
   handle('testNotification', () => ({
@@ -1001,7 +1048,44 @@ function registerIpc() {
   });
   // Usage of the other AI apps on this computer (Usage page). Only totals reach the page.
   handle('localUsage', (opts) => localUsage(DIST, dataDir(), { refresh: (opts as { refresh?: unknown } | undefined)?.refresh === true }));
-  // How much of each app's plan limits is used (Usage page). Asked from the app itself; nothing is sent.
+  // Files a task changed here, and putting them back. The page names a task and a number in its list; where the
+  // file is and what goes in it come from this computer's own record.
+  handle('taskChanges', (runId) => taskChanges(runId));
+  handle('changeDiff', (runId, n) => changeDiff(runId, n));
+  handle('putBack', (runId, ns, opts) => {
+    const o = (opts ?? {}) as { to?: unknown; force?: unknown };
+    return putBack(runId, ns, o.to, o.force === true);
+  });
+  handle('showChanged', (runId, n) => shell.showItemInFolder(changedPath(runId, n)));
+  // Watched folders: the page names an agent and what it should do; which folder is chosen here, in this
+  // computer's own dialog, and one agents can't use yet is asked about like any other.
+  handle('watchedFolders', () => folders.list());
+  handle('watchFolder', async (agentId, instructions) => {
+    if (typeof agentId !== 'string' || !/^[0-9a-f-]{36}$/i.test(agentId) || typeof instructions !== 'string' || !instructions.trim()) throw new Error('Say what the agent should do with each new file.');
+    const opts: Electron.OpenDialogOptions = { title: 'Choose a folder to watch', message: 'A task starts whenever a new file arrives in this folder.', buttonLabel: 'Watch folder', properties: ['openDirectory', 'createDirectory'] };
+    const r = win && !win.isDestroyed() ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
+    const folder = r.canceled ? undefined : r.filePaths[0];
+    if (!folder) return null;
+    const cur = loadPolicy();
+    if (!isConfined(folder, allowedRoots(cur.folders))) {
+      if (!(await confirmGrants([`Use the folder ${folder}`]))) return null;
+      cur.folders.push(folder);
+      savePolicy(cur);
+      void runner.tick();
+    }
+    folders.add(folder, agentId, instructions);
+    return folders.list();
+  });
+  handle('setWatchedFolder', (id, p) => {
+    const o = (p ?? {}) as { instructions?: unknown; paused?: unknown };
+    folders.set(String(id), { instructions: typeof o.instructions === 'string' ? o.instructions : undefined, paused: typeof o.paused === 'boolean' ? o.paused : undefined });
+    return folders.list();
+  });
+  handle('unwatchFolder', (id) => {
+    folders.remove(String(id));
+    return folders.list();
+  });
+  // How much of each app's plan limits is used (Usage page). Asked from the app itself; the page never sends it on.
   handle('planLimits', (opts) => planLimits(loadPolicy().folders, { refresh: (opts as { refresh?: unknown } | undefined)?.refresh === true }));
 }
 
@@ -1130,6 +1214,9 @@ if (!process.argv.includes('--selftest')) app.whenReady().then(async () => {
   tray = new Tray(trayIcon());
   tray.on('click', () => showWindow());
   updateTray();
+  powerMonitor.on('lock-screen', () => (locked = true));
+  powerMonitor.on('unlock-screen', () => (locked = false));
+  folders.start();
   if (loadDevice()) runner.start();
   else {
     // Still detect installed CLIs and local models so Settings/Connections show them even before linking.
