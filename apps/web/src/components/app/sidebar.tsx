@@ -11,6 +11,7 @@ import { useInApp, useIsMac } from '@/lib/client/platform';
 import { notifySettingsLocation } from '@/lib/client/settings-sections';
 import { preloadOn } from '@/lib/client/task-queries';
 import { isLiveDevice } from '@/lib/client/types';
+import { useSettingsAt } from '@/lib/client/settings-window';
 import { NEW_CHAT, openChatWindow, SIDE_FROM, useRoomFor, WINDOWS_FROM } from '@/lib/client/windows';
 import { AgentAvatar, sessionMood } from '../agent-avatar';
 import { Logo, WrenMark } from '../brand';
@@ -261,12 +262,13 @@ function Faces({ rail }: { rail: boolean }) {
     else if (!live.has(s.agent_id)) live.set(s.agent_id, 'running');
   }
   return (
-    <div className="mt-3 rail:mx-2.5 rail:mt-2.5 rail:border-t rail:border-[var(--glass-line)] rail:pt-2.5" role="group" aria-label="Agents">
+    <div className="wren-faces mt-3 rail:mx-2.5 rail:mt-2.5 rail:border-t rail:border-[var(--glass-line)] rail:pt-2.5" role="group" aria-label="Agents">
       <div className="flex items-center gap-0.5 overflow-x-auto px-2.5 scrollbar-none rail:flex-col rail:gap-1 rail:overflow-visible rail:px-0">
         {agents.map((a) => (
           <Link
             key={a.id}
             href={`/app/agents/${a.id}`}
+            data-glide
             prefetch
             aria-current={pathname === `/app/agents/${a.id}` ? 'page' : undefined}
             aria-label={a.name}
@@ -278,7 +280,7 @@ function Faces({ rail }: { rail: boolean }) {
           </Link>
         ))}
         {!agentsLoading && (
-          <Link href="/app/agents/new" aria-current={pathname === '/app/agents/new' ? 'page' : undefined} data-tip="New agent" title={rail ? undefined : 'New agent'} className={cx('glass-row h-9 shrink-0 justify-center gap-2 text-[13px]', agents.length ? 'w-9' : 'px-2.5 rail:w-9')} aria-label="New agent">
+          <Link href="/app/agents/new" data-glide aria-current={pathname === '/app/agents/new' ? 'page' : undefined} data-tip="New agent" title={rail ? undefined : 'New agent'} className={cx('glass-row h-9 shrink-0 justify-center gap-2 text-[13px]', agents.length ? 'w-9' : 'px-2.5 rail:w-9')} aria-label="New agent">
             <Plus className="h-4 w-4" aria-hidden />
             {!agents.length && <span className="rail:hidden">Make your first agent</span>}
           </Link>
@@ -294,7 +296,7 @@ function SidebarToggle() {
   const mac = useIsMac();
   const label = collapsed ? 'Expand sidebar' : 'Collapse sidebar';
   return (
-    <button type="button" onClick={() => togglePane('sidebar')} aria-label={label} aria-expanded={!collapsed} title={collapsed ? undefined : `${label} (${mac ? '⌘' : 'Ctrl+'}\\)`} data-tip={`${label} (${mac ? '⌘' : 'Ctrl+'}\\)`} className="icon-btn">
+    <button type="button" data-glide onClick={() => togglePane('sidebar')} aria-label={label} aria-expanded={!collapsed} title={collapsed ? undefined : `${label} (${mac ? '⌘' : 'Ctrl+'}\\)`} data-tip={`${label} (${mac ? '⌘' : 'Ctrl+'}\\)`} className="icon-btn">
       <PanelLeftClose className="h-[17px] w-[17px] rail:hidden" aria-hidden />
       <PanelLeftOpen className="hidden h-[17px] w-[17px] rail:block" aria-hidden />
     </button>
@@ -305,7 +307,7 @@ function SidebarToggle() {
 function SearchButton() {
   const mac = useIsMac();
   return (
-    <button type="button" onClick={openPalette} aria-keyshortcuts={mac ? 'Meta+K' : 'Control+K'} data-tip={`Search (${mac ? '⌘K' : 'Ctrl K'})`} className="glass-row h-[33px] w-full gap-3 px-2.5 text-[13.5px] rail:mx-auto rail:h-9 rail:w-9 rail:justify-center rail:px-0">
+    <button type="button" data-glide onClick={openPalette} aria-keyshortcuts={mac ? 'Meta+K' : 'Control+K'} data-tip={`Search (${mac ? '⌘K' : 'Ctrl K'})`} className="glass-row h-[33px] w-full gap-3 px-2.5 text-[13.5px] rail:mx-auto rail:h-9 rail:w-9 rail:justify-center rail:px-0">
       <Search className="h-4 w-4 shrink-0" aria-hidden />
       <span className="flex-1 text-left rail:sr-only">Search</span>
       <kbd className="font-sans text-[11.5px] text-faint rail:hidden pointer-coarse:hidden">{mac ? '⌘K' : 'Ctrl K'}</kbd>
@@ -375,8 +377,8 @@ function Account({ rail }: { rail: boolean }) {
           </button>
         </MenuPanel>
       )}
-      <button type="button" onClick={() => setOpen((v) => !v)} aria-haspopup="menu" aria-expanded={open} aria-label={`Account: ${name}. ${computers}`} data-tip={name} title={rail ? undefined : email} className="glass-row h-11 w-full gap-2.5 px-2 text-left rail:h-9 rail:w-9 rail:justify-center rail:px-0">
-        <span className="glass-raised relative flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-semibold">
+      <button type="button" data-glide onClick={() => setOpen((v) => !v)} aria-haspopup="menu" aria-expanded={open} aria-label={`Account: ${name}. ${computers}`} data-tip={name} title={rail ? undefined : email} className="glass-row h-11 w-full gap-2.5 px-2 text-left rail:h-9 rail:w-9 rail:justify-center rail:px-0">
+        <span data-glide-mark className="glass-raised relative flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-semibold">
           {(name ?? '?').slice(0, 1).toUpperCase()}
           {hasWhatsNew && <span aria-hidden className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-text" />}
         </span>
@@ -402,6 +404,7 @@ export function SidebarContent({ collapsible = false }: { collapsible?: boolean 
   const canSide = useRoomFor(SIDE_FROM);
   const canFloat = useRoomFor(WINDOWS_FROM);
   const rail = usePaneCollapsed('sidebar') && collapsible;
+  const settingsOpen = useSettingsAt() !== null;
   const isOn = (n: (typeof NAV)[number]) => (n.exact ? pathname === n.href : pathname.startsWith(n.href));
   // Open while the page you're on is one of them.
   const more = useMore() || NAV.some((n) => n.more && isOn(n));
@@ -427,14 +430,14 @@ export function SidebarContent({ collapsible = false }: { collapsible?: boolean 
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex items-center justify-between gap-2 pt-3 pr-2.5 pb-2 pl-4 rail:flex-col rail:gap-3 rail:px-0 rail:pt-4 rail:pb-2 lg:[:root:not([data-titlebar])_&]:pt-4">
-        <Link href="/app" aria-label="Wren home" className="rounded-lg">
+        <Link href="/app" data-glide aria-label="Wren home" className="rounded-lg">
           <Logo className="rail:hidden" />
           <WrenMark className="hidden rail:block" />
         </Link>
         {collapsible && <SidebarToggle />}
       </div>
       <div className="px-2.5 pt-1 rail:px-0">
-        <div className="glass-raised mb-1.5 flex h-[38px] items-center rounded-[11px] rail:mx-auto rail:h-9 rail:w-9">
+        <div data-glide className="glass-raised mb-1.5 flex h-[38px] items-center rounded-[11px] rail:mx-auto rail:h-9 rail:w-9">
           <Link href="/app?compose=1" prefetch aria-label="New task" data-tip="New task" className="flex h-full min-w-0 flex-1 items-center gap-3 rounded-[inherit] pl-2.5 text-[13.5px] font-medium rail:justify-center rail:pl-0">
             <Plus className="h-4 w-4 shrink-0" strokeWidth={2.4} aria-hidden /> <span className="rail:sr-only">New task</span>
           </Link>
@@ -454,6 +457,7 @@ export function SidebarContent({ collapsible = false }: { collapsible?: boolean 
             <Link
               key={n.href}
               href={n.href}
+              data-glide
               // Prefetched whole (page and its code), not just the layout: every app page is dynamic, and
               // without this a click waited for the server twice (the page, then its code) before anything moved.
               prefetch
@@ -480,7 +484,7 @@ export function SidebarContent({ collapsible = false }: { collapsible?: boolean 
       </div>
       <div className="p-2 rail:px-0">
         {deskStatus?.update?.ready && (
-          <Link href="/app/settings#updates" onClick={notifySettingsLocation} data-tip={`Update ${deskStatus.update.version} ready`} className="glass-raised mb-1.5 flex w-full items-center gap-2.5 rounded-[11px] px-2.5 py-2 text-[13px] font-medium rail:mx-auto rail:h-9 rail:w-9 rail:justify-center rail:p-0">
+          <Link href="/app/settings#updates" data-glide onClick={notifySettingsLocation} data-tip={`Update ${deskStatus.update.version} ready`} className="glass-raised mb-1.5 flex w-full items-center gap-2.5 rounded-[11px] px-2.5 py-2 text-[13px] font-medium rail:mx-auto rail:h-9 rail:w-9 rail:justify-center rail:p-0">
             <ArrowDownToLine className="h-4 w-4 shrink-0" aria-hidden />
             <span className="flex-1 truncate text-left rail:sr-only">Update {deskStatus.update.version} ready</span>
           </Link>
@@ -488,7 +492,7 @@ export function SidebarContent({ collapsible = false }: { collapsible?: boolean 
         <div className="flex items-center gap-1 rail:flex-col">
           <Account rail={rail} />
           {NAV.filter((n) => n.foot).map((n) => (
-            <Link key={n.href} href={n.href} prefetch aria-label={n.label} data-tip={n.label} title={rail ? undefined : n.label} aria-current={isOn(n) ? 'page' : undefined} className="glass-row h-9 w-9 shrink-0 justify-center">
+            <Link key={n.href} href={n.href} data-glide prefetch aria-label={n.label} data-tip={n.label} title={rail ? undefined : n.label} aria-current={isOn(n) ? 'page' : undefined} aria-haspopup={canFloat ? 'dialog' : undefined} aria-expanded={canFloat ? settingsOpen : undefined} className="glass-row h-9 w-9 shrink-0 justify-center">
               <n.icon className="h-[17px] w-[17px]" aria-hidden />
             </Link>
           ))}

@@ -160,69 +160,71 @@ export function SecuritySettings({ section: Section, row: Row }: { section: Reac
   }
 
   return (
-    <Section title="Security" subtitle="Two-step sign-in asks for a code after your password. Deleting your account and linking a computer ask for it again.">
-      <Row title="Password" body="Choose a new password for your Wren account.">
-        <Button size="sm" variant="secondary" onClick={async () => (await stepUp()) && setChangingPw(true)}>
-          <Lock className="h-4 w-4" aria-hidden /> Change
-        </Button>
-      </Row>
-      <Row
-        title="Authenticator app"
-        body={
-          hasApp ? (
-            <span className="flex flex-col gap-1">
-              {factors.map((f) => (
-                <span key={f.id} className="flex items-center gap-2">
-                  <Smartphone className="h-3.5 w-3.5" aria-hidden /> {f.friendly_name || 'Authenticator app'}
-                  <button type="button" className="underline underline-offset-2 hover:text-text disabled:opacity-50" disabled={busy === f.id} onClick={() => removeFactor(f)} aria-label={`Remove ${f.friendly_name || 'Authenticator app'}`}>
-                    Remove
-                  </button>
-                </span>
-              ))}
-            </span>
-          ) : (
-            'Get a code from an app like 1Password, Google Authenticator or Authy each time you sign in.'
-          )
-        }
-      >
-        {hasApp ? <Badge tone="success">On</Badge> : null}
-        <Button size="sm" variant={hasApp ? 'secondary' : 'primary'} onClick={async () => (await stepUp()) && setEnrolling(true)} aria-label={hasApp ? 'Add another authenticator app' : 'Set up an authenticator app'}>
-          {hasApp ? 'Add another' : 'Set up'}
-        </Button>
-      </Row>
-      {hasApp && (
-        <Row title="Recovery codes" body={codesLeft ? `${codesLeft.remaining} of ${codesLeft.total} left. Use one to sign in if you lose your phone.` : 'One-time codes for signing in if you lose your phone.'}>
-          {codesLeft?.remaining === 0 && <Badge tone="warning">None left</Badge>}
-          <Button size="sm" variant="secondary" loading={busy === 'codes'} onClick={newCodes} aria-label={codesLeft ? 'Get new recovery codes' : 'Create recovery codes'}>
-            <KeyRound className="h-4 w-4" /> {codesLeft ? 'Get new codes' : 'Create codes'}
+    <>
+      <Section title="Security" subtitle="Two-step sign-in asks for a code after your password. Deleting your account and linking a computer ask for it again.">
+        <Row title="Password" body="Choose a new password for your Wren account.">
+          <Button size="sm" variant="secondary" onClick={async () => (await stepUp()) && setChangingPw(true)}>
+            <Lock className="h-4 w-4" aria-hidden /> Change
           </Button>
         </Row>
-      )}
-      {!hasApp && info.recoveryCodes && (
-        <Row title="Recovery codes" body="Only recovery codes are left, so signing in still asks for one. Set up an authenticator app, or remove them.">
-          <Badge tone="warning">No app</Badge>
-          <Button size="sm" variant="secondary" loading={busy === 'codes'} onClick={removeCodes} aria-label="Remove recovery codes">
-            Remove
-          </Button>
-        </Row>
-      )}
-      {(!hasApp || info.email) && (
         <Row
-          title="Email codes"
+          title="Authenticator app"
           body={
-            info.email
-              ? hasApp
-                ? `Still on: signing in asks for a code sent to ${info.emailHint}, not your authenticator app. Turn them off to use the app.`
-                : `On. Signing in asks for a code sent to ${info.emailHint}.`
-              : 'Get a code by email each time you sign in. An authenticator app is safer: it doesn’t depend on your email account.'
+            hasApp ? (
+              <span className="flex flex-col gap-1">
+                {factors.map((f) => (
+                  <span key={f.id} className="flex items-center gap-2">
+                    <Smartphone className="h-3.5 w-3.5" aria-hidden /> {f.friendly_name || 'Authenticator app'}
+                    <button type="button" className="underline underline-offset-2 hover:text-text disabled:opacity-50" disabled={busy === f.id} onClick={() => removeFactor(f)} aria-label={`Remove ${f.friendly_name || 'Authenticator app'}`}>
+                      Remove
+                    </button>
+                  </span>
+                ))}
+              </span>
+            ) : (
+              'Get a code from an app like 1Password, Google Authenticator or Authy each time you sign in.'
+            )
           }
         >
-          {info.email ? <Badge tone={hasApp ? 'warning' : 'success'}>On</Badge> : null}
-          <Button size="sm" variant="secondary" loading={busy === 'email'} onClick={() => (info.email ? turnOffEmail() : setEmailOn(true))} aria-label={info.email ? 'Turn off email codes' : 'Turn on email codes'}>
-            <Mail className="h-4 w-4" /> {info.email ? 'Turn off' : 'Turn on'}
+          {hasApp ? <Badge tone="success">On</Badge> : null}
+          <Button size="sm" variant={hasApp ? 'secondary' : 'primary'} onClick={async () => (await stepUp()) && setEnrolling(true)} aria-label={hasApp ? 'Add another authenticator app' : 'Set up an authenticator app'}>
+            {hasApp ? 'Add another' : 'Set up'}
           </Button>
         </Row>
-      )}
+        {hasApp && (
+          <Row title="Recovery codes" body={codesLeft ? `${codesLeft.remaining} of ${codesLeft.total} left. Use one to sign in if you lose your phone.` : 'One-time codes for signing in if you lose your phone.'}>
+            {codesLeft?.remaining === 0 && <Badge tone="warning">None left</Badge>}
+            <Button size="sm" variant="secondary" loading={busy === 'codes'} onClick={newCodes} aria-label={codesLeft ? 'Get new recovery codes' : 'Create recovery codes'}>
+              <KeyRound className="h-4 w-4" /> {codesLeft ? 'Get new codes' : 'Create codes'}
+            </Button>
+          </Row>
+        )}
+        {!hasApp && info.recoveryCodes && (
+          <Row title="Recovery codes" body="Only recovery codes are left, so signing in still asks for one. Set up an authenticator app, or remove them.">
+            <Badge tone="warning">No app</Badge>
+            <Button size="sm" variant="secondary" loading={busy === 'codes'} onClick={removeCodes} aria-label="Remove recovery codes">
+              Remove
+            </Button>
+          </Row>
+        )}
+        {(!hasApp || info.email) && (
+          <Row
+            title="Email codes"
+            body={
+              info.email
+                ? hasApp
+                  ? `Still on: signing in asks for a code sent to ${info.emailHint}, not your authenticator app. Turn them off to use the app.`
+                  : `On. Signing in asks for a code sent to ${info.emailHint}.`
+                : 'Get a code by email each time you sign in. An authenticator app is safer: it doesn’t depend on your email account.'
+            }
+          >
+            {info.email ? <Badge tone={hasApp ? 'warning' : 'success'}>On</Badge> : null}
+            <Button size="sm" variant="secondary" loading={busy === 'email'} onClick={() => (info.email ? turnOffEmail() : setEmailOn(true))} aria-label={info.email ? 'Turn off email codes' : 'Turn on email codes'}>
+              <Mail className="h-4 w-4" /> {info.email ? 'Turn off' : 'Turn on'}
+            </Button>
+          </Row>
+        )}
+      </Section>
       {enrolling && (
         <EnrollDialog
           info={info}
@@ -248,7 +250,7 @@ export function SecuritySettings({ section: Section, row: Row }: { section: Reac
       <Dialog open={!!codes} onClose={() => setCodes(null)} title="Save your recovery codes" footer={<Button onClick={() => setCodes(null)}>I’ve saved them</Button>}>
         {codes && <RecoveryCodes codes={codes} />}
       </Dialog>
-    </Section>
+    </>
   );
 }
 

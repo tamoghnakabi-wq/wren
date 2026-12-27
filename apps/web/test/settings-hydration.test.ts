@@ -15,6 +15,10 @@ vi.mock('next/navigation', () => ({ useRouter: () => ({ push() {}, replace() {},
 vi.mock('@/components/app/provider', () => ({
   useApp: () => ({ profile: { display_name: 'Tam', timezone: 'Australia/Melbourne' }, email: 'tam@example.test', devices: [], desktop: null }),
 }));
+vi.mock('@/components/app/settings-view', () => import('../src/components/app/settings-view'));
+vi.mock('@/components/app/settings-window', () => ({ pageUnder: () => '/app' }));
+vi.mock('@/lib/client/settings-window', () => import('../src/lib/client/settings-window'));
+vi.mock('@/lib/client/windows', () => import('../src/lib/client/windows'));
 vi.mock('@/components/app/security-settings', () => ({ SecuritySettings: () => null }));
 vi.mock('@/components/app/permissions-settings', () => ({ PermissionsSettings: () => null }));
 vi.mock('@/components/app/push', () => ({ currentPushEndpoint: async () => null, enablePush: async () => {}, forgetPushHere: async () => {}, pushState: () => 'default' }));

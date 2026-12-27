@@ -1,6 +1,7 @@
 'use client';
 
 import { useSyncExternalStore } from 'react';
+import { glideSidebar } from './glide';
 
 // Collapsible panes: the left sidebar (icon rail when collapsed) and the task details panel.
 // The state is an attribute on <html> (set before paint by the root layout's inline script,
@@ -23,8 +24,12 @@ export function togglePane(p: Pane) {
   const { attr, value, key } = PANES[p];
   const root = document.documentElement;
   const collapse = root.dataset[attr] !== value;
-  if (collapse) root.dataset[attr] = value;
-  else delete root.dataset[attr];
+  const flip = () => {
+    if (collapse) root.dataset[attr] = value;
+    else delete root.dataset[attr];
+  };
+  if (p === 'sidebar') glideSidebar(flip);
+  else flip();
   try {
     localStorage.setItem(key, collapse ? value : 'open');
   } catch {

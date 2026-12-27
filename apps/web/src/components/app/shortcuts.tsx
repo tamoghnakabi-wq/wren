@@ -3,6 +3,7 @@
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef } from 'react';
 import { desktop } from '@/lib/client/desktop';
+import { closeSettings } from '@/lib/client/settings-window';
 import { NEW_CHAT, openChatWindow, roomForWindows } from '@/lib/client/windows';
 
 // Keyboard shortcuts across the app (after T3 Code's): ⌥⌘N a new task; in the desktop app, which has no browser
@@ -38,6 +39,7 @@ export function useShortcuts(tasks: string[], onShortcuts: () => void) {
       // ⌥⌘N / Ctrl+Alt+N: a new task (⌘N too in the desktop app, where no browser window would open).
       if (mod && e.code === 'KeyN' && !e.shiftKey && (e.altKey || inApp)) {
         e.preventDefault();
+        closeSettings();
         router.push('/app?compose=1');
         return;
       }
@@ -57,6 +59,7 @@ export function useShortcuts(tasks: string[], onShortcuts: () => void) {
           const id = list.current[Number(e.key) - 1];
           if (id) {
             e.preventDefault();
+            closeSettings();
             router.push(`/app/s/${id}`);
           }
           return;

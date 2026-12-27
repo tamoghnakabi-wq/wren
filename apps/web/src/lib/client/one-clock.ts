@@ -19,10 +19,12 @@ export function useOneClock() {
     const tick = () => {
       if (document.hidden) return;
       beat++;
+      // Under Settings' glass nothing moves: every step there would blur the whole app anew.
+      const under = document.querySelector('.wren-under[inert]');
       for (const a of moving) {
         // Its element is gone, or its class says something else now.
         if (a.playState === 'idle') moving.delete(a);
-        else if (beat % STEPPED[a.animationName] === 0) a.currentTime = beat * BEAT_MS;
+        else if (beat % STEPPED[a.animationName] === 0 && !under?.contains((a.effect as KeyframeEffect).target)) a.currentTime = beat * BEAT_MS;
       }
       if (!moving.size) {
         clearInterval(timer);

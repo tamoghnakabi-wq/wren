@@ -349,13 +349,13 @@
 }
 /* The strip the Mac window is dragged by takes every press on it, whatever is drawn above; what's pressed or moved
    itself is taken out of it. (These come after .titlebar-drag in the page, which is what makes that work.) */
-:root[data-titlebar='hidden'] :is(.sheet-head :is(a, button, input, form, [role='menu']), .chat-side header :is(a, button, input, form, [role='menu']), .chat-window, .over-page, dialog, .toast-in) {
+:root[data-titlebar='hidden'] :is(.sheet-head :is(a, button, input, form, [role='menu']), .chat-side header :is(a, button, input, form, [role='menu']), .chat-window, .settings-window, .over-page, dialog, .toast-in) {
   -webkit-app-region: no-drag;
   app-region: no-drag;
 }
 /* The mark is inherited: without this every line inside takes its own piece out of the strip, a chat's scrolled-away
    messages included. (`none` doesn't undo it in Chromium 152; `initial` does.) */
-:root[data-titlebar='hidden'] :is(.sheet-head :is(a, button, form, [role='menu']), .chat-side header :is(a, button, form, [role='menu']), .chat-window, .over-page, dialog, .toast-in) > * {
+:root[data-titlebar='hidden'] :is(.sheet-head :is(a, button, form, [role='menu']), .chat-side header :is(a, button, form, [role='menu']), .chat-window, .settings-window, .over-page, dialog, .toast-in) > * {
   -webkit-app-region: initial;
   app-region: initial;
 }
@@ -389,7 +389,7 @@
   user-select: none;
   will-change: transform;
 }
-.dark .chat-window {
+.dark :is(.chat-window, .settings-window) {
   --bg: #161616;
   --surface: #1e1e1e;
   --surface-2: #232323;
@@ -421,6 +421,134 @@
     transform: translateY(14px) scale(0.96);
   }
 }
+/* Settings floats in the middle, and the app behind it is under frosted glass (components/app/settings-window.tsx). */
+.settings-glass {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  padding-top: var(--wren-titlebar);
+  background: var(--frost);
+  -webkit-backdrop-filter: blur(12px) saturate(1.5);
+  backdrop-filter: blur(12px) saturate(1.5);
+  animation: wren-fade 0.22s ease-out backwards;
+}
+.settings-window {
+  position: relative;
+  width: min(1080px, 100vw - 96px);
+  height: min(780px, 100dvh - var(--wren-titlebar) - 88px);
+  border-radius: 18px;
+  overflow: hidden;
+  /* The same light falls on it as on the left bar: from the top corner, and the agent's own from the bottom one. What's
+     behind it is blurred already. */
+  background:
+    radial-gradient(22rem 15rem at 1rem -3rem, var(--desk-light), transparent 74%),
+    radial-gradient(22rem 26rem at -5rem 106%, color-mix(in oklab, var(--agent-light) var(--desk-tint), transparent), transparent 78%),
+    var(--window-glass);
+  box-shadow: inset 0 1px 0 var(--glass-edge), var(--window-shadow);
+  animation: wren-window 0.3s cubic-bezier(0.2, 0.9, 0.25, 1) backwards;
+}
+.settings-glass[data-leaves] {
+  pointer-events: none;
+  animation: wren-fade-out 0.17s ease-in both;
+}
+.settings-glass[data-leaves] .settings-window {
+  animation: wren-window-out 0.17s ease-in both;
+}
+@keyframes wren-window-out {
+  to {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+}
+.wren-app {
+  --frost: rgb(226 226 222 / 0.5);
+  --window-glass: rgb(236 236 232 / 0.78);
+}
+.dark .wren-app {
+  --frost: rgb(0 0 0 / 0.42);
+  --window-glass: rgb(34 34 34 / 0.72);
+}
+@media (prefers-reduced-transparency: reduce) {
+  .wren-app,
+  .dark .wren-app {
+    --window-glass: var(--desk);
+    --frost: color-mix(in oklab, var(--desk) 92%, transparent);
+  }
+}
+/* In the Mac app the window is see-through, and a backdrop filter leaves what's drawn there sharp: the parts themselves
+   are blurred instead. */
+:root[data-glass='native'] .wren-under > * {
+  transition: filter 0.2s ease-out;
+}
+:root[data-glass='native'] .wren-under[inert] > * {
+  filter: blur(12px) saturate(1.3);
+}
+:root[data-glass='native'] .settings-glass {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.wren-under[inert] :is(*, ::before, ::after) {
+  animation-play-state: paused !important;
+}
+.settings-sheet {
+  background: var(--bg);
+  overflow: hidden;
+}
+@container page (width >= 640px) {
+  .settings-sheet {
+    border-radius: 11px;
+    box-shadow:
+      0 0 0 1px var(--glass-line),
+      0 1px 2px rgb(0 0 0 / 0.06);
+  }
+}
+/* The open section: the mark glides to the next one, and what it holds comes in under it. */
+.settings-mark {
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 36px;
+  border-radius: 9px;
+  background: var(--glass-on);
+  box-shadow:
+    0 0 0 1px var(--glass-line),
+    0 1px 2px rgb(0 0 0 / 0.05);
+  transition:
+    transform 0.32s cubic-bezier(0.32, 0.72, 0, 1),
+    opacity 0.15s ease;
+}
+.settings-part {
+  animation: wren-part 0.26s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+}
+@keyframes wren-part {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+/* The left bar on its way open or closed (lib/client/glide.ts). */
+.wren-sidebar[data-gliding='open'] {
+  overflow: clip;
+}
+/* Icons cross from the wide bar's places to the rail's and back: not cut off at the rail's width or the row's height. */
+.wren-sidebar[data-gliding='closed'] .scroll-fade {
+  overflow: visible;
+  mask-image: none;
+  clip-path: inset(-80px -240px 0 0);
+}
+.wren-sidebar[data-gliding] .wren-faces > div {
+  overflow: visible;
+}
+.wren-sidebar[data-gliding='closed'] .wren-faces {
+  animation: wren-line 0.36s ease-out backwards;
+}
+@keyframes wren-line {
+  0%,
+  40% {
+    border-color: transparent;
+  }
+}
 /* The agent you're writing to, on Home: another one picked hops in. */
 .home-face {
   animation: wren-dialog 0.34s cubic-bezier(0.3, 1.5, 0.5, 1) backwards;
@@ -446,8 +574,15 @@
 @media (prefers-reduced-motion: reduce) {
   .chat-window,
   .home-face,
+  .settings-glass,
+  .settings-window,
+  .settings-part,
   .side-in {
     animation: none;
+  }
+  .settings-mark,
+  :root[data-glass='native'] .wren-under > * {
+    transition: none;
   }
   :root {
     transition: none;
@@ -825,7 +960,24 @@ dialog[open].dialog-in::backdrop {
   }
 }
 .drawer-in {
-  animation: wren-slide-in 0.24s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  animation: wren-slide-in 0.34s cubic-bezier(0.32, 0.72, 0, 1) both;
+}
+/* Names of their own: the same one played backwards would only jump to its other end. */
+@keyframes wren-slide-out {
+  to {
+    transform: translateX(-100%);
+  }
+}
+@keyframes wren-fade-out {
+  to {
+    opacity: 0;
+  }
+}
+.drawer-out {
+  animation: wren-slide-out 0.22s cubic-bezier(0.4, 0, 0.9, 0.7) both;
+}
+.fade-out {
+  animation: wren-fade-out 0.22s ease-in both;
 }
 .fade-in {
   animation: wren-fade 0.2s ease-out both;

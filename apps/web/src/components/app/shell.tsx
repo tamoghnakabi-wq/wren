@@ -14,6 +14,7 @@ import { useOneClock } from '@/lib/client/one-clock';
 import { useInApp, useIsMac } from '@/lib/client/platform';
 import { ChatWindows, PutAway, SideChat } from './chat-windows';
 import { badge, NAV, SidebarContent, useInboxCount } from './sidebar';
+import { SettingsWindow, useSettingsWindow } from './settings-window';
 import { PushPrompt } from './push';
 import { DesktopLinkBanner } from './desktop-link';
 import { ChatGPTWelcome } from './chatgpt-ui';
@@ -22,6 +23,7 @@ import { CommandPalette, openPalette, usePaletteRequests } from './command-palet
 import { SHORTCUTS_EVENT, shortcutList, useShortcuts } from './shortcuts';
 import { usePageName } from '@/lib/client/page-name';
 import { notifySettingsLocation } from '@/lib/client/settings-sections';
+import { closeSettings, openSettings } from '@/lib/client/settings-window';
 
 /**
  * On the desktop layout the sheet scrolls, not the window, so what the browser does for a window is done here: a new
@@ -141,14 +143,21 @@ export function Shell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const [drawer, setDrawer] = useState(false);
+  // Sliding away: still there until it's out of sight.
+  const [drawerLeaves, setDrawerLeaves] = useState(false);
   const [drawerFor, setDrawerFor] = useState(pathname);
   // Navigating closes the menu (adjusted during render rather than in an effect).
   if (drawerFor !== pathname) {
     setDrawerFor(pathname);
+    if (drawer) setDrawerLeaves(true);
     setDrawer(false);
   }
   const fullBleed = pathname.startsWith('/app/s/') || pathname.startsWith('/app/page/') || pathname.startsWith('/app/compare/');
-  const closeDrawer = useCallback(() => setDrawer(false), []);
+  const closeDrawer = useCallback(() => {
+    setDrawerLeaves(true);
+    setDrawer(false);
+  }, []);
+  const drawerGone = useCallback(() => setDrawerLeaves(false), []);
   const [palette, setPalette] = useState(false);
   const closePalette = useCallback(() => setPalette(false), []);
   const [shortcuts, setShortcuts] = useState(false);
@@ -162,11 +171,12 @@ export function Shell({ children }: { children: ReactNode }) {
   useSheetScroll(pathname);
   useScrollKeys();
   useOneClock();
+  const settings = useSettingsWindow();
   // ⌘1–⌘9: the chats as the sidebar lists them.
   const listed = useMemo(() => groupChats(active, recent, approvals).flatMap((g) => g.rows.map((x) => x.s.id)).slice(0, 9), [active, recent, approvals]);
   useShortcuts(listed, showShortcuts);
   usePaletteRequests(() => {
-    setDrawer(false);
+    if (drawer) closeDrawer();
     setPalette(true);
   });
 
@@ -176,8 +186,11 @@ export function Shell({ children }: { children: ReactNode }) {
       const target = (e as CustomEvent<unknown>).detail;
       if (typeof target === 'string') {
         const safe = safeNext(target, '/app');
+        const settings = safe.startsWith('/app/settings');
+        if (settings && openSettings(safe)) return;
+        closeSettings();
         router.push(safe);
-        if (safe.startsWith('/app/settings')) notifySettingsLocation();
+        if (settings) notifySettingsLocation();
       }
     };
     window.addEventListener('wren:navigate', onNav);
@@ -249,31 +262,35 @@ export function Shell({ children }: { children: ReactNode }) {
   return (
     <div className="wren-frame relative isolate flex min-h-dvh lg:h-dvh lg:min-h-0 lg:overflow-hidden">
       <div aria-hidden className="wren-desk" />
-      <a href="#main" className="sr-only z-[70] rounded-lg bg-primary px-3 py-2 text-sm font-medium text-primary-fg focus:not-sr-only focus:fixed focus:top-[calc(var(--wren-titlebar)+0.75rem)] focus:left-3">
-        Skip to content
-      </a>
-      <aside className="wren-sidebar relative z-20 hidden w-[272px] shrink-0 flex-col pt-[var(--wren-titlebar)] lg:flex rail:w-[68px]">
-        <SidebarContent collapsible />
-        <RailTips />
-      </aside>
+      {/* Everything Settings floats over: out of reach, and at rest, while it's under the glass. */}
+      <div className="wren-under contents" inert={settings}>
+        <a href="#main" className="sr-only z-[70] rounded-lg bg-primary px-3 py-2 text-sm font-medium text-primary-fg focus:not-sr-only focus:fixed focus:top-[calc(var(--wren-titlebar)+0.75rem)] focus:left-3">
+          Skip to content
+        </a>
+        <aside className="wren-sidebar relative z-20 hidden w-[272px] shrink-0 flex-col pt-[var(--wren-titlebar)] lg:flex rail:w-[68px]">
+          <SidebarContent collapsible />
+          <RailTips />
+        </aside>
 
-      {drawer && <Drawer onClose={closeDrawer} />}
+        {(drawer || drawerLeaves) && <Drawer leaves={!drawer} onClose={closeDrawer} onGone={drawerGone} />}
 
-      {/* As wide as PAGE_MIN at least (lib/client/windows.ts): a chat docked beside it gives way first. */}
-      <div className="wren-sheet flex min-w-0 flex-1 flex-col pt-[var(--wren-titlebar)] lg:min-w-[400px] lg:pt-0">
-        {!fullBleed && <MobileTopBar onMenu={() => setDrawer(true)} />}
-        <main id="main" tabIndex={-1} className={cx('flex-1 focus:outline-none lg:min-h-0', fullBleed ? 'lg:overflow-hidden' : 'px-4 pt-4 pb-28 scrollbar-thin sm:px-6 lg:overflow-y-auto lg:px-10 lg:pt-12 lg:pb-14')}>
-          <div className={cx('lg:@container/page', fullBleed ? 'lg:h-full' : 'mx-auto w-full max-w-5xl')}>
-            {!fullBleed && <DesktopLinkBanner />}
-            {children}
-          </div>
-        </main>
-        {!fullBleed && <MobileTabBar />}
+        {/* As wide as PAGE_MIN at least (lib/client/windows.ts): a chat docked beside it gives way first. */}
+        <div className="wren-sheet flex min-w-0 flex-1 flex-col pt-[var(--wren-titlebar)] lg:min-w-[400px] lg:pt-0">
+          {!fullBleed && <MobileTopBar onMenu={() => setDrawer(true)} />}
+          <main id="main" tabIndex={-1} className={cx('flex-1 focus:outline-none lg:min-h-0', fullBleed ? 'lg:overflow-hidden' : 'px-4 pt-4 pb-28 scrollbar-thin sm:px-6 lg:overflow-y-auto lg:px-10 lg:pt-12 lg:pb-14')}>
+            <div className={cx('lg:@container/page', fullBleed ? 'lg:h-full' : 'mx-auto w-full max-w-5xl')}>
+              {!fullBleed && <DesktopLinkBanner />}
+              {children}
+            </div>
+          </main>
+          {!fullBleed && <MobileTabBar />}
+        </div>
+        <SideChat />
+        <PutAway />
+        <ChatWindows />
+        <PushPrompt />
       </div>
-      <SideChat />
-      <PutAway />
-      <ChatWindows />
-      <PushPrompt />
+      <SettingsWindow />
       <ChatGPTWelcome />
       <WhatsNew />
       <CommandPalette open={palette} onClose={closePalette} />
@@ -314,9 +331,16 @@ function ShortcutsDialog({ onClose }: { onClose: () => void }) {
 }
 
 /** The phone menu: a modal panel that slides in, closes on Escape or a tap outside, and returns focus. */
-function Drawer({ onClose }: { onClose: () => void }) {
+function Drawer({ leaves, onClose, onGone }: { leaves: boolean; onClose: () => void; onGone: () => void }) {
   const panel = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    if (!leaves) return;
+    // Also where nothing moves (reduced motion, a tab in the background).
+    const t = setTimeout(onGone, 220);
+    return () => clearTimeout(t);
+  }, [leaves, onGone]);
+  useEffect(() => {
+    if (leaves) return;
     const opener = document.activeElement as HTMLElement | null;
     const overflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
@@ -331,12 +355,12 @@ function Drawer({ onClose }: { onClose: () => void }) {
       document.body.style.overflow = overflow;
       opener?.focus();
     };
-  }, [onClose]);
+  }, [leaves, onClose]);
   return (
-    <div className="fixed inset-0 z-50 lg:hidden" role="dialog" aria-modal="true" aria-label="Menu">
-      <div className="fade-in absolute inset-0 bg-black/40 backdrop-blur-[1px]" onClick={onClose} />
+    <div className={cx('fixed inset-0 z-50 lg:hidden', leaves && 'pointer-events-none')} role="dialog" aria-modal="true" aria-label="Menu" inert={leaves}>
+      <div className={cx(leaves ? 'fade-out' : 'fade-in', 'absolute inset-0 bg-black/40 backdrop-blur-[1px]')} onClick={onClose} />
       {/* A link closes it even when it leads to the page that's open already (or to a part of it). */}
-      <aside ref={panel} onClick={(e) => (e.target as Element).closest('a') && onClose()} className="drawer-in glass-pop absolute inset-y-0 left-0 flex w-[84%] max-w-[312px] flex-col rounded-r-3xl border-y-0 border-l-0" style={{ paddingTop: 'max(env(safe-area-inset-top), var(--wren-titlebar))' }}>
+      <aside ref={panel} onClick={(e) => (e.target as Element).closest('a') && onClose()} className={cx(leaves ? 'drawer-out' : 'drawer-in', 'glass-pop absolute inset-y-0 left-0 flex w-[84%] max-w-[312px] flex-col rounded-r-3xl border-y-0 border-l-0')} style={{ paddingTop: 'max(env(safe-area-inset-top), var(--wren-titlebar))' }}>
         <button className="icon-btn absolute top-2.5 right-2.5 z-10" style={{ marginTop: 'max(env(safe-area-inset-top), var(--wren-titlebar))' }} onClick={onClose} aria-label="Close menu">
           <X className="h-5 w-5" />
         </button>

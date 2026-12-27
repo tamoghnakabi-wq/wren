@@ -11,6 +11,7 @@ import { openShortcuts } from './shortcuts';
 import { openWhatsNew } from './whats-new';
 import { StatusPill } from './status';
 import { api } from '@/lib/client/api';
+import { closeSettings, openSettings } from '@/lib/client/settings-window';
 import { NEW_CHAT, openChatWindow, SIDE_FROM, useRoomFor, WINDOWS_FROM } from '@/lib/client/windows';
 import type { SessionStatus } from '@/lib/client/types';
 import { markWords, searchWords, type SearchResult } from '@/lib/search';
@@ -237,7 +238,10 @@ function Palette({ onClose }: { onClose: () => void }) {
     const task = /^\/app\/s\/([0-9a-f-]{36})/.exec(item.href ?? '')?.[1];
     if (task && floating && canFloat) openWindow(task);
     else if (item.run) item.run();
-    else if (item.href) router.push(item.href);
+    else if (item.href && !(item.href === '/app/settings' && openSettings())) {
+      closeSettings(); // also when it leads to the page Settings is over
+      router.push(item.href);
+    }
   };
 
   const groups: { name: string; items: (Item & { index: number })[] }[] = [];
