@@ -11,6 +11,7 @@ import { AgentForm, draftFromAgent, toPayload, type AgentDraft } from '@/compone
 import { Composer } from '@/components/app/composer';
 import { MemoryImport } from '@/components/app/memory-import';
 import { PlaybookTab } from '@/components/app/playbook-tab';
+import { useStageLight } from '@/lib/client/stage-light';
 import { useApp } from '@/components/app/provider';
 import { SessionList } from '@/components/app/session-list';
 import { Button, ButtonLink, Dialog, EmptyState, Input, Label, Select, Skeleton, SkeletonList, Tabs, timeAgo, useConfirm, useToast, LoadFailed } from '@/components/ui';
@@ -39,6 +40,7 @@ function AgentView() {
   const toast = useToast();
   const confirm = useConfirm();
   const agent = agentById(id);
+  useStageLight(agent?.color);
   // A link can open a tab (Home's "Bring over what ChatGPT knows" opens Memory).
   const asked = useSearchParams().get('tab');
   const routeKey = `${id}|${asked ?? ''}`;

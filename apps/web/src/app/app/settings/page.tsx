@@ -1,7 +1,6 @@
 'use client';
 
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import {
   Bell,
   BellRing,
@@ -28,6 +27,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { currentPushEndpoint, enablePush, forgetPushHere, pushState, type PushState } from '@/components/app/push';
+import { signOutHere } from '@/components/app/sign-out';
 import { useApp } from '@/components/app/provider';
 import { openShortcuts } from '@/components/app/shortcuts';
 import { openWhatsNew } from '@/components/app/whats-new';
@@ -37,7 +37,6 @@ import { Badge, Button, buttonClass, Card, cx, Input, Label, Select, Skeleton, S
 import { api } from '@/lib/client/api';
 import { useDesktop, type DesktopPolicy, type DesktopStatus, type WrenDesktop } from '@/lib/client/desktop';
 import { resolveSettingsTarget, searchSettings, SETTINGS_LOC_EVENT, SETTINGS_TABS, visibleTabs, type SettingsSearchItem, type SettingsTab } from '@/lib/client/settings-sections';
-import { supabase } from '@/lib/client/supabase';
 import { hourText, morningHour } from '@/lib/digest-text';
 import { compareVersions } from '@wren/core/semver';
 
@@ -164,6 +163,8 @@ export default function SettingsPage() {
     setActiveMatch(0);
     setSettingsUrl(tab, null);
     if (typeof window !== 'undefined') window.scrollTo(0, 0);
+    // On the desktop layout the sheet scrolls, not the window.
+    document.getElementById('main')?.scrollTo(0, 0);
   };
 
   const openSearchResult = (item: SettingsSearchItem) => {
@@ -178,9 +179,9 @@ export default function SettingsPage() {
 
   return (
     <div className="mx-auto w-full max-w-[932px] lg:pt-2">
-      <div className="flex flex-col gap-6 md:flex-row md:items-start md:gap-8">
+      <div className="flex flex-col gap-6 wide:flex-row wide:items-start wide:gap-8">
         {/* Mobile header + search + horizontal category strip */}
-        <div className="space-y-3 md:hidden">
+        <div className="space-y-3 wide:hidden">
           <h1 className="font-display text-2xl font-bold tracking-tight">Settings</h1>
           <SearchBox
             value={query}
@@ -218,7 +219,7 @@ export default function SettingsPage() {
 
         {/* Desktop left Settings rail: lg:top-12 (48px) matches main's lg:pt-10 (40px) + wrapper's lg:pt-2 (8px),
             so sticky never pushes the rail downward on tall tabs or snaps upward on short tabs. */}
-        <aside className="hidden w-[228px] shrink-0 flex-col md:sticky md:top-6 md:flex lg:top-12">
+        <aside className="hidden w-[228px] shrink-0 flex-col wide:sticky wide:flex wide:max-lg:top-6 lg:top-12">
           <SearchBox
             inputRef={searchInputRef}
             value={query}
@@ -1378,7 +1379,6 @@ function Appearance() {
 }
 
 function Account() {
-  const router = useRouter();
   const toast = useToast();
   const confirm = useConfirm();
   const d = useDesktop();
@@ -1389,12 +1389,7 @@ function Account() {
         <Button
           size="sm"
           variant="secondary"
-          onClick={async () => {
-            await forgetPushHere();
-            await supabase().auth.signOut();
-            router.replace('/login');
-            router.refresh();
-          }}
+          onClick={() => void signOutHere()}
         >
           Sign out
         </Button>
@@ -1422,9 +1417,7 @@ function Account() {
             try {
               await api('/api/account/settings', { method: 'DELETE', body: { confirm: 'DELETE' } });
               // The account's subscriptions went with it; end this browser's and close what it shows.
-              await forgetPushHere({ local: true });
-              await supabase().auth.signOut();
-              router.replace('/');
+              await signOutHere('/', { local: true });
             } catch (e) {
               toast((e as Error).message, 'error');
               setDeleting(false);

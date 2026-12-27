@@ -3,7 +3,8 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { approvalNotice } from '@wren/core/approval-notice';
 import { api } from '@/lib/client/api';
-import { useLive } from '@/lib/client/live';
+import { appQueries, type AppQuery, type StartData } from '@/lib/app-queries';
+import { expectRows, useLive } from '@/lib/client/live';
 import { supabase } from '@/lib/client/supabase';
 import { desktop, type DesktopStatus } from '@/lib/client/desktop';
 import { safeNext } from '@/lib/next-path';
@@ -23,6 +24,11 @@ interface AppState {
   notifications: Notification[];
   unread: number;
   active: Session[];
+  /** The chats that moved last, whatever their state (the sidebar's list; Home's recent tasks). */
+  recent: Session[];
+  recentLoading: boolean;
+  recentFailed: boolean;
+  reloadRecent: () => void;
   desktop: DesktopStatus | null;
   flags: { platform: boolean; testModel: boolean; push: boolean };
   reloadProfile: () => void;
@@ -45,20 +51,22 @@ export function useApp(): AppState {
   return c;
 }
 
-export function AppProvider({ userId, email, children }: { userId: string; email: string; children: ReactNode }) {
-  const profile = useLive<Profile>({ table: 'profiles', eq: { id: userId } });
-  const agents = useLive<Agent>({ table: 'agents', eq: { user_id: userId }, is: { archived_at: null }, order: { column: 'created_at', ascending: true }, realtimeFilter: { column: 'user_id', value: userId } });
-  const devices = useLive<Device>({ table: 'devices', eq: { user_id: userId }, is: { revoked_at: null }, order: { column: 'created_at', ascending: true }, realtimeFilter: { column: 'user_id', value: userId } });
-  const approvals = useLive<Approval>({ table: 'approvals', eq: { user_id: userId, status: 'pending' }, order: { column: 'created_at' }, limit: 50, realtimeFilter: { column: 'user_id', value: userId } });
-  const notifications = useLive<Notification>({ table: 'notifications', eq: { user_id: userId }, order: { column: 'created_at' }, limit: 60, realtimeFilter: { column: 'user_id', value: userId } });
-  const active = useLive<Session>({
-    table: 'sessions',
-    eq: { user_id: userId },
-    inList: { column: 'status', values: ['queued', 'running', 'waiting', 'paused'] },
-    order: { column: 'last_event_at' },
-    limit: 30,
-    realtimeFilter: { column: 'user_id', value: userId },
+/** `start`: the lists' first rows, on their way with the page (lib/start-data.ts). */
+export function AppProvider({ userId, email, start, children }: { userId: string; email: string; start?: Promise<StartData>; children: ReactNode }) {
+  const [q] = useState(() => {
+    const queries = appQueries(userId);
+    // Made a real promise first: the one React hands over from the server has a `then` that returns nothing.
+    const ahead = start && Promise.resolve(start);
+    if (ahead) for (const name of Object.keys(queries) as AppQuery[]) expectRows(queries[name], ahead.then((s) => s[name]));
+    return queries;
   });
+  const profile = useLive<Profile>(q.profile);
+  const agents = useLive<Agent>(q.agents);
+  const devices = useLive<Device>(q.devices);
+  const approvals = useLive<Approval>(q.approvals);
+  const notifications = useLive<Notification>(q.notifications);
+  const active = useLive<Session>(q.active);
+  const recent = useLive<Session>(q.recent);
   const [desk, setDesk] = useState<DesktopStatus | null>(null);
   const [flags, setFlags] = useState({ platform: false, testModel: false, push: false });
   useEffect(() => {
@@ -164,12 +172,16 @@ export function AppProvider({ userId, email, children }: { userId: string; email
       notifications: notifications.rows,
       unread: notifications.rows.filter((n) => !n.read_at).length,
       active: active.rows,
+      recent: recent.rows,
+      recentLoading: recent.loading,
+      recentFailed: !!recent.error && !recent.rows.length,
+      reloadRecent: recent.reload,
       desktop: desk,
       flags,
       reloadProfile: profile.reload,
       agentById: (id) => agents.rows.find((a) => a.id === id),
     }),
-    [userId, email, profile.rows, profile.reload, agents.rows, agents.loading, agents.error, agents.reload, devices.rows, approvals.rows, notifications.rows, active.rows, desk, flags],
+    [userId, email, profile.rows, profile.reload, agents.rows, agents.loading, agents.error, agents.reload, devices.rows, approvals.rows, notifications.rows, active.rows, recent.rows, recent.loading, recent.error, recent.reload, desk, flags],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

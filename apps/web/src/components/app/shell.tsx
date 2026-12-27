@@ -2,65 +2,139 @@
 
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { ArrowDownToLine, Bell, CalendarClock, FolderOpen, Gauge, Home, Inbox, LayoutGrid, LogOut, Menu, Monitor, PanelLeftClose, PanelLeftOpen, Plug, Plus, Search, Settings, Sparkles, Target, X } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { Logo, WrenMark } from '../brand';
-import { AgentAvatar } from '../agent-avatar';
-import { cx, Dialog } from '../ui';
+import { Bell, Home, Inbox, LayoutGrid, Menu, Plus, Search, Settings, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Logo } from '../brand';
+import { cx, Dialog, keepTabIn, OverPage } from '../ui';
 import { useApp } from './provider';
 import { safeNext } from '@/lib/next-path';
-import { supabase } from '@/lib/client/supabase';
-import { isLiveDevice } from '@/lib/client/types';
+import { groupChats } from '@/lib/client/chat-groups';
 import { paneShortcut, togglePane, usePaneCollapsed } from '@/lib/client/layout';
-import { forgetPushHere, PushPrompt } from './push';
+import { useOneClock } from '@/lib/client/one-clock';
+import { useInApp, useIsMac } from '@/lib/client/platform';
+import { ChatWindows, PutAway, SideChat } from './chat-windows';
+import { badge, NAV, SidebarContent, useInboxCount } from './sidebar';
+import { PushPrompt } from './push';
 import { DesktopLinkBanner } from './desktop-link';
 import { ChatGPTWelcome } from './chatgpt-ui';
-import { openWhatsNew, useHasWhatsNew, WhatsNew } from './whats-new';
+import { WhatsNew } from './whats-new';
 import { CommandPalette, openPalette, usePaletteRequests } from './command-palette';
 import { SHORTCUTS_EVENT, shortcutList, useShortcuts } from './shortcuts';
 import { usePageName } from '@/lib/client/page-name';
-import { preloadTask } from '@/lib/client/task-queries';
-import { desktop } from '@/lib/client/desktop';
 import { notifySettingsLocation } from '@/lib/client/settings-sections';
-import type { Approval, Session } from '@/lib/client/types';
-
-const NAV = [
-  { href: '/app', label: 'Home', icon: Home, exact: true },
-  { href: '/app/inbox', label: 'Inbox', icon: Inbox, badge: 'inbox' as const },
-  { href: '/app/agents', label: 'Agents', icon: LayoutGrid },
-  { href: '/app/files', label: 'Files', icon: FolderOpen },
-  { href: '/app/goals', label: 'Goals', icon: Target },
-  { href: '/app/schedules', label: 'Schedules', icon: CalendarClock },
-  { href: '/app/connections', label: 'Connections', icon: Plug },
-  { href: '/app/usage', label: 'Usage', icon: Gauge },
-  { href: '/app/settings', label: 'Settings', icon: Settings },
-];
-
-function useInboxCount() {
-  const { approvals, unread } = useApp();
-  return approvals.length + unread;
-}
-
-/** Count badge text: very large numbers read as 99+. */
-const badge = (n: number) => (n > 99 ? '99+' : String(n));
-
-/** Active tasks the sidebar lists at most (⌘1–⌘9 open the first nine in the desktop app). */
-const ACTIVE_SHOWN = 6;
-
-type ActiveState = 'needs' | 'working' | 'queued' | 'paused';
 
 /**
- * The sidebar's active tasks, in the order shown: the ones waiting for you first (a question, a card or an
- * approval), then working, then waiting to start, then paused; newest activity first within each.
+ * On the desktop layout the sheet scrolls, not the window, so what the browser does for a window is done here: a new
+ * page starts at its top (or at the part its link names), going back finds the last one where it was left (waiting a
+ * moment for its lists to load).
  */
-function orderActive(active: Session[], approvals: Approval[]): { s: Session; state: ActiveState }[] {
-  const asked = new Set(approvals.map((a) => a.session_id));
-  const state = (s: Session): ActiveState => (s.status === 'waiting' || asked.has(s.id) ? 'needs' : s.status === 'running' ? 'working' : s.status === 'queued' ? 'queued' : 'paused');
-  const rank: Record<ActiveState, number> = { needs: 0, working: 1, queued: 2, paused: 3 };
-  return active
-    .filter((s) => !s.archived_at)
-    .map((s) => ({ s, state: state(s) }))
-    .sort((a, b) => rank[a.state] - rank[b.state] || Date.parse(b.s.last_event_at) - Date.parse(a.s.last_event_at));
+function useSheetScroll(pathname: string) {
+  const kept = useRef(new Map<string, number>());
+  const popped = useRef(false);
+  const shown = useRef(pathname);
+  useEffect(() => {
+    // Only to another page: back over what was after the `?` leaves this one where it is.
+    const on = () => {
+      popped.current = window.location.pathname !== shown.current;
+    };
+    window.addEventListener('popstate', on);
+    return () => window.removeEventListener('popstate', on);
+  }, []);
+  // A link to a part of this page pressed again: the address stays the same, so nothing else goes back to it.
+  useEffect(() => {
+    const on = (e: MouseEvent) => {
+      const a = (e.target as Element).closest<HTMLAnchorElement>('a[href*="#"]');
+      if (a?.hash && a.href === window.location.href && !e.metaKey && !e.ctrlKey && !e.shiftKey) document.getElementById(a.hash.slice(1))?.scrollIntoView();
+    };
+    document.addEventListener('click', on);
+    return () => document.removeEventListener('click', on);
+  }, []);
+  useEffect(() => {
+    const el = document.getElementById('main');
+    if (!el) return;
+    const places = kept.current;
+    const want = popped.current ? (places.get(pathname) ?? 0) : 0;
+    const part = popped.current ? '' : window.location.hash.slice(1);
+    popped.current = false;
+    shown.current = pathname;
+    /** Puts the page where it belongs; false while what's above that may still be loading. */
+    const put = () => {
+      const target = part && document.getElementById(part);
+      if (part) {
+        const down = target ? target.getBoundingClientRect().top - el.getBoundingClientRect().top : 0;
+        // In sight already (or a page that shows that part by itself): left as it is.
+        if (down > el.clientHeight / 2 || down < 0) el.scrollTop += down - 24;
+        return false;
+      }
+      el.scrollTop = want;
+      return el.scrollTop >= want;
+    };
+    let settled = put();
+    const watch = new ResizeObserver(() => {
+      if (!settled) settled = put();
+    });
+    if (!settled && el.firstElementChild) watch.observe(el.firstElementChild);
+    const give = () => {
+      settled = true;
+    };
+    const timer = setTimeout(give, 2500);
+    const keep = () => {
+      // Not what the next page's own length makes of it: that's heard before this page has let go.
+      if (settled && location.pathname === pathname) places.set(pathname, el.scrollTop);
+    };
+    el.addEventListener('scroll', keep, { passive: true });
+    // Whoever starts moving around has the page from then on.
+    const taken = ['wheel', 'pointerdown', 'keydown'] as const;
+    for (const t of taken) window.addEventListener(t, give, { passive: true, capture: true });
+    return () => {
+      clearTimeout(timer);
+      watch.disconnect();
+      el.removeEventListener('scroll', keep);
+      for (const t of taken) window.removeEventListener(t, give, true);
+    };
+  }, [pathname]);
+}
+
+const SCROLL_KEYS = new Set(['PageDown', 'PageUp', 'Home', 'End', ' ', 'ArrowDown', 'ArrowUp']);
+/**
+ * A key that scrolls goes to the page (or its conversation) when nothing has the focus, or only what was clicked in
+ * the sidebar. Not before it's pressed: until then Tab starts where the browser has it start.
+ */
+function useScrollKeys() {
+  useEffect(() => {
+    // The link last pressed with the pointer (by the time a key is down, :focus-visible says it was the keyboard).
+    let pressed: Element | null = null;
+    let tabbed = false;
+    const press = (e: PointerEvent) => {
+      tabbed = false;
+      pressed = (e.target as Element).closest('.wren-sidebar a');
+    };
+    const key = (e: KeyboardEvent) => {
+      tabbed = e.key === 'Tab';
+    };
+    // Only someone going through the page with Tab needs to see that the conversation has the focus (globals.css).
+    const focus = (e: FocusEvent) => {
+      const t = e.target as Element;
+      if (t.matches('[data-scrolls]')) t.toggleAttribute('data-tabbed', tabbed);
+    };
+    const on = (e: KeyboardEvent) => {
+      if (!SCROLL_KEYS.has(e.key) || e.defaultPrevented || e.ctrlKey || e.altKey) return;
+      const at = document.activeElement;
+      if (at && at !== document.body && at !== pressed) return;
+      const page = document.getElementById('main');
+      (page?.querySelector<HTMLElement>('[data-scrolls]') ?? page)?.focus({ preventScroll: true });
+    };
+    document.addEventListener('pointerdown', press, true);
+    document.addEventListener('keydown', key, true);
+    document.addEventListener('focusin', focus);
+    document.addEventListener('keydown', on);
+    return () => {
+      document.removeEventListener('pointerdown', press, true);
+      document.removeEventListener('keydown', key, true);
+      document.removeEventListener('focusin', focus);
+      document.removeEventListener('keydown', on);
+    };
+  }, []);
 }
 
 export function Shell({ children }: { children: ReactNode }) {
@@ -83,10 +157,14 @@ export function Shell({ children }: { children: ReactNode }) {
     window.addEventListener(SHORTCUTS_EVENT, showShortcuts);
     return () => window.removeEventListener(SHORTCUTS_EVENT, showShortcuts);
   }, [showShortcuts]);
-  const { active, approvals, agents } = useApp();
+  const { active, recent, approvals, agents } = useApp();
   const inbox = useInboxCount();
-  const activeIds = useMemo(() => orderActive(active, approvals).map((x) => x.s.id), [active, approvals]);
-  useShortcuts(activeIds, showShortcuts);
+  useSheetScroll(pathname);
+  useScrollKeys();
+  useOneClock();
+  // ⌘1–⌘9: the chats as the sidebar lists them.
+  const listed = useMemo(() => groupChats(active, recent, approvals).flatMap((g) => g.rows.map((x) => x.s.id)).slice(0, 9), [active, recent, approvals]);
+  useShortcuts(listed, showShortcuts);
   usePaletteRequests(() => {
     setDrawer(false);
     setPalette(true);
@@ -113,7 +191,7 @@ export function Shell({ children }: { children: ReactNode }) {
     let label = '';
     if (pathname.startsWith('/app/s/')) {
       const sid = pathname.slice('/app/s/'.length).split('/')[0];
-      const match = active.find((s) => s.id === sid);
+      const match = active.find((s) => s.id === sid) ?? recent.find((s) => s.id === sid);
       label = named || match?.title || 'Task';
     } else if (pathname.startsWith('/app/page/')) {
       label = named || 'Page';
@@ -139,7 +217,7 @@ export function Shell({ children }: { children: ReactNode }) {
     const watch = new MutationObserver(apply);
     watch.observe(document.head, { childList: true, subtree: true, characterData: true });
     return () => watch.disconnect();
-  }, [pathname, named, inbox, active, agents]);
+  }, [pathname, named, inbox, active, recent, agents]);
 
   // A file dropped beside a message box would open in this tab, in place of Wren: nothing happens instead.
   useEffect(() => {
@@ -169,27 +247,32 @@ export function Shell({ children }: { children: ReactNode }) {
   }, []);
 
   return (
-    <div className="flex min-h-dvh">
+    <div className="wren-frame relative isolate flex min-h-dvh lg:h-dvh lg:min-h-0 lg:overflow-hidden">
+      <div aria-hidden className="wren-desk" />
       <a href="#main" className="sr-only z-[70] rounded-lg bg-primary px-3 py-2 text-sm font-medium text-primary-fg focus:not-sr-only focus:fixed focus:top-[calc(var(--wren-titlebar)+0.75rem)] focus:left-3">
         Skip to content
       </a>
-      <aside className="wren-sidebar sticky top-0 z-20 hidden h-dvh w-[264px] shrink-0 flex-col border-r border-border bg-bg-subtle/60 pt-[var(--wren-titlebar)] transition-[width] duration-200 ease-out motion-reduce:transition-none lg:flex rail:w-[68px]">
+      <aside className="wren-sidebar relative z-20 hidden w-[272px] shrink-0 flex-col pt-[var(--wren-titlebar)] lg:flex rail:w-[68px]">
         <SidebarContent collapsible />
         <RailTips />
       </aside>
 
       {drawer && <Drawer onClose={closeDrawer} />}
 
-      <div className="flex min-w-0 flex-1 flex-col pt-[var(--wren-titlebar)] lg:pt-0">
+      {/* As wide as PAGE_MIN at least (lib/client/windows.ts): a chat docked beside it gives way first. */}
+      <div className="wren-sheet flex min-w-0 flex-1 flex-col pt-[var(--wren-titlebar)] lg:min-w-[400px] lg:pt-0">
         {!fullBleed && <MobileTopBar onMenu={() => setDrawer(true)} />}
-        <main id="main" tabIndex={-1} className={cx('flex-1 focus:outline-none', fullBleed ? '' : 'px-4 pt-4 pb-28 sm:px-6 lg:px-10 lg:pt-10 lg:pb-12')}>
-          <div className={cx(fullBleed ? '' : 'mx-auto w-full max-w-5xl')}>
+        <main id="main" tabIndex={-1} className={cx('flex-1 focus:outline-none lg:min-h-0', fullBleed ? 'lg:overflow-hidden' : 'px-4 pt-4 pb-28 scrollbar-thin sm:px-6 lg:overflow-y-auto lg:px-10 lg:pt-12 lg:pb-14')}>
+          <div className={cx('lg:@container/page', fullBleed ? 'lg:h-full' : 'mx-auto w-full max-w-5xl')}>
             {!fullBleed && <DesktopLinkBanner />}
             {children}
           </div>
         </main>
         {!fullBleed && <MobileTabBar />}
       </div>
+      <SideChat />
+      <PutAway />
+      <ChatWindows />
       <PushPrompt />
       <ChatGPTWelcome />
       <WhatsNew />
@@ -202,7 +285,7 @@ export function Shell({ children }: { children: ReactNode }) {
 /** Every keyboard shortcut (`?`, or the palette's "Keyboard shortcuts"). */
 function ShortcutsDialog({ onClose }: { onClose: () => void }) {
   const mac = useIsMac();
-  const inApp = useSyncExternalStore(noSubscribe, () => !!desktop(), () => false);
+  const inApp = useInApp();
   const list = shortcutList(mac, inApp);
   const groups = [...new Set(list.map((x) => x.group))];
   return (
@@ -230,71 +313,6 @@ function ShortcutsDialog({ onClose }: { onClose: () => void }) {
   );
 }
 
-/** Dot for an active task's state: amber is only ever "needs you". */
-function StateDot({ state }: { state: ActiveState }) {
-  const label = { needs: 'Needs you', working: 'Working', queued: 'Waiting to start', paused: 'Paused' }[state];
-  return (
-    <span className="relative flex h-2 w-2 shrink-0" title={label}>
-      <span className="sr-only">{label}</span>
-      {state === 'working' && <span aria-hidden className="absolute inset-0 animate-wren-pulse rounded-full bg-success" />}
-      <span aria-hidden className={cx('relative h-2 w-2 rounded-full', state === 'needs' ? 'bg-lamp' : state === 'working' ? 'bg-success' : state === 'queued' ? 'border border-border-strong' : 'bg-border-strong')} />
-    </span>
-  );
-}
-
-/**
- * The tasks going on now, one click away (as T3 Code's thread list is): the ones that need you first. Each is
- * prefetched, and its conversation loaded when the pointer rests on it, so it opens at once.
- */
-function ActiveTasks({ pathname }: { pathname: string }) {
-  const { active, approvals, agentById } = useApp();
-  const mac = useIsMac();
-  const inApp = useSyncExternalStore(noSubscribe, () => !!desktop(), () => false);
-  const list = useMemo(() => orderActive(active, approvals), [active, approvals]);
-  if (!list.length) return null;
-  const shown = list.slice(0, ACTIVE_SHOWN);
-  return (
-    <section aria-label="Active tasks" className="mt-6 rail:hidden">
-      <div className="flex items-center justify-between px-6 text-[13px] font-semibold text-muted">
-        <span>
-          Active <span className="font-normal text-faint tabular-nums">{list.length}</span>
-        </span>
-        <Link href="/app/tasks" prefetch className="rounded px-1 text-[12px] font-normal text-faint transition-colors hover:bg-surface hover:text-text">
-          All
-        </Link>
-      </div>
-      <ul className="mt-1.5 space-y-0.5 px-3">
-        {shown.map(({ s, state }, i) => {
-          const on = pathname === `/app/s/${s.id}`;
-          const a = agentById(s.agent_id);
-          return (
-            <li key={s.id}>
-              <Link
-                href={`/app/s/${s.id}`}
-                prefetch
-                onPointerEnter={() => preloadTask(s.id)}
-                onFocus={() => preloadTask(s.id)}
-                aria-current={on ? 'page' : undefined}
-                title={`${s.title}${a ? ` · ${a.name}` : ''}${inApp && i < 9 ? ` (${mac ? '⌘' : 'Ctrl+'}${i + 1})` : ''}`}
-                className={cx('flex items-center gap-2.5 rounded-lg px-3 py-1.5 text-[13px] transition-colors', on ? 'bg-surface font-medium text-text shadow-sm' : 'text-muted hover:bg-surface/70 hover:text-text')}
-              >
-                <StateDot state={state} />
-                <span className="min-w-0 flex-1 truncate">{s.title}</span>
-                {a && <AgentAvatar icon={a.icon} color={a.color} size={18} still seed={a.id} />}
-              </Link>
-            </li>
-          );
-        })}
-      </ul>
-      {list.length > shown.length && (
-        <Link href="/app/tasks" prefetch className="mx-3 mt-0.5 block rounded-lg px-3 py-1 text-[12.5px] text-faint transition-colors hover:bg-surface/70 hover:text-text">
-          {list.length - shown.length} more
-        </Link>
-      )}
-    </section>
-  );
-}
-
 /** The phone menu: a modal panel that slides in, closes on Escape or a tap outside, and returns focus. */
 function Drawer({ onClose }: { onClose: () => void }) {
   const panel = useRef<HTMLDivElement>(null);
@@ -305,17 +323,7 @@ function Drawer({ onClose }: { onClose: () => void }) {
     panel.current?.querySelector<HTMLElement>('a, button')?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
-      if (e.key !== 'Tab' || !panel.current) return;
-      // Keep Tab inside the menu while it is open.
-      const f = Array.from(panel.current.querySelectorAll<HTMLElement>('a[href], button:not([disabled])'));
-      if (!f.length) return;
-      if (e.shiftKey && document.activeElement === f[0]) {
-        e.preventDefault();
-        f[f.length - 1].focus();
-      } else if (!e.shiftKey && document.activeElement === f[f.length - 1]) {
-        e.preventDefault();
-        f[0].focus();
-      }
+      keepTabIn(e, panel.current);
     };
     document.addEventListener('keydown', onKey);
     return () => {
@@ -327,8 +335,9 @@ function Drawer({ onClose }: { onClose: () => void }) {
   return (
     <div className="fixed inset-0 z-50 lg:hidden" role="dialog" aria-modal="true" aria-label="Menu">
       <div className="fade-in absolute inset-0 bg-black/40 backdrop-blur-[1px]" onClick={onClose} />
-      <aside ref={panel} className="drawer-in absolute inset-y-0 left-0 flex w-[84%] max-w-[300px] flex-col bg-bg shadow-pop" style={{ paddingTop: 'max(env(safe-area-inset-top), var(--wren-titlebar))' }}>
-        <button className="absolute top-4 right-3 z-10 rounded-lg p-1.5 text-muted transition-colors hover:bg-bg-subtle hover:text-text" style={{ marginTop: 'max(env(safe-area-inset-top), var(--wren-titlebar))' }} onClick={onClose} aria-label="Close menu">
+      {/* A link closes it even when it leads to the page that's open already (or to a part of it). */}
+      <aside ref={panel} onClick={(e) => (e.target as Element).closest('a') && onClose()} className="drawer-in glass-pop absolute inset-y-0 left-0 flex w-[84%] max-w-[312px] flex-col rounded-r-3xl border-y-0 border-l-0" style={{ paddingTop: 'max(env(safe-area-inset-top), var(--wren-titlebar))' }}>
+        <button className="icon-btn absolute top-2.5 right-2.5 z-10" style={{ marginTop: 'max(env(safe-area-inset-top), var(--wren-titlebar))' }} onClick={onClose} aria-label="Close menu">
           <X className="h-5 w-5" />
         </button>
         <SidebarContent />
@@ -370,203 +379,13 @@ function RailTips() {
   return (
     <span ref={anchor} aria-hidden>
       {tip && (
-        <span className="fade-in pointer-events-none fixed z-50 -translate-y-1/2 rounded-md bg-primary px-2 py-1 text-[12px] font-medium whitespace-nowrap text-primary-fg shadow-pop" style={{ top: tip.top, left: tip.left }}>
-          {tip.text}
-        </span>
+        <OverPage>
+          <span aria-hidden className="fade-in pointer-events-none fixed z-50 -translate-y-1/2 rounded-md bg-primary px-2 py-1 text-[12px] font-medium whitespace-nowrap text-primary-fg shadow-pop" style={{ top: tip.top, left: tip.left }}>
+            {tip.text}
+          </span>
+        </OverPage>
       )}
     </span>
-  );
-}
-
-function noSubscribe() {
-  return () => {};
-}
-/** For shortcut hints: ⌘ on a Mac, Ctrl elsewhere (decided after hydration). */
-export function useIsMac() {
-  return useSyncExternalStore(noSubscribe, () => /Mac|iPhone|iPad/.test(navigator.platform), () => true);
-}
-
-/** Collapses the desktop sidebar to an icon rail, or expands it again. */
-function SidebarToggle() {
-  const collapsed = usePaneCollapsed('sidebar');
-  const mac = useIsMac();
-  const label = collapsed ? 'Expand sidebar' : 'Collapse sidebar';
-  return (
-    <button
-      type="button"
-      onClick={() => togglePane('sidebar')}
-      aria-label={label}
-      aria-expanded={!collapsed}
-      title={collapsed ? undefined : `${label} (${mac ? '⌘' : 'Ctrl+'}\\)`}
-      data-tip={`${label} (${mac ? '⌘' : 'Ctrl+'}\\)`}
-      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-faint transition-colors hover:bg-surface hover:text-text"
-    >
-      <PanelLeftClose className="h-4 w-4 rail:hidden" aria-hidden />
-      <PanelLeftOpen className="hidden h-4 w-4 rail:block" aria-hidden />
-    </button>
-  );
-}
-
-/** Opens the search palette; shows its shortcut. */
-function SearchButton() {
-  const mac = useIsMac();
-  return (
-    <button
-      type="button"
-      onClick={openPalette}
-      aria-keyshortcuts={mac ? 'Meta+K' : 'Control+K'}
-      data-tip={`Search (${mac ? '⌘K' : 'Ctrl K'})`}
-      className="mt-2 flex h-9 w-full items-center gap-3 rounded-lg border border-border bg-surface/60 px-3 text-sm text-muted transition-colors hover:bg-surface hover:text-text rail:mx-auto rail:h-10 rail:w-10 rail:justify-center rail:px-0"
-    >
-      <Search className="h-4 w-4 shrink-0" aria-hidden />
-      <span className="flex-1 text-left rail:sr-only">Search</span>
-      <kbd className="font-sans text-[11px] text-faint rail:hidden">{mac ? '⌘K' : 'Ctrl K'}</kbd>
-    </button>
-  );
-}
-
-function SidebarContent({ collapsible = false }: { collapsible?: boolean }) {
-  const pathname = usePathname();
-  const router = useRouter();
-  const { agents, agentsLoading, active, approvals, devices, desktop: deskStatus, email, profile } = useApp();
-  const inbox = useInboxCount();
-  const hasWhatsNew = useHasWhatsNew();
-  const rail = usePaneCollapsed('sidebar') && collapsible;
-  const asked = new Set(approvals.map((a) => a.session_id));
-  const liveAgents = new Map<string, 'waiting' | 'running'>();
-  for (const s of active) {
-    if (s.archived_at || s.status === 'paused') continue;
-    if (s.status === 'waiting' || asked.has(s.id)) liveAgents.set(s.agent_id, 'waiting');
-    else if (!liveAgents.has(s.agent_id)) liveAgents.set(s.agent_id, 'running');
-  }
-  const online = devices.filter(isLiveDevice);
-  const deviceLabel = online.length ? online.map((d) => d.name).join(', ') : `${devices.length} computer${devices.length > 1 ? 's' : ''} offline`;
-
-  return (
-    <div className="flex h-full flex-col">
-      <div className="flex items-center justify-between gap-2 px-5 pt-5 pb-4 rail:flex-col rail:px-0 rail:pb-3">
-        <Link href="/app" aria-label="Wren home" className="rounded-lg">
-          <Logo className="rail:hidden" />
-          <WrenMark className="hidden rail:block" />
-        </Link>
-        {collapsible && <SidebarToggle />}
-      </div>
-      <div className="px-3 rail:px-0">
-        <Link href="/app?compose=1" prefetch aria-label="New task" data-tip="New task" className="flex h-10 items-center justify-center gap-2 rounded-xl bg-primary text-sm font-medium text-primary-fg shadow-sm transition hover:opacity-90 rail:mx-auto rail:w-10">
-          <Plus className="h-4 w-4 shrink-0" aria-hidden /> <span className="rail:sr-only">New task</span>
-        </Link>
-        <SearchButton />
-      </div>
-      {/* The menu, the active tasks and the agents scroll together: when each had its own room, a short window (or a
-          few active tasks) left the agents a sliver of theirs. The edges fade while there is more that way. */}
-      <div className="scroll-fade mt-1 min-h-0 flex-1 overflow-y-auto py-2 scrollbar-thin rail:scrollbar-none">
-        <nav className="space-y-0.5 px-3 rail:px-2.5" aria-label="Main">
-          {NAV.map((n) => {
-            const on = n.exact ? pathname === n.href : pathname.startsWith(n.href);
-            return (
-              <Link
-                key={n.href}
-                href={n.href}
-                // Prefetched whole (page and its code), not just the layout: every app page is dynamic, and
-                // without this a click waited for the server twice (the page, then its code) before anything moved.
-                prefetch
-                aria-current={on ? 'page' : undefined}
-                data-tip={n.label}
-                className={cx('relative flex h-9 items-center gap-3 rounded-lg px-3 text-sm transition-colors rail:h-8 rail:justify-center rail:px-0 rail:[@media(max-height:760px)]:h-7', on ? 'bg-surface font-medium text-text shadow-sm' : 'text-muted hover:bg-surface/70 hover:text-text')}
-              >
-                <n.icon className="h-4 w-4 shrink-0" aria-hidden />
-                <span className="flex-1 rail:sr-only">{n.label}</span>
-                {n.badge && inbox > 0 && (
-                  <span className="rounded-full bg-brand-solid px-1.5 text-[11px] font-semibold text-brand-fg tabular-nums rail:absolute rail:top-0.5 rail:right-1 rail:px-1 rail:text-[9.5px] rail:leading-[14px]" aria-label={`${inbox} new`}>
-                    {badge(inbox)}
-                  </span>
-                )}
-              </Link>
-            );
-          })}
-        </nav>
-        <ActiveTasks pathname={pathname} />
-        <div className="mt-6 flex items-center justify-between px-6 text-[13px] font-semibold text-muted rail:mx-2.5 rail:mt-2.5 rail:border-t rail:border-border rail:px-0 rail:pt-2.5">
-          <span className="rail:sr-only">Agents</span>
-          <Link href="/app/agents/new" className="rounded p-0.5 transition-colors hover:bg-surface hover:text-text rail:hidden" aria-label="New agent">
-            <Plus className="h-3.5 w-3.5" aria-hidden />
-          </Link>
-        </div>
-        <div className="mt-1.5 space-y-0.5 px-3 rail:mt-0 rail:px-2.5">
-          {agents.map((a) => (
-            <Link
-              key={a.id}
-              href={`/app/agents/${a.id}`}
-              prefetch
-              aria-current={pathname === `/app/agents/${a.id}` ? 'page' : undefined}
-              data-tip={a.name}
-              title={collapsible && !rail ? a.name : undefined}
-              className={cx('flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm transition-colors rail:justify-center rail:px-0', pathname === `/app/agents/${a.id}` ? 'bg-surface font-medium shadow-sm' : 'text-muted hover:bg-surface/70 hover:text-text')}
-            >
-              <AgentAvatar icon={a.icon} color={a.color} size={24} live={liveAgents.get(a.id) ?? null} seed={a.id} />
-              <span className="truncate rail:sr-only">{a.name}</span>
-            </Link>
-          ))}
-          {!agents.length && !agentsLoading && <p className="px-3 py-1 text-[13px] text-faint rail:sr-only">No agents yet.</p>}
-          {/* On the rail the agents themselves come first, and adding one after them. */}
-          <Link href="/app/agents/new" data-tip="New agent" className="hidden h-8 items-center justify-center rounded-lg text-faint transition-colors hover:bg-surface/70 hover:text-text rail:flex" aria-label="New agent">
-            <Plus className="h-3.5 w-3.5" aria-hidden />
-          </Link>
-        </div>
-      </div>
-      <div className="border-t border-border p-3 rail:px-2.5">
-        {deskStatus?.update?.ready && (
-          <Link
-            href="/app/settings#updates"
-            onClick={notifySettingsLocation}
-            data-tip={`Update ${deskStatus.update.version} ready`}
-            className="mb-1.5 flex w-full items-center gap-2 rounded-lg bg-brand-soft/80 px-2.5 py-1.5 text-[13px] font-medium text-brand transition-colors hover:bg-brand-soft rail:justify-center rail:px-0"
-          >
-            <ArrowDownToLine className="h-4 w-4 shrink-0" aria-hidden />
-            <span className="flex-1 truncate text-left rail:sr-only">Update {deskStatus.update.version} ready</span>
-          </Link>
-        )}
-        <button
-          type="button"
-          onClick={openWhatsNew}
-          data-tip="What’s new"
-          className="relative mb-1.5 flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[13px] text-muted transition-colors hover:bg-surface/70 hover:text-text rail:justify-center rail:px-0"
-        >
-          <Sparkles className="h-4 w-4 shrink-0" aria-hidden />
-          <span className="flex-1 truncate text-left rail:sr-only">What’s new</span>
-          {hasWhatsNew && (
-            <span className="h-2 w-2 shrink-0 rounded-full bg-brand-solid rail:absolute rail:top-1 rail:right-3" aria-label="New update notes" />
-          )}
-        </button>
-        {devices.length > 0 && (
-          <Link href="/app/connections#devices" data-tip={deviceLabel} title={collapsible && !rail ? deviceLabel : undefined} className="mb-2 flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[13px] text-muted transition-colors hover:bg-surface/70 rail:relative rail:justify-center rail:px-0">
-            <Monitor className="h-4 w-4 shrink-0" aria-hidden />
-            <span className="flex-1 truncate rail:sr-only">{deviceLabel}</span>
-            <span className={cx('h-2 w-2 shrink-0 rounded-full rail:absolute rail:top-1 rail:right-3', online.length ? 'bg-success' : 'bg-border-strong')} aria-hidden />
-          </Link>
-        )}
-        <div className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 rail:flex-col rail:px-0">
-          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-surface text-xs font-semibold shadow-sm" data-tip={email} title={collapsible && !rail ? email : undefined}>
-            {(profile?.display_name ?? email ?? '?').slice(0, 1).toUpperCase()}
-          </span>
-          <span className="min-w-0 flex-1 truncate text-[13px] text-muted rail:sr-only">{email}</span>
-          <button
-            onClick={async () => {
-              await forgetPushHere();
-              await supabase().auth.signOut();
-              router.replace('/login');
-              router.refresh();
-            }}
-            data-tip="Sign out"
-            className="rounded-md p-1 text-faint transition-colors hover:bg-surface hover:text-text"
-            aria-label="Sign out"
-            title={rail ? undefined : 'Sign out'}
-          >
-            <LogOut className="h-4 w-4" aria-hidden />
-          </button>
-        </div>
-      </div>
-    </div>
   );
 }
 
@@ -579,7 +398,7 @@ function MobileTopBar({ onMenu }: { onMenu: () => void }) {
           <Menu className="h-5 w-5" />
         </button>
       </div>
-      <Link href="/app" aria-label="Wren home">
+      <Link href="/app" aria-label="Wren home" className="flex">
         <Logo />
       </Link>
       <div className="flex w-20 justify-end">

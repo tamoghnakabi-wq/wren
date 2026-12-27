@@ -247,7 +247,7 @@ export function LocalUsage({ bridge, place }: { bridge: Required<Pick<WrenDeskto
   return (
     <div>
       {toolbar}
-      <Card className="grid gap-6 p-5 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:p-6">
+      <Card className="grid gap-6 p-5 wide:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:p-6">
         <div>
           <p className="font-display text-4xl tabular-nums sm:text-5xl">{showCost ? (totalUnpriced ? 'No price' : `~${formatUsd(s.total.cost)}`) : formatTokens(s.total.tokens)}</p>
           <p className="mt-1 text-sm text-muted">
@@ -279,7 +279,7 @@ export function LocalUsage({ bridge, place }: { bridge: Required<Pick<WrenDeskto
         <DailyChart s={s} value={value} fmt={fmt} showCost={showCost} />
       </Card>
 
-      <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-4 lg:grid-cols-5">
+      <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-4 roomy:grid-cols-5">
         <Stat label="Processed tokens" value={formatTokens(s.total.tokens)} />
         <Stat label="Cached input" value={formatTokens(s.total.cacheRead)} />
         <Stat label="Uncached input" value={formatTokens(s.total.input)} />
@@ -513,7 +513,7 @@ function DailyChart({ s, value, fmt, showCost }: { s: LocalSummary; value: (a: A
         )}
       </div>
       <div
-        className={cx('flex h-44 items-end lg:h-auto lg:min-h-44 lg:flex-1', bars.length > 40 ? 'gap-px' : 'gap-[3px]')}
+        className={cx('flex h-44 items-end wide:h-auto wide:min-h-44 wide:flex-1', bars.length > 40 ? 'gap-px' : 'gap-[3px]')}
         role="img"
         aria-label={`${showCost ? 'Estimated cost' : 'Tokens'} per ${unit} over the last ${s.daily.length} days, by app.${peak && value(peak.total) > 0 ? ` Busiest ${unit}: ${when(peak.day)}, with ${fmt(value(peak.total))}.` : ''}`}
       >

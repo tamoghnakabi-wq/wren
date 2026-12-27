@@ -6,11 +6,14 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron';
 const origin = (process.argv.find((a) => a.startsWith('--wren-origin=')) ?? '').slice('--wren-origin='.length);
 /** 'hidden' when the window has no title bar (macOS, 0.1.52+): the page makes room for the window buttons. */
 const titleBar = process.argv.includes('--wren-titlebar=hidden') ? 'hidden' : undefined;
+/** 'native' when the window itself is glass (macOS, 0.1.69+): the page leaves its background out behind the sidebar. */
+const glass = process.argv.includes('--wren-glass=native') ? 'native' : undefined;
 
 if (origin && location.origin === origin) {
   const invoke = (ch: string, ...args: unknown[]) => ipcRenderer.invoke(ch, ...args);
   contextBridge.exposeInMainWorld('wren', {
     titleBar,
+    glass,
     status: () => invoke('status'),
     link: () => invoke('link'),
     unlink: () => invoke('unlink'),

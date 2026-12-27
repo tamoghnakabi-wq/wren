@@ -25,10 +25,15 @@ describe('desktop window bounds & theme state', () => {
   });
 
   it('picks matching background colour for theme and OS mode', () => {
-    expect(windowBackground('dark', false)).toBe('#000000');
-    expect(windowBackground('light', true)).toBe('#f4f4f3');
-    expect(windowBackground('system', true)).toBe('#000000');
-    expect(windowBackground('system', false)).toBe('#f4f4f3');
+    expect(windowBackground('dark', false, 'win32')).toBe('#000000');
+    expect(windowBackground('light', true, 'win32')).toBe('#f4f4f3');
+    expect(windowBackground('system', true, 'win32')).toBe('#000000');
+    expect(windowBackground('system', false, 'win32')).toBe('#f4f4f3');
+  });
+
+  it('leaves the window see-through on macOS, where it is glass', () => {
+    expect(windowBackground('dark', false, 'darwin')).toBe('#00000000');
+    expect(windowBackground('light', true, 'darwin')).toBe('#00000000');
   });
 });
 

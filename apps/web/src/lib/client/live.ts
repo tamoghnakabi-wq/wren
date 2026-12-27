@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { filtered, firstPage } from '@/lib/live-query';
 import { coalesce } from './coalesce';
 import { deletedRows } from './deleted-rows';
 import { supabase } from './supabase';
@@ -63,14 +64,12 @@ function remember(key: string, rows: unknown[], epoch: number) {
   lastRows.set(key, rows);
   if (lastRows.size > MAX_REMEMBERED) lastRows.delete(lastRows.keys().next().value!);
 }
-/** A query for these options' rows (filters only; the caller orders and limits). */
-function baseQuery(opts: LiveOptions) {
-  let q = supabase().from(opts.table).select(opts.select ?? '*');
-  for (const [k, v] of Object.entries(opts.eq ?? {})) if (v !== undefined) q = v === null ? q.is(k, null) : q.eq(k, v);
-  for (const k of Object.keys(opts.is ?? {})) q = q.is(k, null);
-  for (const k of opts.notNull ?? []) q = q.not(k, 'is', null);
-  if (opts.inList) q = q.in(opts.inList.column, opts.inList.values);
-  return q;
+
+/** Rows on their way with the page (lib/start-data.ts), by query: each query that starts takes its own instead of asking. */
+const expected = new Map<string, Promise<unknown[] | null>>();
+
+export function expectRows(o: LiveOptions, rows: Promise<unknown[] | null>) {
+  if (typeof window !== 'undefined') expected.set(JSON.stringify(o), rows);
 }
 
 /** When each query was last preloaded: the pointer resting on a row again soon after doesn't ask again. */
@@ -87,10 +86,7 @@ export async function preloadLive(o: LiveOptions): Promise<void> {
   preloaded.set(key, Date.now());
   watchAuth();
   const epoch = authEpoch;
-  let q = baseQuery(o);
-  if (o.order) q = q.order(o.order.column, { ascending: !!o.order.ascending });
-  if (o.limit) q = q.limit(o.limit);
-  const { data, error } = await q;
+  const { data, error } = await firstPage(supabase(), o);
   if (!error && !lastRows.has(key)) remember(key, (data ?? []) as unknown[], epoch);
 }
 
@@ -196,17 +192,14 @@ export function useLive<T extends object = any>(o: LiveOptions): { rows: T[]; lo
         error: done?.error !== undefined ? done.error : prev.key === key ? prev.error : null,
       }));
     };
-    const query = () => baseQuery(opts);
+    const query = () => filtered(sb, opts);
 
     // One load at a time (initial, after subscribing, after the tab comes back): an older response
     // can't land after a newer one and leave rows in between unfetched.
     const load = coalesce(async () => {
       if (stale()) return;
-      let q = query();
-      if (opts.order) q = q.order(opts.order.column, { ascending: !!opts.order.ascending });
-      if (opts.limit) q = q.limit(opts.limit);
       const before = new Map(kept) as Map<unknown, R>;
-      const { data, error } = await q;
+      const { data, error } = await firstPage(sb, opts);
       if (stale()) return;
       if (opts.keepAll && opts.order && !error) {
         const page = (data ?? []) as unknown as R[];
@@ -309,7 +302,18 @@ export function useLive<T extends object = any>(o: LiveOptions): { rows: T[]; lo
     // Catch up after the tab was hidden (mobile browsers drop sockets).
     const onVisible = () => document.visibilityState === 'visible' && load();
     document.addEventListener('visibilitychange', onVisible);
-    load();
+    const ahead = expected.get(key) as Promise<T[] | null> | undefined;
+    expected.delete(key);
+    if (!ahead) load();
+    else
+      void ahead
+        .catch(() => null)
+        .then((rows) => {
+          if (stale()) return;
+          // Loaded again once subscribed, so what happened on the way isn't missed.
+          if (rows) setState((prev) => (prev.key === key && !prev.loading ? prev : { key, rows, loading: false, error: null }));
+          else load();
+        });
     return () => {
       cancelled = true;
       document.removeEventListener('visibilitychange', onVisible);

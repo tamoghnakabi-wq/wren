@@ -94,13 +94,13 @@ export default function ConnectionsPage() {
           Wren automatically picks up signed-in AI CLIs and local model servers already running on your computer — no extra login inside Wren. Cloud agents need an API key because no provider currently lets third-party clouds use consumer plans.
         </p>
         {conns.loading ? (
-          <div className="grid gap-4 lg:grid-cols-2" aria-busy="true">
+          <div className="grid gap-4 wide:grid-cols-2" aria-busy="true">
             {[0, 1, 2, 3].map((i) => (
               <Skeleton key={i} className="h-56 rounded-2xl" />
             ))}
           </div>
         ) : (
-          <div className="grid gap-4 lg:grid-cols-2">
+          <div className="grid gap-4 wide:grid-cols-2">
             {(() => {
               const codex = bestEngineDevice(devices, 'codex');
               const claude = bestEngineDevice(devices, 'claude-code');
@@ -217,7 +217,7 @@ export default function ConnectionsPage() {
 
       <section className="mb-10">
         <h2 className="mb-4 text-lg font-semibold">Tools & services</h2>
-        <div className="grid gap-4 lg:grid-cols-2">
+        <div className="grid gap-4 wide:grid-cols-2">
           <ServiceCard icon={<Github className="h-5 w-5" />} title="GitHub" body="Repos, issues and pull requests through the GitHub API, plus git with your token on the agent’s computer." items={keys('github')} onAdd={() => setAdding('github')} reload={conns.reload} />
           <ServiceCard icon={<Plug className="h-5 w-5" />} title="MCP servers" body="Plug in Notion, Linear, your own APIs — any remote MCP server — and enable it per agent." items={keys('mcp')} onAdd={() => setAdding('mcp')} reload={conns.reload} multi />
         </div>

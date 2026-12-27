@@ -5,6 +5,33 @@
    details-off: applies while the task details panel is hidden. */
 @custom-variant rail (&:where(:root[data-sidebar='collapsed'] .wren-sidebar, :root[data-sidebar='collapsed'] .wren-sidebar *));
 @custom-variant details-off (&:where(:root[data-details='hidden'] *));
+/* How much room a page has, not the window: with a chat at its side a page can be half as wide (the shell makes
+   each page a container called `page`; below lg a page is the window). wide: room for two columns. split: for a
+   chat with its details beside it. roomy: for three. */
+@custom-variant wide {
+  @media (width >= 48rem) and (width < 64rem) {
+    @slot;
+  }
+  @media (width >= 64rem) {
+    @container page (width >= 640px) {
+      @slot;
+    }
+  }
+}
+@custom-variant split {
+  @media (width >= 64rem) {
+    @container page (width >= 740px) {
+      @slot;
+    }
+  }
+}
+@custom-variant roomy {
+  @media (width >= 64rem) {
+    @container page (width >= 800px) {
+      @slot;
+    }
+  }
+}
 /* The on-screen keyboard is open (set by the task page from the visual viewport). */
 @custom-variant kb-open (&:where(:root[data-keyboard] *));
 
@@ -27,13 +54,14 @@
   inset: 0 0 auto 0;
   height: var(--wren-titlebar);
   z-index: 60;
+  /* The window is dragged by where this is, not by its getting the press: what's under it still gets its clicks. */
+  pointer-events: none;
   -webkit-app-region: drag;
   app-region: drag;
 }
-/* The collapsed sidebar is narrower than the window buttons, so its tint and edge start below the strip. */
+/* Wide enough for the window buttons, which would otherwise sit over the page's corner. */
 :root[data-titlebar='hidden'][data-sidebar='collapsed'] .wren-sidebar {
-  background-clip: content-box;
-  border-image: linear-gradient(to bottom, transparent var(--wren-titlebar), var(--color-border) var(--wren-titlebar)) 1;
+  width: 84px;
 }
 
 /* Graphite: black and white, so the colour on screen is the agents' own (their characters) and one
@@ -120,7 +148,315 @@
   --lamp-ink: #1a1200;
 }
 
+/* ------------------------------------------------------------------ The app: glass, and a sheet on it
+   The window is a pane of glass. Your chats are on the glass; the page you're on is a sheet lying on it; other chats
+   float over that. What shows through the glass: in the Mac app (0.1.69+, data-glass="native") the desktop itself,
+   blurred by macOS; everywhere else .wren-desk, a still, soft light in the colour of the agent the page is about
+   (--agent-light, lib/client/stage-light.ts). Nothing behind the glass moves, so it costs nothing to show.
+   Set on .wren-app rather than :root: the site's own pages keep the colours above. */
+.wren-app {
+  --bg: #fdfdfc;
+  --bg-subtle: #f1f1ef;
+  --surface: #ffffff;
+  --surface-2: #f8f8f6;
+  --border: #e8e8e5;
+  --border-strong: #d2d2ce;
+  --desk: #e3e3df;
+  --desk-light: rgb(255 255 255 / 0.95);
+  --desk-tint: 16%;
+  --glass: rgb(255 255 255 / 0.3);
+  --glass-hover: rgb(20 20 20 / 0.055);
+  --glass-on: rgb(255 255 255 / 0.82);
+  --glass-line: rgb(20 20 20 / 0.09);
+  --glass-edge: rgb(255 255 255 / 0.9);
+  --pop: rgb(255 255 255 / 0.84);
+  --pop-line: rgb(20 20 20 / 0.1);
+  --bubble: #efefec;
+  --sheet-shadow: 0 0 0 1px rgb(20 20 20 / 0.07), 0 1px 1px rgb(20 20 20 / 0.03), 0 18px 40px -22px rgb(20 20 20 / 0.28);
+  --window-shadow: 0 0 0 1px rgb(20 20 20 / 0.09), 0 2px 6px rgb(20 20 20 / 0.05), 0 22px 60px -14px rgb(20 20 20 / 0.32);
+}
+.dark .wren-app {
+  --bg: #0b0b0b;
+  --bg-subtle: #191919;
+  --surface: #141414;
+  --surface-2: #1a1a1a;
+  --border: #232323;
+  --border-strong: #363636;
+  --desk: #1a1a1a;
+  --desk-light: rgb(255 255 255 / 0.11);
+  --desk-tint: 19%;
+  --glass: rgb(255 255 255 / 0.025);
+  --glass-hover: rgb(255 255 255 / 0.065);
+  --glass-on: rgb(255 255 255 / 0.115);
+  --glass-line: rgb(255 255 255 / 0.09);
+  --glass-edge: rgb(255 255 255 / 0.1);
+  --pop: rgb(30 30 30 / 0.8);
+  --pop-line: rgb(255 255 255 / 0.1);
+  --bubble: #1f1f1f;
+  --sheet-shadow: 0 0 0 1px rgb(255 255 255 / 0.075), 0 1px 0 rgb(255 255 255 / 0.03) inset, 0 20px 50px -20px rgb(0 0 0 / 0.8);
+  --window-shadow: 0 0 0 1px rgb(255 255 255 / 0.12), 0 1px 0 rgb(255 255 255 / 0.05) inset, 0 28px 70px -12px rgb(0 0 0 / 0.85);
+}
+/* On a phone the page is the window: the same ground as behind it. */
+@media (max-width: 63.99rem) {
+  .wren-app,
+  .dark .wren-app {
+    --bg: inherit;
+  }
+}
+/* The light behind the glass eases from one agent's colour to the next. */
+@property --agent-light {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+:root {
+  transition: --agent-light 0.7s ease;
+}
+.wren-desk {
+  display: none;
+}
+@media (min-width: 64rem) {
+  .wren-desk {
+    display: block;
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background:
+      radial-gradient(30rem 22rem at 1rem -4rem, var(--desk-light), transparent 72%),
+      radial-gradient(34rem 46rem at -6rem 108%, color-mix(in oklab, var(--agent-light) var(--desk-tint), transparent), color-mix(in oklab, var(--agent-light) calc(var(--desk-tint) * 0.38), transparent) 48%, transparent 82%),
+      var(--desk);
+  }
+  .wren-sidebar {
+    background: linear-gradient(to bottom, var(--glass), transparent 45%);
+  }
+  .wren-sheet {
+    position: relative;
+    margin: 8px 8px 8px 0;
+    min-height: 0;
+    border-radius: 16px;
+    background: var(--bg);
+    box-shadow: var(--sheet-shadow);
+    overflow: hidden;
+  }
+  /* The window itself is see-through: the page's own background has to be too. macOS already blurs what's behind,
+     so the desk is only a tint that keeps the text on it readable over any wallpaper. */
+  :root[data-glass='native']:has(> body > .wren-app),
+  :root[data-glass='native'] body:has(> .wren-app) {
+    background: transparent;
+  }
+  :root[data-glass='native'] .wren-app {
+    --desk: rgb(238 238 235 / 0.42);
+    --desk-light: rgb(255 255 255 / 0.4);
+    --desk-tint: 16%;
+  }
+  :root[data-glass='native'].dark .wren-app {
+    --desk: rgb(14 14 14 / 0.5);
+    --desk-light: rgb(255 255 255 / 0.06);
+    --desk-tint: 20%;
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .wren-app {
+    --pop: var(--surface);
+  }
+  :root[data-glass='native'] .wren-app {
+    --desk: #e3e3df;
+  }
+  :root[data-glass='native'].dark .wren-app {
+    --desk: #1a1a1a;
+  }
+}
+
+/* In the components layer, so a utility on the element (`hidden`, a width) still wins. */
+@layer components {
+  /* A row on the glass: a page, a chat, the account. */
+  .glass-row {
+    display: flex;
+    align-items: center;
+    border-radius: 9px;
+    color: var(--text-muted);
+    transition:
+      background-color 0.12s ease,
+      color 0.12s ease;
+  }
+  .glass-row:hover,
+  .group\/chat:hover > .glass-row,
+  .glass-row[aria-haspopup][aria-expanded='true'] {
+    background: var(--glass-hover);
+    color: var(--text);
+  }
+  .glass-row[aria-current='page'] {
+    background: var(--glass-on);
+    color: var(--text);
+    font-weight: 500;
+    box-shadow:
+      0 0 0 1px var(--glass-line),
+      0 1px 2px rgb(0 0 0 / 0.05);
+  }
+  /* The one raised control on the glass. */
+  .glass-raised {
+    background: var(--glass-on);
+    color: var(--text);
+    box-shadow:
+      inset 0 1px 0 var(--glass-edge),
+      0 0 0 1px var(--glass-line),
+      0 1px 2px rgb(0 0 0 / 0.08);
+    transition:
+      filter 0.12s ease,
+      background-color 0.12s ease;
+  }
+  .glass-raised:hover {
+    filter: brightness(1.08);
+  }
+  /* Menus, pickers and the chats put away at the edge: glass over whatever is under them. */
+  .glass-pop {
+    background: var(--pop, var(--surface));
+    border: 1px solid var(--pop-line, var(--border));
+    box-shadow: var(--shadow-lg);
+    -webkit-backdrop-filter: blur(28px) saturate(1.7);
+    backdrop-filter: blur(28px) saturate(1.7);
+  }
+  .icon-btn {
+    display: inline-flex;
+    height: 32px;
+    width: 32px;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    border-radius: 9px;
+    color: var(--text-muted);
+    transition:
+      background-color 0.12s ease,
+      color 0.12s ease;
+  }
+  .icon-btn:hover,
+  .icon-btn[aria-haspopup][aria-expanded='true'] {
+    background: color-mix(in oklab, var(--text) 8%, transparent);
+    color: var(--text);
+  }
+}
+
+/* A page's own header. In the Mac app a narrow window has the window buttons over it; on the sheet they're over the
+   sidebar, so the header runs to the top and the window is dragged by the room between its buttons. */
+.sheet-head {
+  min-height: 3.5rem;
+  padding-top: calc(max(env(safe-area-inset-top), 10px) + var(--wren-titlebar));
+}
+@media (min-width: 64rem) {
+  .sheet-head {
+    padding-top: 10px;
+  }
+}
+/* The strip the Mac window is dragged by takes every press on it, whatever is drawn above; what's pressed or moved
+   itself is taken out of it. (These come after .titlebar-drag in the page, which is what makes that work.) */
+:root[data-titlebar='hidden'] :is(.sheet-head :is(a, button, input, form, [role='menu']), .chat-side header :is(a, button, input, form, [role='menu']), .chat-window, .over-page, dialog, .toast-in) {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+/* The mark is inherited: without this every line inside takes its own piece out of the strip, a chat's scrolled-away
+   messages included. (`none` doesn't undo it in Chromium 152; `initial` does.) */
+:root[data-titlebar='hidden'] :is(.sheet-head :is(a, button, form, [role='menu']), .chat-side header :is(a, button, form, [role='menu']), .chat-window, .over-page, dialog, .toast-in) > * {
+  -webkit-app-region: initial;
+  app-region: initial;
+}
+
+/* The conversation goes under the message box and fades. */
+.chat-foot::before {
+  content: '';
+  position: absolute;
+  inset: auto 0 100% 0;
+  height: 2.5rem;
+  pointer-events: none;
+  background: linear-gradient(to top, var(--bg), transparent);
+}
+.chat-foot {
+  background: var(--bg);
+}
+
+/* ---- Chats over the page (components/app/chat-windows.tsx) */
+.chat-window {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  border-radius: 16px;
+  background: var(--bg);
+  box-shadow: var(--window-shadow);
+  pointer-events: auto;
+  /* Never `both`: what it leaves behind would place anything fixed inside by the window instead of the page. */
+  animation: wren-window 0.24s cubic-bezier(0.2, 0.9, 0.25, 1) backwards;
+}
+.chat-window[data-moving] {
+  user-select: none;
+  will-change: transform;
+}
+.dark .chat-window {
+  --bg: #161616;
+  --surface: #1e1e1e;
+  --surface-2: #232323;
+  --bg-subtle: #222222;
+  --border: #2f2f2f;
+  --bubble: #2b2b2b;
+}
+.chat-window > .chat-window-body {
+  min-height: 0;
+  flex: 1;
+  overflow: hidden;
+  border-radius: inherit;
+}
+/* Moved by its header, with a finger too: the press isn't the start of a scroll. */
+.chat-window .chat-grip {
+  cursor: grab;
+  touch-action: none;
+}
+.chat-window[data-moving] .chat-grip {
+  cursor: grabbing;
+}
+/* The one in front has the stronger shadow; the others step back. */
+.chat-window:not([data-front]) {
+  --window-shadow: 0 0 0 1px var(--pop-line), 0 14px 34px -14px rgb(0 0 0 / 0.4);
+}
+@keyframes wren-window {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.96);
+  }
+}
+/* The agent you're writing to, on Home: another one picked hops in. */
+.home-face {
+  animation: wren-dialog 0.34s cubic-bezier(0.3, 1.5, 0.5, 1) backwards;
+}
+@keyframes wren-side {
+  from {
+    opacity: 0;
+    transform: translateX(18px);
+  }
+}
+.side-in {
+  animation: wren-side 0.26s cubic-bezier(0.2, 0.9, 0.25, 1) backwards;
+}
+/* A conversation takes the focus for the keys that scroll it, which shows by its scrolling. Reached with Tab, a line
+   says where you are. */
+[data-scrolls]:focus-visible {
+  outline: none;
+}
+[data-scrolls][data-tabbed]:focus-visible {
+  outline: 2px solid var(--text-faint);
+  outline-offset: -4px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-window,
+  .home-face,
+  .side-in {
+    animation: none;
+  }
+  :root {
+    transition: none;
+  }
+}
+
 @theme inline {
+  --animate-spin: spin 0.96s steps(12) infinite;
+  --color-bubble: var(--bubble, var(--bg-subtle));
   --color-bg: var(--bg);
   --color-bg-subtle: var(--bg-subtle);
   --color-surface: var(--surface);
@@ -347,6 +683,10 @@
   border-top: 1px solid var(--border);
 }
 
+/* Whatever moves for as long as something runs (a spinner, a dot, "Working…", a placeholder, a character at work) moves in
+   steps, about ten a second, as the Mac's own spinner does. Smooth ones redraw the page 60 times a second: a few of them
+   kept most of a processor core busy for as long as the app was open. Every step lasts 80 ms or a multiple of it, so
+   that they fall together (lib/client/one-clock.ts). */
 @keyframes wren-pulse {
   0%,
   100% {
@@ -359,7 +699,7 @@
   }
 }
 .animate-wren-pulse {
-  animation: wren-pulse 1.6s ease-in-out infinite;
+  animation: wren-pulse 1.6s steps(5, jump-none) infinite;
 }
 
 /* The highlight sweeps left to right (reading direction). The gradient is twice the text's width,
@@ -378,7 +718,7 @@
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
-  animation: wren-shimmer 2.4s linear infinite;
+  animation: wren-shimmer 2.4s steps(30) infinite;
 }
 
 @keyframes wren-in {
@@ -413,7 +753,7 @@
 .skeleton {
   background: linear-gradient(90deg, var(--bg-subtle) 0%, var(--border) 50%, var(--bg-subtle) 100%);
   background-size: 200% 100%;
-  animation: wren-shimmer 1.6s ease-in-out infinite;
+  animation: wren-shimmer 1.6s steps(10) infinite;
 }
 
 /* Small entrances: menus/popovers, dialogs, toasts, the mobile drawer */
@@ -604,7 +944,7 @@ dialog[open].dialog-in::backdrop {
 
 /* ------------------------------------------------------------------ Agent characters
    See components/agent-character.tsx. Moods are classes on the <svg>
-   (.wc-idle, .wc-thinking, …); motion only runs with .wc-anim. */
+   (.wc-idle, .wc-thinking, …); they play in full only with .wc-anim. */
 :root {
   --wc-shadow: rgb(28 25 23 / 0.13);
   --wc-alert: #f59e0b;
@@ -662,6 +1002,35 @@ dialog[open].dialog-in::backdrop {
 }
 .wc-still .wc-spark {
   opacity: 0.85;
+}
+
+/* A character at rest holds its pose: it looks up when its row or button is pointed at (.wc-rest), and a big one breathes
+   and blinks every few seconds (.wc-live). One at work types in steps (.wc-busy). */
+@media (hover: hover) {
+  :is(a, button, .wc-host):hover .wc-rest .wc-body {
+    animation: wc-perk 0.7s ease-in-out 1;
+  }
+  :is(a, button, .wc-host):hover .wc-rest .wc-eyes {
+    animation: wc-wink 0.36s 0.12s 1;
+  }
+}
+.wc-live .wc-body {
+  animation: wc-breathe 1.7s ease-in-out 1;
+}
+.wc-live .wc-eyes {
+  animation: wc-wink 0.36s 0.3s 1;
+}
+.wc-live :is(.wc-ears, .wc-leaves, .wc-tail, .wc-scarf) {
+  animation: wc-flick 0.9s 0.5s ease-in-out 1;
+}
+.wc-busy .wc-body {
+  animation: wc-bob 0.64s steps(2, jump-none) infinite;
+}
+.wc-busy .wc-limb-l {
+  animation: wc-type-l 0.64s steps(2, jump-none) infinite;
+}
+.wc-busy .wc-limb-r {
+  animation: wc-type-r 0.64s -0.32s steps(2, jump-none) infinite;
 }
 
 /* ambient motions share a per-character offset (--wc-d) so lists don't move in sync */
@@ -808,6 +1177,27 @@ dialog[open].dialog-in::backdrop {
   }
   94% {
     transform: scaleY(0.12);
+  }
+}
+@keyframes wc-wink {
+  0%,
+  100% {
+    transform: scaleY(1);
+  }
+  50% {
+    transform: scaleY(0.12);
+  }
+}
+@keyframes wc-flick {
+  0%,
+  100% {
+    transform: rotate(0);
+  }
+  35% {
+    transform: rotate(-6deg);
+  }
+  70% {
+    transform: rotate(4deg);
   }
 }
 @keyframes wc-breathe {

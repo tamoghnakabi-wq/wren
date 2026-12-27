@@ -140,6 +140,8 @@ export interface WatchedFolder {
 export interface WrenDesktop {
   /** 'hidden' when the window has no title bar (macOS, desktop 0.1.52+); lib/prefs.ts marks the page from it. */
   titleBar?: 'hidden';
+  /** 'native' when the window itself is glass (macOS, desktop 0.1.69+); also marked by lib/prefs.ts. */
+  glass?: 'native';
   status(): Promise<DesktopStatus>;
   link(): Promise<{ userCode: string; pairId: string }>;
   unlink(): Promise<void>;

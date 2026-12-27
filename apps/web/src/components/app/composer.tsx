@@ -10,14 +10,10 @@ import { putAside, readDrafts, STASH_EVENT, takeBack } from '@/lib/client/stash'
 import { giveBack, keepUnsent, MAX_FILES, mergeUnsent, onGiveBack, unsentAccount, unsentFor, type Unsent } from '@/lib/client/unsent';
 import { isLiveDevice, type Agent } from '@/lib/client/types';
 import { AgentAvatar } from '../agent-avatar';
-import { cx, formatBytes, useToast } from '../ui';
+import { cx, formatBytes, MenuPanel, useToast } from '../ui';
 import { useApp } from './provider';
 import { ChatGPTPlanBadge, useUsesChatGPTPlan } from './chatgpt-ui';
-import { ANSWER_EVENT, DROP_FILES_EVENT, FILL_EVENT, type AnswerDetail } from './composer-events';
-
-/** Sent with the text the user chose to quote from an agent's answer (the task page's composer adds it). */
-export const QUOTE_EVENT = 'wren:quote';
-export { ANSWER_EVENT, FILL_EVENT };
+import { ANSWER_EVENT, DROP_FILES_EVENT, FILL_EVENT, HOME_BOX, onBox, QUOTE_EVENT } from './composer-events';
 
 const subscribeStash = (cb: () => void) => {
   window.addEventListener('storage', cb);
@@ -53,12 +49,14 @@ export function Composer({
   compact,
   initialText,
   recall,
+  box = 'new',
 }: {
   agent?: Agent;
   onAgentChange?: (a: Agent) => void;
   sessionId?: string;
   placeholder?: string;
-  autoFocus?: boolean | 'desktop';
+  /** Asked when the box appears, if it's a function (a stable one: a new one asks again). */
+  autoFocus?: boolean | 'desktop' | (() => boolean);
   /** Focuses the box again each time it changes (New task pressed while already here). */
   focusKey?: number;
   /** `compareId`: the task went to two agents, and /app/compare/<id> shows both answers. */
@@ -73,11 +71,13 @@ export function Composer({
   initialText?: string;
   /** What ↑ in an empty box brings back: the user's last message in this task. */
   recall?: string;
+  /** Where a new task is written, for its unsent draft: Home's box ('new'), or the floating window's own. */
+  box?: string;
 }) {
   const { agents, devices, userId } = useApp();
   const toast = useToast();
   // What was typed here before looking at another page comes back (a prompt link's draft goes first).
-  const boxKey = sessionId ?? (onAgentChange ? 'new' : undefined);
+  const boxKey = sessionId ?? (onAgentChange ? box : undefined);
   const unsentKey = initialText ? undefined : boxKey;
   const [text, setText] = useState(() => (initialText ?? unsentFor(unsentKey)?.text ?? '').slice(0, MAX_MESSAGE_CHARS));
   // A draft someone else may have written (a link can come from anywhere): said so until it's sent.
@@ -89,7 +89,13 @@ export function Composer({
   // still until then. In a task, a follow-up leaves the box at once and the next one can be written.
   const holding = busy && !sessionId;
   // What's being sent isn't an unsent draft: looking at another page meanwhile doesn't bring it back here.
-  useEffect(() => keepUnsent(unsentKey, holding ? { text: '', files: [] } : { text, files, ...(fromLink ? { fromLink: true } : {}) }), [unsentKey, holding, text, files, fromLink]);
+  // A second agent to give the same task to (lib/compare.ts), so the user can keep the better answer.
+  const [alsoId, setAlsoId] = useState(() => unsentFor(unsentKey)?.also);
+  const also = alsoId && alsoId !== agent?.id && onAgentChange ? agents.find((a) => a.id === alsoId) : undefined;
+  // Where it runs, if that was chosen: another agent starts from its own default.
+  const [runs, setRuns] = useState(() => unsentFor(unsentKey)?.runs);
+  const runtime = runs && runs.agent === agent?.id ? runs.on : undefined;
+  useEffect(() => keepUnsent(unsentKey, holding ? { text: '', files: [] } : { text, files, ...(fromLink ? { fromLink: true } : {}), also: alsoId, runs }), [unsentKey, holding, text, files, fromLink, alsoId, runs]);
   // A message that couldn't be sent, or a file still uploading, may come back when this box has gone (giveBack).
   const mounted = useRef(false);
   useEffect(() => {
@@ -101,10 +107,6 @@ export function Composer({
   const pendingUploads = useRef(0);
   const pendingNames = useRef<string[]>([]);
   const [uploading, setUploading] = useState(0);
-  // A second agent to give the same task to (lib/compare.ts), so the user can keep the better answer.
-  const [alsoId, setAlsoId] = useState<string | null>(null);
-  const also = alsoId && alsoId !== agent?.id && onAgentChange ? agents.find((a) => a.id === alsoId) : undefined;
-  const [runtime, setRuntime] = useState<'cloud' | 'desktop' | undefined>(undefined);
   const [dragging, setDragging] = useState(false);
   const ta = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -122,17 +124,10 @@ export function Composer({
   );
 
   useEffect(() => {
-    if (!autoFocus) return;
+    if (!autoFocus || (typeof autoFocus === 'function' && !autoFocus())) return;
     if (autoFocus === 'desktop' && !window.matchMedia('(pointer: fine)').matches) return;
     ta.current?.focus();
   }, [autoFocus, focusKey, sessionId]);
-  // A different agent starts from its own default runtime.
-  const [runtimeFor, setRuntimeFor] = useState(agent?.id);
-  if (runtimeFor !== agent?.id) {
-    setRuntimeFor(agent?.id);
-    setRuntime(undefined);
-  }
-
   useEffect(() => {
     const el = ta.current;
     if (!el) return;
@@ -158,6 +153,8 @@ export function Composer({
     setText((cur) => mergeUnsent(d, { text: cur, files: [] }).text);
     updateFiles((cur) => mergeUnsent(d, { text: '', files: cur }).files);
     if (d.fromLink) setFromLink(true);
+    setAlsoId((cur) => mergeUnsent(d, { text: '', files: [], also: cur }).also);
+    setRuns((cur) => mergeUnsent(d, { text: '', files: [], runs: cur }).runs);
   }
   useEffect(() => onGiveBack(boxKey, takeBackUnsent));
 
@@ -237,8 +234,8 @@ export function Composer({
   // A quote from an agent's answer (the task page's Quote button) goes at the end of the draft.
   useEffect(() => {
     if (!sessionId) return;
-    const onQuote = (e: Event) => {
-      const quote = String((e as CustomEvent<string>).detail ?? '').trim();
+    return onBox(QUOTE_EVENT, sessionId, (detail) => {
+      const quote = String(detail ?? '').trim();
       if (!quote || holding) return;
       const block = `${quote
         .split('\n')
@@ -246,15 +243,13 @@ export function Composer({
         .join('\n')}\n\n`;
       setText((cur) => (cur.trim() ? `${cur.trimEnd()}\n\n${block}` : block).slice(0, MAX_MESSAGE_CHARS));
       caretToEnd(ta);
-    };
-    window.addEventListener(QUOTE_EVENT, onQuote);
-    return () => window.removeEventListener(QUOTE_EVENT, onQuote);
+    });
   }, [sessionId, holding]);
 
   useEffect(() => {
-    if (sessionId) return;
-    const onFill = (e: Event) => {
-      const t = String((e as CustomEvent<string>).detail ?? '').slice(0, MAX_MESSAGE_CHARS);
+    if (sessionId || box !== 'new') return;
+    return onBox(FILL_EVENT, HOME_BOX, (detail) => {
+      const t = String(detail ?? '').slice(0, MAX_MESSAGE_CHARS);
       if (!t || holding) return;
       setText((cur) => (cur.trim() ? cur : t));
       // Placeholders in [brackets] are for the user to fill in: the first one is selected.
@@ -267,10 +262,8 @@ export function Composer({
         if (at >= 0 && end > at) el.setSelectionRange(at, end + 1);
         else el.setSelectionRange(el.value.length, el.value.length);
       });
-    };
-    window.addEventListener(FILL_EVENT, onFill);
-    return () => window.removeEventListener(FILL_EVENT, onFill);
-  }, [sessionId, holding]);
+    });
+  }, [sessionId, box, holding]);
 
   // A tapped answer goes through the same send as a typed one (busy state, errors), without touching the draft.
   const sendRef = useRef<(answer?: string) => Promise<boolean>>(async () => false);
@@ -279,18 +272,14 @@ export function Composer({
   });
   useEffect(() => {
     if (!sessionId) return;
-    const onAnswer = (e: Event) => {
-      const detail = (e as CustomEvent<AnswerDetail>).detail;
-      const answer = (typeof detail === 'string' ? detail : detail?.text ?? '').trim();
-      const onDone = typeof detail === 'object' && detail ? detail.onDone : undefined;
+    return onBox(ANSWER_EVENT, sessionId, ({ text: tapped, onDone }) => {
+      const answer = tapped.trim();
       if (!answer || holding) {
         onDone?.(false);
         return;
       }
       void sendRef.current(answer).then((sent) => onDone?.(sent));
-    };
-    window.addEventListener(ANSWER_EVENT, onAnswer);
-    return () => window.removeEventListener(ANSWER_EVENT, onAnswer);
+    });
   }, [sessionId, holding]);
 
   // Files dropped anywhere on the task page are forwarded into this composer's upload queue.
@@ -300,13 +289,10 @@ export function Composer({
   });
   useEffect(() => {
     if (!sessionId) return;
-    const onDropFiles = (e: Event) => {
-      const dropped = (e as CustomEvent<File[]>).detail;
+    return onBox(DROP_FILES_EVENT, sessionId, (dropped) => {
       if (!Array.isArray(dropped) || !dropped.length || holding) return;
       void uploadRef.current(dropped);
-    };
-    window.addEventListener(DROP_FILES_EVENT, onDropFiles);
-    return () => window.removeEventListener(DROP_FILES_EVENT, onDropFiles);
+    });
   }, [sessionId, holding]);
 
   async function send(answer?: unknown): Promise<boolean> {
@@ -341,6 +327,8 @@ export function Composer({
       if (!sessionId) {
         setText('');
         updateFiles([]);
+        setAlsoId(undefined);
+        setRuns(undefined);
       }
       if (tapped === null) setFromLink(false);
       onSent?.({ ...r, localId });
@@ -351,7 +339,7 @@ export function Composer({
     } catch (e) {
       if (localId) onSendFailed?.(localId);
       if (tapped === null) {
-        const back: Unsent = { text: sentText, files: sentFiles, ...(fromLink ? { fromLink: true } : {}) };
+        const back: Unsent = { text: sentText, files: sentFiles, ...(fromLink ? { fromLink: true } : {}), also: alsoId, runs };
         if (!mounted.current) giveBack(boxKey, back, since);
         else if (sessionId) takeBackUnsent(back);
       }
@@ -487,7 +475,7 @@ export function Composer({
               }
             </AgentPicker>
             {also && (
-              <button type="button" onClick={() => setAlsoId(null)} aria-label={`Don’t ask ${also.name}`} className="mr-1 rounded-full p-1 text-faint transition-colors hover:bg-bg-subtle hover:text-text">
+              <button type="button" onClick={() => setAlsoId(undefined)} aria-label={`Don’t ask ${also.name}`} className="mr-1 rounded-full p-1 text-faint transition-colors hover:bg-bg-subtle hover:text-text">
                 <X className="h-3.5 w-3.5" aria-hidden />
               </button>
             )}
@@ -496,7 +484,7 @@ export function Composer({
         {!sessionId && agent && (
           <button
             type="button"
-            onClick={() => !desktopOnly && setRuntime(effectiveRuntime === 'cloud' ? 'desktop' : 'cloud')}
+            onClick={() => !desktopOnly && setRuns({ agent: agent.id, on: effectiveRuntime === 'cloud' ? 'desktop' : 'cloud' })}
             title={desktopOnly ? 'This model only runs on your computer' : 'Where this task runs'}
             aria-label={desktopOnly ? `Runs on ${device?.name ?? 'your computer'} (this model only runs there)` : `Runs on ${effectiveRuntime === 'cloud' ? 'the cloud computer' : device?.name ?? 'your computer'}. Switch to ${effectiveRuntime === 'cloud' ? 'your computer' : 'the cloud'}`}
             className="flex h-8 min-w-0 items-center gap-1.5 rounded-full border border-border px-2.5 text-[13px] whitespace-nowrap text-muted transition-colors hover:bg-bg-subtle hover:text-text"
@@ -574,45 +562,12 @@ export function Composer({
 /** A button that opens a list of agents to pick from. */
 function AgentPicker({ agents, value, onPick, label, title, className, children }: { agents: Agent[]; value?: string; onPick: (a: Agent) => void; label: string; children: (open: boolean) => ReactNode } & Pick<ComponentProps<'button'>, 'title' | 'className'>) {
   const [open, setOpen] = useState(false);
-  // The list drops down from the composer (it sits near the top of the home page), unless there
-  // isn't room below and there's more above: then it opens upward, so no agent ends up off screen.
-  const [down, setDown] = useState(true);
-  // If neither side has room for every agent (a short window), the list shrinks to fit and scrolls.
-  const [max, setMax] = useState(320);
-  // Moved left by this much on a narrow phone, where it would reach past the edge.
-  const [shift, setShift] = useState(0);
   const box = useRef<HTMLDivElement>(null);
-  // The list closes on a click elsewhere or Escape (focus goes back to its button).
-  useEffect(() => {
-    if (!open) return;
-    const away = (e: PointerEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
-    const esc = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      setOpen(false);
-      box.current?.querySelector<HTMLElement>('[aria-haspopup]')?.focus();
-    };
-    document.addEventListener('pointerdown', away);
-    document.addEventListener('keydown', esc);
-    (box.current?.querySelector<HTMLElement>('[aria-selected="true"]') ?? box.current?.querySelector<HTMLElement>('[role="option"]'))?.focus();
-    return () => {
-      document.removeEventListener('pointerdown', away);
-      document.removeEventListener('keydown', esc);
-    };
-  }, [open]);
   return (
     <div className="relative" ref={box}>
       <button
         type="button"
-        onClick={(e) => {
-          const r = e.currentTarget.getBoundingClientRect();
-          const need = Math.min(320, agents.length * 53 + 10);
-          const below = window.innerHeight - r.bottom;
-          const fits = below >= need + 8 || below >= r.top;
-          setDown(fits);
-          setShift(Math.min(0, document.documentElement.clientWidth - 12 - (r.left + 256)));
-          setMax(Math.max(120, Math.min(320, (fits ? below : r.top) - 12)));
-          setOpen((v) => !v);
-        }}
+        onClick={() => setOpen((v) => !v)}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-label={label}
@@ -623,19 +578,8 @@ function AgentPicker({ agents, value, onPick, label, title, className, children 
         {children(open)}
       </button>
       {open && (
-        <div
-          role="listbox"
-          aria-label="Choose an agent"
-          onKeyDown={(e) => {
-            if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
-            e.preventDefault();
-            const list = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('[role="option"]'));
-            const i = list.indexOf(document.activeElement as HTMLElement);
-            list[(i + (e.key === 'ArrowDown' ? 1 : -1) + list.length) % list.length]?.focus();
-          }}
-          style={{ maxHeight: max, left: shift }}
-          className={cx('pop-in absolute z-20 w-64 overflow-y-auto rounded-xl border border-border bg-surface p-1 shadow-pop scrollbar-thin', down ? 'top-10 origin-top-left' : 'bottom-10 origin-bottom-left')}
-        >
+        // Over the page, so a small window doesn't cut it off; with no room for every agent it scrolls.
+        <MenuPanel list label="Choose an agent" opener={box} onClose={() => setOpen(false)} className="max-h-[min(20rem,calc(100dvh-1rem))] w-64 overflow-y-auto scrollbar-thin">
           {agents.map((a) => (
             <button
               key={a.id}
@@ -655,7 +599,7 @@ function AgentPicker({ agents, value, onPick, label, title, className, children 
               </span>
             </button>
           ))}
-        </div>
+        </MenuPanel>
       )}
     </div>
   );

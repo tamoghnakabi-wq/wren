@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { addPending, landPending, type PendingMessage } from '../src/lib/client/pending';
-import { clearUnsent, giveBack, keepUnsent, mergeUnsent, onGiveBack, unsentAccount, unsentFor } from '../src/lib/client/unsent';
+import { clearUnsent, giveBack, keepUnsent, mergeUnsent, moveUnsent, onGiveBack, unsentAccount, unsentFor } from '../src/lib/client/unsent';
 import { rebaseDraft } from '../src/lib/client/rebase';
 import { droppedFiles } from '../src/lib/client/upload';
 import { describeCronClient } from '../src/lib/client/cron';
@@ -105,5 +105,50 @@ describe('the browser tab’s name', () => {
     setPageName('/app/s/a', 'Book the ferry');
     expect(pageName('/app/s/a')).toBe('Book the ferry');
     expect(pageName('/app/s/b')).toBe('');
+  });
+});
+
+describe('a new task written in a window, then opened as a page', () => {
+  const file = (n: number) => ({ artifactId: `f${n}`, name: `f${n}.txt`, size: 1, contentType: 'text/plain' }) as never;
+  it('takes its text and files along, next to what Home’s box already had', () => {
+    clearUnsent();
+    keepUnsent('new', { text: 'from Home', files: [file(1)] });
+    keepUnsent('new-window', { text: 'from the window', files: [file(2)] });
+    moveUnsent('new-window', 'new');
+    expect(unsentFor('new-window')).toBeUndefined();
+    expect(unsentFor('new')).toEqual({ text: 'from the window\n\nfrom Home', files: [file(2), file(1)] });
+  });
+  it('takes the second agent and where it runs along, also with nothing written', () => {
+    clearUnsent();
+    const runs = { agent: 'puff', on: 'desktop' as const };
+    keepUnsent('new', { text: 'from Home', files: [], also: 'kit' });
+    keepUnsent('new-window', { text: '', files: [], also: 'bolt', runs });
+    moveUnsent('new-window', 'new');
+    expect(unsentFor('new')).toEqual({ text: 'from Home', files: [], also: 'bolt', runs });
+    // A message keeps its own choices, also when it has none; a file on its own leaves the box's as they are.
+    expect(mergeUnsent({ text: 'just Kit', files: [] }, { text: '', files: [], also: 'bolt', runs })).toEqual({ text: 'just Kit', files: [] });
+    expect(mergeUnsent({ text: '', files: [file(1)] }, { text: '', files: [], also: 'bolt', runs })).toEqual({ text: '', files: [file(1)], also: 'bolt', runs });
+    keepUnsent('new', { text: '', files: [], also: undefined, runs: undefined });
+    expect(unsentFor('new')).toBeUndefined();
+  });
+  it('goes straight into Home’s box when that’s the page', () => {
+    clearUnsent();
+    const got: string[] = [];
+    const off = onGiveBack('new', (d) => got.push(d.text));
+    keepUnsent('new-window', { text: 'here', files: [] });
+    moveUnsent('new-window', 'new');
+    off();
+    expect(got).toEqual(['here']);
+  });
+  it('has a file that was still uploading follow it, until that window is opened again', () => {
+    clearUnsent();
+    moveUnsent('new-window', 'new');
+    giveBack('new-window', { text: '', files: [file(3)] }, unsentAccount());
+    expect(unsentFor('new')?.files).toEqual([file(3)]);
+    onGiveBack('new-window', () => {})();
+    giveBack('new-window', { text: '', files: [file(4)] }, unsentAccount());
+    expect(unsentFor('new-window')?.files).toEqual([file(4)]);
+    expect(unsentFor('new')?.files).toEqual([file(3)]);
+    clearUnsent();
   });
 });

@@ -525,7 +525,9 @@ function createWindow(path = '/app') {
     backgroundColor: windowBackground(saved.theme, nativeTheme.shouldUseDarkColors),
     // macOS: no grey title bar; the page runs to the top edge with the window buttons over it (the web app leaves
     // room for them and a strip to drag the window by when the bridge says `titleBar: 'hidden'`).
-    ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset' as const } : {}),
+    // The window is glass there too: macOS blurs what's behind it, in the app's theme (nativeTheme.themeSource), solid
+    // while another app is in front or with Reduce transparency on.
+    ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset' as const, vibrancy: 'sidebar' as const, visualEffectState: 'followWindow' as const } : {}),
     show: false,
     webPreferences: {
       preload: join(DIST, 'preload.js'),
@@ -535,7 +537,7 @@ function createWindow(path = '/app') {
       backgroundThrottling: false,
       partition: 'persist:wren',
       spellcheck: true,
-      additionalArguments: [`--wren-origin=${APP_ORIGIN}`, ...(process.platform === 'darwin' ? ['--wren-titlebar=hidden'] : [])],
+      additionalArguments: [`--wren-origin=${APP_ORIGIN}`, ...(process.platform === 'darwin' ? ['--wren-titlebar=hidden', '--wren-glass=native'] : [])],
     },
   });
   win.once('ready-to-show', () => {

@@ -1,13 +1,13 @@
 'use client';
 
-import { useEffect, useId, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { cx } from '@/lib/cx';
 
 // Wren's agent characters: small hand-drawn SVG companions, one per agent.
 // Each has its own silhouette and a signature motion; all share one face and
 // six moods. Animation is pure CSS (globals.css, "Agent characters"), honours
-// prefers-reduced-motion, and success/error settle after a few seconds so
-// lists never keep bouncing.
+// prefers-reduced-motion, and settles after a few seconds: at rest a
+// character holds its pose and costs nothing.
 
 import type { CharacterKey, Mood } from '@/lib/characters';
 
@@ -379,6 +379,10 @@ function hash(s: string) {
   return Math.abs(h);
 }
 
+/** From this size on a character is what the page is about: it plays its mood, and stirs now and then. */
+const BIG = 60;
+const PLAY_MS = 4000;
+
 export interface AgentCharacterProps {
   character: CharacterKey;
   color?: string;
@@ -388,7 +392,10 @@ export interface AgentCharacterProps {
   seed?: string;
   /** No motion at all (e.g. old messages in a long timeline). */
   still?: boolean;
-  /** Celebrations and stumbles hold still after a few seconds (default). Off for showcases that should keep moving. */
+  /**
+   * Moods play for a moment, then the character rests in its pose (default): one that never stops redraws the page 60
+   * times a second for as long as the app is open. Off for showcases that should keep moving.
+   */
   settle?: boolean;
   className?: string;
   /** Accessible name; without it the character is decorative. */
@@ -402,14 +409,39 @@ export function AgentCharacter({ character, color = 'violet', mood = 'idle', siz
   const build = b(pal);
   const beak = pal.color === 'amber' || pal.color === 'orange' ? '#c2410c' : '#ffb347';
 
-  // Celebrations and stumbles play for a moment, then hold still.
-  const [settledMood, setSettledMood] = useState<Mood | null>(null);
+  // A big character plays its mood when it appears and when it changes; a small one only celebrates and stumbles.
+  const big = size >= BIG;
+  const [playing, setPlaying] = useState(big);
+  const [played, setPlayed] = useState(mood);
+  if (played !== mood) {
+    setPlayed(mood);
+    setPlaying(big || mood === 'success' || mood === 'error');
+  }
+  const due = useRef(false);
   useEffect(() => {
-    if (!settle || (mood !== 'success' && mood !== 'error')) return;
-    const t = setTimeout(() => setSettledMood(mood), 5000);
+    if (!settle || still || !playing) return;
+    due.current = false;
+    const t = setTimeout(() => (due.current = true), PLAY_MS);
     return () => clearTimeout(t);
-  }, [mood, settle]);
-  const animate = !still && settledMood !== mood;
+  }, [playing, mood, settle, still]);
+  // Then it breathes and blinks now and then.
+  const [live, setLive] = useState(false);
+  const rests = settle && !still && !playing;
+  useEffect(() => {
+    if (!rests || !big || mood === 'working') return;
+    let off: ReturnType<typeof setTimeout>;
+    const t = setInterval(() => {
+      if (document.hidden) return;
+      setLive(true);
+      off = setTimeout(() => setLive(false), 1800);
+    }, 5500);
+    return () => {
+      clearInterval(t);
+      clearTimeout(off);
+      setLive(false);
+    };
+  }, [rests, big, mood]);
+  const animate = !still && (!settle || playing);
   const delay = `${-((hash(seed ?? character) % 6000) / 1000).toFixed(2)}s`;
 
   return (
@@ -417,8 +449,12 @@ export function AgentCharacter({ character, color = 'violet', mood = 'idle', siz
       viewBox="0 0 64 64"
       width={size}
       height={size}
-      className={cx('wc', `wc-${mood}`, animate ? 'wc-anim' : 'wc-still', size < 30 && 'wc-sm', className)}
+      className={cx('wc', `wc-${mood}`, animate ? 'wc-anim' : 'wc-still', rests && (mood === 'working' ? 'wc-busy' : live ? 'wc-live' : 'wc-rest'), size < 30 && 'wc-sm', className)}
       style={{ '--wc-d': delay } as CSSProperties}
+      // At the end of a breath, not in the middle of one.
+      onAnimationIteration={(e) => {
+        if (due.current && settle && (e.target as Element).classList.contains('wc-body')) setPlaying(false);
+      }}
       role={title ? 'img' : undefined}
       aria-label={title}
       aria-hidden={title ? undefined : true}

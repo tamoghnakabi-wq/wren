@@ -90,7 +90,7 @@ export function ApprovalCard({ approval, showAgent = true, compact }: { approval
       <div className="flex items-start gap-3">
         {showAgent && agent ? <AgentAvatar icon={agent.icon} color={agent.color} size={36} mood="waiting" seed={agent.id} /> : <ShieldAlert className="h-6 w-6 text-warning" />}
         <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[13px]">
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[13px]">
             {showAgent && agent ? (
               <span>
                 <span className="font-semibold">{agent.name}</span> <span className="text-muted">needs your approval</span>
@@ -98,8 +98,8 @@ export function ApprovalCard({ approval, showAgent = true, compact }: { approval
             ) : (
               <span className="text-muted">Needs your approval</span>
             )}
-            <span className={cx('font-medium', r.cls)}>· {r.label}</span>
-            <span className="text-faint">· {timeAgo(approval.created_at)}</span>
+            <span className={cx('font-medium', r.cls)}>{r.label}</span>
+            <span className="text-faint">{timeAgo(approval.created_at)}</span>
           </div>
           <p className="mt-1 text-[15px] font-medium break-words"><CodeText text={approval.title} /></p>
           {approval.detail?.reason && <p className="mt-0.5 text-[13px] text-muted">This {approval.detail.reason}.</p>}

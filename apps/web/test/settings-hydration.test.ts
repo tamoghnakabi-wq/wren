@@ -19,6 +19,7 @@ vi.mock('@/components/app/security-settings', () => ({ SecuritySettings: () => n
 vi.mock('@/components/app/permissions-settings', () => ({ PermissionsSettings: () => null }));
 vi.mock('@/components/app/push', () => ({ currentPushEndpoint: async () => null, enablePush: async () => {}, forgetPushHere: async () => {}, pushState: () => 'default' }));
 vi.mock('@/components/app/shortcuts', () => ({ openShortcuts: () => {} }));
+vi.mock('@/components/app/sign-out', () => ({ signOutHere: async () => {} }));
 vi.mock('@/components/app/whats-new', () => ({ openWhatsNew: () => {} }));
 vi.mock('@/lib/client/api', () => ({ api: async () => ({}) }));
 vi.mock('@/lib/client/supabase', () => ({ supabase: () => ({ auth: {} }) }));
@@ -60,9 +61,9 @@ describe('the Settings page renders the same on the server and in the browser', 
 });
 
 /** Run the inline <head> script against stand-ins and report what it left on <html>. */
-function runScript(stored: Record<string, string>, prefersDark: boolean, titleBar?: string) {
+function runScript(stored: Record<string, string>, prefersDark: boolean, wren?: { titleBar?: string; glass?: string }) {
   const root = fakeRoot();
-  const win = { wren: titleBar ? { titleBar } : undefined };
+  const win = { wren };
   new Function('window', 'document', 'localStorage', 'matchMedia', PREFS_SCRIPT)(win, { documentElement: root }, { getItem: (k: string) => stored[k] ?? null }, () => ({ matches: prefersDark }));
   return root.state();
 }
@@ -100,12 +101,12 @@ describe('the theme and panes are put back once React has the page', () => {
     expect(root.state()).toEqual({ dark: true, sidebar: 'collapsed' });
   });
 
-  it('with the desktop window’s hidden title bar kept (macOS), as the inline script sets it', () => {
-    for (const titleBar of ['hidden', undefined]) {
+  it('with the desktop window’s hidden title bar and glass kept (macOS), as the inline script sets them', () => {
+    for (const wren of [{ titleBar: 'hidden', glass: 'native' }, { titleBar: 'hidden' }, {}, undefined]) {
       const root = fakeRoot();
-      applyStoredPrefs(root, { getItem: (k) => ({ 'wren-theme': 'dark' })[k] ?? null }, false, titleBar);
-      expect(root.state()).toEqual(runScript({ 'wren-theme': 'dark' }, false, titleBar));
-      expect(root.dataset.titlebar).toBe(titleBar);
+      applyStoredPrefs(root, { getItem: (k) => ({ 'wren-theme': 'dark' })[k] ?? null }, false, wren);
+      expect(root.state()).toEqual(runScript({ 'wren-theme': 'dark' }, false, wren));
+      expect([root.dataset.titlebar, root.dataset.glass]).toEqual([wren?.titleBar, wren?.glass]);
     }
   });
 });

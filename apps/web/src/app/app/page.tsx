@@ -5,12 +5,14 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { ArrowRight, Check, KeyRound, Laptop, Sparkles, Sunrise, X } from 'lucide-react';
 import { Suspense, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { ApprovalCard } from '@/components/app/approval-card';
-import { Composer, FILL_EVENT } from '@/components/app/composer';
+import { Composer } from '@/components/app/composer';
+import { FILL_EVENT, HOME_BOX, toBox } from '@/components/app/composer-events';
 import { useApp } from '@/components/app/provider';
 import { SessionList } from '@/components/app/session-list';
 import { Card, cx, Skeleton, SkeletonList, LoadFailed } from '@/components/ui';
 import { onAuthReset, useLive } from '@/lib/client/live';
-import type { Agent, Connection, Session } from '@/lib/client/types';
+import { useStageLight } from '@/lib/client/stage-light';
+import type { Agent, Connection } from '@/lib/client/types';
 import { TEMPLATES } from '@/lib/client/templates';
 import { suggestionsFor } from '@/lib/client/suggestions';
 import { AgentAvatar } from '@/components/agent-avatar';
@@ -29,7 +31,7 @@ function greeting() {
 }
 
 function Home() {
-  const { agents, agentsLoading, agentsFailed, reloadAgents, approvals, active, profile, userId, devices, flags, notifications } = useApp();
+  const { agents, agentsLoading, agentsFailed, reloadAgents, approvals, active, recent, recentLoading, recentFailed, reloadRecent, profile, userId, devices, flags, notifications } = useApp();
   // The morning summary, until it's opened.
   const digest = notifications.find((n) => n.kind === 'digest' && !n.read_at);
   const router = useRouter();
@@ -43,7 +45,6 @@ function Home() {
     setComposing({ on: compose, times: composing.times + (compose ? 1 : 0) });
     if (compose && params.get('agent')) setAgent(undefined);
   }
-  const recent = useLive<Session>({ table: 'sessions', eq: { user_id: userId }, is: { archived_at: null }, order: { column: 'last_event_at' }, limit: 15, realtimeFilter: { column: 'user_id', value: userId } });
   const connections = useLive<Connection>({ table: 'connections', eq: { user_id: userId } });
 
   // The agent you picked, else the one named in the URL (by id or name), else the most recently active one.
@@ -71,24 +72,34 @@ function Home() {
     window.history.replaceState(null, '', url.pathname + url.search + url.hash); // null: Next follows along
   }, [promptParam, compose]);
   const agent = picked && agents.some((a) => a.id === picked.id) ? picked : fallback;
+  useStageLight(agent?.color);
+  // What the agent you're writing to is doing: its face says it here too.
+  const mine = active.filter((s) => s.agent_id === agent?.id && !s.archived_at);
+  const mood = mine.some((s) => s.status === 'waiting') ? 'waiting' : mine.some((s) => s.status === 'running') ? 'working' : 'idle';
 
   const name = profile?.display_name?.split(' ')[0];
   const waitingNoApproval = active.filter((s) => s.status === 'waiting' && !approvals.some((a) => a.session_id === s.id));
+  const needsYou = approvals.length > 0 || waitingNoApproval.length > 0;
   const hasModel = connections.rows.some((c) => c.kind === 'model') || devices.length > 0 || agents.some((a) => (a.model?.source as string) === 'test' || (a.model?.source === 'platform' && flags.platform));
 
   if (agentsLoading) return <HomeSkeleton />;
   if (agentsFailed) return <LoadFailed what="your agents" retry={reloadAgents} />;
 
   return (
-    <div className="space-y-10">
-      <section className="pt-2 lg:pt-6">
-        <h1 className="font-display text-[40px] leading-[0.95] font-bold sm:text-[54px]">
+    <div className="mx-auto max-w-3xl space-y-10">
+      <section className="pt-2 text-center lg:pt-[7vh]">
+        {agent && (
+          <span key={agent.id} className="home-face inline-block">
+            <AgentAvatar icon={agent.icon} color={agent.color} size={92} mood={mood} seed={agent.id} title={agent.name} />
+          </span>
+        )}
+        <h1 className="mt-3 font-display text-[40px] leading-[0.95] font-bold sm:text-[54px]">
           {greeting()}
           {name ? `, ${name}` : ''}.
         </h1>
-        <p className="mt-1 text-[15px] text-muted">{agents.length ? 'Give an agent something to do — it will keep working while you are away.' : 'Create your first agent to get started.'}</p>
+        <p className="mt-2.5 text-[15px] text-muted">{agent ? `Give ${agent.name} a task. It keeps working while you’re away.` : 'Create your first agent to get started.'}</p>
         {digest && (
-          <Link href="/app/summary" className="mt-5 flex items-center gap-3 rounded-2xl border border-border bg-surface px-4 py-3 shadow-card transition-colors hover:border-border-strong">
+          <Link href="/app/summary" className="mt-6 flex items-center gap-3 rounded-2xl border border-border bg-surface px-4 py-3 text-left shadow-card transition-colors hover:border-border-strong">
             <Sunrise className="h-5 w-5 shrink-0 text-warning" aria-hidden />
             <span className="min-w-0 flex-1 text-sm">
               <span className="font-semibold">{digest.title}</span> <span className="text-muted">{digest.body}</span>
@@ -96,11 +107,12 @@ function Home() {
             <ArrowRight className="h-4 w-4 shrink-0 text-faint" aria-hidden />
           </Link>
         )}
-        <div className="mt-6">
+        <div className="mt-7 text-left">
           {agents.length ? (
             <>
               <Composer key={linked.key} agent={agent} onAgentChange={setAgent} autoFocus={composing.times > 0 || !!linked.text} focusKey={composing.times} initialText={linked.text} onSent={(r) => router.push(r.compareId ? `/app/compare/${r.compareId}` : `/app/s/${r.sessionId}`)} />
-              {agent && hasModel && <Suggestions agent={agent} github={connections.rows.some((c) => c.provider === 'github')} />}
+              {/* Something waiting for you goes before ideas for more. */}
+              {agent && hasModel && !needsYou && <Suggestions agent={agent} github={connections.rows.some((c) => c.provider === 'github')} />}
             </>
           ) : (
             <StarterTemplates />
@@ -112,7 +124,7 @@ function Home() {
         <SetupChecklist hasModel={hasModel} hasDevice={devices.length > 0} />
       )}
 
-      {(approvals.length > 0 || waitingNoApproval.length > 0) && (
+      {needsYou && (
         <section>
           <SectionTitle>Needs you</SectionTitle>
           <div className="space-y-3">
@@ -124,23 +136,24 @@ function Home() {
         </section>
       )}
 
+      {/* The sidebar lists these two when it's there and open. */}
       {active.filter((s) => s.status !== 'waiting').length > 0 && (
-        <section>
+        <section className={WITHOUT_SIDEBAR}>
           <SectionTitle>In progress</SectionTitle>
           <SessionList sessions={active.filter((s) => s.status !== 'waiting')} />
         </section>
       )}
 
       {agents.length > 0 && (
-        <section>
+        <section className={WITHOUT_SIDEBAR}>
           <SectionTitle action={<Link href="/app/tasks" className="text-[13px] text-muted hover:text-text">All tasks</Link>}>Recent tasks</SectionTitle>
-          {recent.loading ? (
+          {recentLoading ? (
             <SkeletonList rows={5} />
-          ) : recent.error && !recent.rows.length ? (
-            <LoadFailed what="your recent tasks" retry={recent.reload} />
+          ) : recentFailed ? (
+            <LoadFailed what="your recent tasks" retry={reloadRecent} />
           ) : (
             <SessionList
-              sessions={recent.rows.filter((s) => !['queued', 'running', 'waiting', 'paused'].includes(s.status))}
+              sessions={recent.filter((s) => !['queued', 'running', 'waiting', 'paused'].includes(s.status)).slice(0, 12)}
               empty={<p className="rounded-2xl border border-dashed border-border px-4 py-8 text-center text-sm text-muted">Finished tasks will show up here.</p>}
             />
           )}
@@ -149,6 +162,9 @@ function Home() {
     </div>
   );
 }
+
+/** Shown on a phone, or while the sidebar is a rail. */
+const WITHOUT_SIDEBAR = "lg:hidden lg:[:root[data-sidebar='collapsed']_&]:block";
 
 const HIDE_KEY = 'wren-hide-suggestions';
 const hideListeners = new Set<() => void>();
@@ -185,7 +201,7 @@ function Suggestions({ agent, github }: { agent: Agent; github: boolean }) {
   if (!mounted) return null;
   if (hidden) {
     return (
-      <div className="mt-2.5 flex justify-end">
+      <div className="mt-2.5 flex justify-center">
         <button
           type="button"
           onClick={() => {
@@ -214,13 +230,13 @@ function Suggestions({ agent, github }: { agent: Agent; github: boolean }) {
   });
   if (!list.length) return null;
   return (
-    <div className="mt-3 flex flex-wrap items-center gap-2" aria-label="Suggested tasks">
+    <div className="-mx-4 mt-3.5 flex items-center gap-2 overflow-x-auto px-4 scrollbar-none sm:mx-0 sm:flex-wrap sm:justify-center sm:overflow-visible sm:px-0" role="group" aria-label="Suggested tasks">
       {list.map((sg) => (
         <button
           key={sg.id}
           type="button"
-          onClick={() => (sg.href ? router.push(sg.href) : window.dispatchEvent(new CustomEvent(FILL_EVENT, { detail: sg.text })))}
-          className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-3 py-1.5 text-[13px] text-muted transition-colors hover:border-border-strong hover:text-text"
+          onClick={() => (sg.href ? router.push(sg.href) : sg.text && toBox(FILL_EVENT, HOME_BOX, sg.text))}
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border bg-surface px-3 py-1.5 text-[13px] whitespace-nowrap text-muted transition-colors hover:border-border-strong hover:text-text"
         >
           <Sparkles className="h-3.5 w-3.5 text-faint" aria-hidden />
           {sg.label}
@@ -239,7 +255,7 @@ function Suggestions({ agent, github }: { agent: Agent; github: boolean }) {
           }
           hideListeners.forEach((l) => l());
         }}
-        className="rounded-full p-1.5 text-faint transition-colors hover:bg-surface hover:text-text"
+        className="shrink-0 rounded-full p-1.5 text-faint transition-colors hover:bg-surface hover:text-text"
       >
         <X className="h-3.5 w-3.5" />
       </button>
@@ -250,15 +266,12 @@ function Suggestions({ agent, github }: { agent: Agent; github: boolean }) {
 /** Same shape as the page, so nothing jumps when it loads. */
 function HomeSkeleton() {
   return (
-    <div className="space-y-10" aria-busy="true">
-      <section className="pt-2 lg:pt-6">
-        <Skeleton className="h-10 w-72 max-w-full sm:h-12" />
-        <Skeleton className="mt-3 h-4 w-96 max-w-full" />
-        <Skeleton className="mt-6 h-[118px] w-full rounded-[22px]" />
-      </section>
-      <section>
-        <Skeleton className="mb-3 h-3.5 w-28" />
-        <SkeletonList rows={5} />
+    <div className="mx-auto max-w-3xl space-y-10" aria-busy="true">
+      <section className="flex flex-col items-center pt-2 lg:pt-[7vh]">
+        <Skeleton className="h-[92px] w-[92px] rounded-full" />
+        <Skeleton className="mt-3 h-10 w-80 max-w-full sm:h-[51px]" />
+        <Skeleton className="mt-3 h-4 w-72 max-w-full" />
+        <Skeleton className="mt-7 h-[118px] w-full rounded-[22px]" />
       </section>
     </div>
   );

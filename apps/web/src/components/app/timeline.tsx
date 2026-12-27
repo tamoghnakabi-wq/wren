@@ -8,12 +8,12 @@ import type { Approval, Device, EventRow, PlanItem, RunChanges } from '@/lib/cli
 import { AgentAvatar } from '../agent-avatar';
 import { Markdown } from '../markdown';
 import { api } from '@/lib/client/api';
-import { Button, cx, formatBytes, useToast } from '../ui';
+import { Button, cx, formatBytes, keepTabIn, OverPage, useToast } from '../ui';
 import { ApprovalCard } from './approval-card';
 import { ChangesCard } from './changes-card';
 import { PageCard } from './page-frame';
 import { CodeText } from '@/components/app/code-text';
-import { ANSWER_EVENT, type AnswerDetail } from './composer-events';
+import { ANSWER_EVENT, toBox } from './composer-events';
 import { isSafeSegment, isUuid } from '@/lib/markdown-rules';
 import { formatFullTime, formatMessageTime } from '@/lib/client/message-time';
 import { lastVisibleEvent, SETTLE_GRACE_MS, streamingMarkdown, thinkingMode } from '@/lib/client/timeline-state';
@@ -182,6 +182,7 @@ export function Timeline({ events, agent, engineLabel, approvals, changes, devic
   const mode = useMemo(() => thinkingMode(events, { working, ended }), [events, working, ended]);
   const [settledId, setSettledId] = useState<string | null>(null);
   const [previewImg, setPreviewImg] = useState<LightboxImage | null>(null);
+  const closePreview = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (mode !== 'settling' || !lastVisible) return;
     const targetId = lastVisible.id;
@@ -190,11 +191,17 @@ export function Timeline({ events, agent, engineLabel, approvals, changes, devic
   }, [mode, lastVisible]);
   useEffect(() => {
     if (!previewImg) return;
+    const back = document.activeElement as HTMLElement | null;
+    closePreview.current?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setPreviewImg(null);
+      keepTabIn(e, closePreview.current?.closest<HTMLElement>('[role="dialog"]') ?? null);
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      back?.focus({ preventScroll: true });
+    };
   }, [previewImg]);
   const showThinking = mode === 'show' || (mode === 'settling' && !!lastVisible && settledId === lastVisible.id);
   // Waiting for another agent's answer (task.ask_agent): working, through that agent. Only a run still going
@@ -281,36 +288,39 @@ export function Timeline({ events, agent, engineLabel, approvals, changes, devic
       )}
     </div>
     {previewImg && (
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label={previewImg.name}
-        onClick={() => setPreviewImg(null)}
-        className="fade-in fixed inset-0 z-50 flex flex-col items-center justify-center bg-black/80 p-4 backdrop-blur-xs"
-      >
-        <div className="relative flex max-h-[90vh] max-w-[92vw] flex-col items-center gap-3" onClick={(e) => e.stopPropagation()}>
-          <div className="flex w-full items-center justify-between gap-4 text-white">
-            <span className="truncate text-sm font-medium">{previewImg.name}</span>
-            <div className="flex shrink-0 items-center gap-2">
-              <a
-                href={`${previewImg.url}?download`}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-white/15 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-white/25"
-              >
-                <Download className="h-3.5 w-3.5" aria-hidden /> Download
-              </a>
-              <button
-                type="button"
-                onClick={() => setPreviewImg(null)}
-                aria-label="Close preview"
-                className="rounded-lg bg-white/15 p-1.5 text-white transition-colors hover:bg-white/25"
-              >
-                <X className="h-4 w-4" aria-hidden />
-              </button>
+      <OverPage>
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={previewImg.name}
+          onClick={() => setPreviewImg(null)}
+          className="over-page fade-in fixed inset-0 z-[62] flex flex-col items-center justify-center bg-black/80 p-4 backdrop-blur-xs"
+        >
+          <div className="relative flex max-h-[90vh] max-w-[92vw] flex-col items-center gap-3" onClick={(e) => e.stopPropagation()}>
+            <div className="flex w-full items-center justify-between gap-4 text-white">
+              <span className="truncate text-sm font-medium">{previewImg.name}</span>
+              <div className="flex shrink-0 items-center gap-2">
+                <a
+                  href={`${previewImg.url}?download`}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-white/15 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-white/25"
+                >
+                  <Download className="h-3.5 w-3.5" aria-hidden /> Download
+                </a>
+                <button
+                  ref={closePreview}
+                  type="button"
+                  onClick={() => setPreviewImg(null)}
+                  aria-label="Close preview"
+                  className="rounded-lg bg-white/15 p-1.5 text-white transition-colors hover:bg-white/25"
+                >
+                  <X className="h-4 w-4" aria-hidden />
+                </button>
+              </div>
             </div>
+            <img src={previewImg.url} alt={previewImg.name} className="max-h-[82vh] max-w-[92vw] rounded-xl border border-white/15 object-contain shadow-2xl" />
           </div>
-          <img src={previewImg.url} alt={previewImg.name} className="max-h-[82vh] max-w-[92vw] rounded-xl border border-white/15 object-contain shadow-2xl" />
         </div>
-      </div>
+      </OverPage>
     )}
     </EndedRuns.Provider>
     </EngineLabel.Provider>
@@ -465,7 +475,7 @@ function UserBubble({
           </div>
         ) : (
           <>
-            {text && <div className={cx('rounded-[20px] rounded-br-md bg-primary px-4 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap text-primary-fg transition-opacity', pending && 'opacity-75')}>{text}</div>}
+            {text && <div className={cx('rounded-[20px] rounded-br-md bg-bubble px-4 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap text-text transition-opacity', pending && 'opacity-75')}>{text}</div>}
             {atts.length > 0 && (
               <div className="mt-1.5 flex flex-wrap justify-end gap-1.5">
                 {atts.map((a) =>
@@ -699,7 +709,7 @@ function Step({ ev, approval }: { ev: EventRow; approval?: Approval }) {
   const images = d.result?.images?.filter((i) => isUuid(i.artifactId)) ?? [];
   const artifacts = (d.result?.artifacts ?? []).filter((a) => isUuid(a.id));
 
-  if (status === 'awaiting_input') return <QuestionCard question={String(d.args.question ?? '')} options={askOptions(d.args)} />;
+  if (status === 'awaiting_input') return <QuestionCard session={ev.session_id} question={String(d.args.question ?? '')} options={askOptions(d.args)} />;
 
   if (status === 'awaiting_secret') return <SecretCard ev={ev} d={d} />;
 
@@ -769,7 +779,7 @@ function Step({ ev, approval }: { ev: EventRow; approval?: Approval }) {
 }
 
 /** An agent's question: its answers to tap (task.ask_user options), and the box below for anything else. */
-function QuestionCard({ question, options }: { question: string; options: string[] }) {
+function QuestionCard({ session, question, options }: { session: string; question: string; options: string[] }) {
   const [tapped, setTapped] = useState<string | null>(null);
   const mounted = useRef(true);
   useEffect(
@@ -795,13 +805,12 @@ function QuestionCard({ question, options }: { question: string; options: string
               loading={tapped === o}
               onClick={() => {
                 setTapped(o);
-                const detail: AnswerDetail = {
+                toBox(ANSWER_EVENT, session, {
                   text: o,
                   onDone: (sent) => {
                     if (!sent && mounted.current) setTapped(null);
                   },
-                };
-                window.dispatchEvent(new CustomEvent(ANSWER_EVENT, { detail }));
+                });
               }}
             >
               {o}

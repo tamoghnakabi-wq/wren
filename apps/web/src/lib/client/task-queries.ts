@@ -26,3 +26,18 @@ export function taskQueries(id: string) {
 export function preloadTask(id: string): void {
   for (const q of Object.values(taskQueries(id))) void preloadLive(q);
 }
+
+let resting: ReturnType<typeof setTimeout> | undefined;
+const stop = () => clearTimeout(resting);
+/** For a task's row in a list: loads it once the pointer or the focus rests there, not for every row crossed on the way. */
+export function preloadOn(id: string) {
+  const rest = () => {
+    stop();
+    resting = setTimeout(() => preloadTask(id), 90);
+  };
+  const now = () => {
+    stop();
+    preloadTask(id);
+  };
+  return { onPointerEnter: rest, onPointerLeave: stop, onPointerDown: now, onFocus: rest, onBlur: stop };
+}

@@ -6,6 +6,7 @@ import { ArrowLeft, Download, LayoutTemplate } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { AgentAvatar } from '@/components/agent-avatar';
 import { PageFrame } from '@/components/app/page-frame';
+import { useStageLight } from '@/lib/client/stage-light';
 import { useApp } from '@/components/app/provider';
 import { ButtonLink, EmptyState, Skeleton, timeAgo } from '@/components/ui';
 import { useSetPageName } from '@/lib/client/page-name';
@@ -34,9 +35,12 @@ export default function AgentPage() {
 
   useSetPageName(`/app/page/${id}`, page?.id === id ? page.name.replace(/\.html$/, '') : undefined);
 
+  const agent = agentById(page?.agent_id ?? null);
+  useStageLight(agent?.color);
+
   if (page === null)
     return (
-      <div className="flex h-dvh items-center justify-center">
+      <div className="flex h-dvh items-center justify-center lg:h-full">
         <EmptyState
           icon={<LayoutTemplate className="h-6 w-6" />}
           title="Page not found"
@@ -51,12 +55,11 @@ export default function AgentPage() {
       </div>
     );
 
-  const agent = agentById(page?.agent_id ?? null);
   const title = page ? page.name.replace(/\.html$/, '') : '';
   return (
-    <div className="flex h-dvh flex-col overflow-hidden">
-      <header className="flex items-center gap-2 border-b border-border bg-bg/90 px-3 py-2.5 backdrop-blur-md sm:px-5" style={{ paddingTop: 'calc(max(env(safe-area-inset-top), 10px) + var(--wren-titlebar))' }}>
-        <button onClick={() => (history.length > 1 ? router.back() : router.push(page?.session_id ? `/app/s/${page.session_id}` : '/app'))} className="rounded-lg p-1.5 text-muted hover:bg-bg-subtle" aria-label="Back">
+    <div className="flex h-dvh flex-col overflow-hidden lg:h-full">
+      <header className="sheet-head flex items-center gap-2 border-b border-border px-3 pb-2.5 sm:px-5">
+        <button onClick={() => (history.length > 1 ? router.back() : router.push(page?.session_id ? `/app/s/${page.session_id}` : '/app'))} className="icon-btn" aria-label="Back">
           <ArrowLeft className="h-5 w-5" />
         </button>
         {agent && <AgentAvatar icon={agent.icon} color={agent.color} size={30} still seed={agent.id} />}

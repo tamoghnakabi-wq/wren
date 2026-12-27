@@ -71,8 +71,13 @@ export function saveWindowState(dir: string, patch: { bounds?: WindowBounds; the
   }
 }
 
-/** Background colour matching Wren's CSS `--bg` so opening the window never flashes the opposite theme. */
-export function windowBackground(theme: ThemeChoice | undefined, osDark: boolean): string {
+/**
+ * The window's own colour. On macOS it has none: the window is glass (`vibrancy`), and the page lets it show behind
+ * the sidebar (0.1.69+; pages with a background of their own, an older web version included, look as they did).
+ * Elsewhere it matches Wren's CSS `--bg`, so opening the window never flashes the opposite theme.
+ */
+export function windowBackground(theme: ThemeChoice | undefined, osDark: boolean, platform: NodeJS.Platform = process.platform): string {
+  if (platform === 'darwin') return '#00000000';
   const dark = theme === 'dark' || (theme !== 'light' && osDark);
   return dark ? '#000000' : '#f4f4f3';
 }

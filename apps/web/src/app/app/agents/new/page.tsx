@@ -64,7 +64,7 @@ function NewAgent() {
         ))}
       </div>
       <AgentForm draft={draft} onChange={setDraft} />
-      <div className="sticky bottom-[calc(5rem+env(safe-area-inset-bottom))] mt-10 flex justify-end gap-2 rounded-2xl border border-border bg-surface/90 p-3 shadow-pop backdrop-blur lg:bottom-4">
+      <div className="sticky bottom-[calc(5rem+env(safe-area-inset-bottom))] mt-10 flex justify-end gap-2 glass-pop rounded-2xl p-3 lg:bottom-4">
         <Button variant="ghost" onClick={() => router.back()}>
           Cancel
         </Button>

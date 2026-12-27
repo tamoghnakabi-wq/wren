@@ -1,8 +1,10 @@
 'use client';
 
 import Link from 'next/link';
+import { usePathname } from 'next/navigation';
 import { CircleAlert, CircleCheck, Info, Loader2, WifiOff, X } from 'lucide-react';
-import { createContext, forwardRef, useCallback, useContext, useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type ComponentProps, type InputHTMLAttributes, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react';
+import { createContext, forwardRef, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ComponentProps, type InputHTMLAttributes, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react';
+import { createPortal } from 'react-dom';
 
 import { cx } from '@/lib/cx';
 export { cx };
@@ -257,7 +259,7 @@ export function Dialog({ open, onClose, title, children, footer, wide, busy }: {
       onClick={(e) => !busy && e.target === ref.current && onClose()}
       aria-busy={busy || undefined}
       aria-labelledby={titleId}
-      className={cx('dialog-in m-auto w-[calc(100%-24px)] rounded-2xl border border-border bg-surface p-0 text-text shadow-pop backdrop:bg-black/40 backdrop:backdrop-blur-[2px]', wide ? 'max-w-2xl' : 'max-w-lg')}
+      className={cx('glass-pop dialog-in m-auto w-[calc(100%-24px)] rounded-[20px] p-0 text-text backdrop:bg-black/35', wide ? 'max-w-2xl' : 'max-w-lg')}
     >
       {open && (
         <div className="flex max-h-[85dvh] flex-col">
@@ -330,6 +332,25 @@ export interface MenuItem {
 }
 
 /**
+ * Drawn over the whole page, whatever it belongs to: a floating chat moves, clips and stacks what's inside it, and
+ * the sidebar lies under those windows. Give what goes in here the class `over-page` (it's then out of the Mac
+ * window's drag strip). Only for what's shown after the page has loaded.
+ */
+export function OverPage({ children }: { children: ReactNode }) {
+  return createPortal(children, document.querySelector('.wren-app') ?? document.body);
+}
+
+/** Tab goes round inside a panel over the page: for its keydown. */
+export function keepTabIn(e: KeyboardEvent, el: HTMLElement | null) {
+  if (e.key !== 'Tab' || e.defaultPrevented || !el) return;
+  const all = Array.from(el.querySelectorAll<HTMLElement>('a[href], button:not([disabled])'));
+  const at = all.indexOf(document.activeElement as HTMLElement);
+  if (!all.length || (at >= 0 && at !== (e.shiftKey ? 0 : all.length - 1))) return;
+  e.preventDefault();
+  all[e.shiftKey ? all.length - 1 : 0].focus();
+}
+
+/**
  * A small action menu: opens from its trigger, closes on outside click, Escape or a choice,
  * and supports arrow keys. `trigger` receives the props its button needs.
  */
@@ -337,52 +358,136 @@ export function Menu({ trigger, items, align = 'right', className }: { trigger: 
   const [open, setOpen] = useState(false);
   const id = useId();
   const box = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const away = (e: PointerEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
-    const esc = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      setOpen(false);
-      (box.current?.querySelector('[aria-haspopup]') as HTMLElement | null)?.focus();
-    };
-    document.addEventListener('pointerdown', away);
-    document.addEventListener('keydown', esc);
-    (box.current?.querySelector('[role="menuitem"]') as HTMLElement | null)?.focus();
-    return () => {
-      document.removeEventListener('pointerdown', away);
-      document.removeEventListener('keydown', esc);
-    };
-  }, [open]);
-  const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
-    e.preventDefault();
-    const list = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]'));
-    const i = list.indexOf(document.activeElement as HTMLElement);
-    list[(i + (e.key === 'ArrowDown' ? 1 : -1) + list.length) % list.length]?.focus();
-  };
   return (
     <div ref={box} className={cx('relative', className)}>
       {trigger({ onClick: () => setOpen((v) => !v), 'aria-haspopup': 'menu', 'aria-expanded': open, 'aria-controls': id })}
       {open && (
-        <div id={id} role="menu" onKeyDown={onKeyDown} className={cx('pop-in absolute top-full z-40 mt-1.5 min-w-44 rounded-xl border border-border bg-surface p-1 shadow-pop', align === 'right' ? 'right-0 origin-top-right' : 'left-0 origin-top-left')}>
-          {items.map((it) => (
-            <button
-              key={it.label}
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setOpen(false);
-                it.onSelect();
-              }}
-              className={cx('flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm transition-colors focus:outline-none', it.danger ? 'text-danger hover:bg-danger-soft focus-visible:bg-danger-soft' : 'hover:bg-bg-subtle focus-visible:bg-bg-subtle')}
-            >
-              {it.icon && <it.icon className="h-4 w-4 shrink-0" />}
-              {it.label}
-            </button>
-          ))}
-        </div>
+        <MenuPanel id={id} opener={box} align={align} onClose={() => setOpen(false)}>
+          <MenuItems items={items} onPick={() => setOpen(false)} />
+        </MenuPanel>
       )}
     </div>
+  );
+}
+
+/** A menu opened at a point of the page (a right click, or a button in a list that scrolls). */
+export function PointMenu({ at, items, onClose, label }: { at: { x: number; y: number }; items: MenuItem[]; onClose: () => void; label: string }) {
+  return (
+    <MenuPanel at={at} label={label} onClose={onClose}>
+      <MenuItems items={items} onPick={onClose} />
+    </MenuPanel>
+  );
+}
+
+function MenuItems({ items, onPick }: { items: MenuItem[]; onPick: () => void }) {
+  return items.map((it) => (
+    <button
+      key={it.label}
+      type="button"
+      role="menuitem"
+      onClick={() => {
+        onPick();
+        it.onSelect();
+      }}
+      className={cx('flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13.5px] whitespace-nowrap transition-colors focus:outline-none', it.danger ? 'text-danger hover:bg-danger-soft focus-visible:bg-danger-soft' : 'hover:bg-[color-mix(in_oklab,var(--text)_8%,transparent)] focus-visible:bg-[color-mix(in_oklab,var(--text)_8%,transparent)]')}
+    >
+      {it.icon && <it.icon className="h-4 w-4 shrink-0 opacity-75" />}
+      {it.label}
+    </button>
+  ));
+}
+
+/**
+ * A menu's own box, over the page and inside the window: at a point, or by the `opener` around its button (under it,
+ * above where there's no room, or `beside` it). Its items are whatever has role="menuitem" in it (role="option" in a
+ * `list` to choose from): the first, or the chosen one, gets the focus, ↑ and ↓ move between them, and Escape or Tab
+ * goes back to the button.
+ */
+export function MenuPanel({ id, label, at, opener, align = 'left', beside, list, className, onClose, children }: { id?: string; label?: string; at?: { x: number; y: number }; opener?: RefObject<HTMLElement | null>; align?: 'left' | 'right'; beside?: boolean; list?: boolean; className?: string; onClose: () => void; children: ReactNode }) {
+  const box = useRef<HTMLDivElement>(null);
+  const back = useRef<HTMLElement | null>(null);
+  const done = useRef(onClose);
+  useEffect(() => {
+    done.current = onClose;
+  });
+  const item = list ? '[role="option"]' : '[role="menuitem"]';
+  // Another page came (Back, a shortcut): what it belonged to may have gone.
+  const path = usePathname();
+  const opened = useRef(path);
+  useEffect(() => {
+    if (opened.current !== path) done.current();
+  }, [path]);
+  // Placed before it's painted.
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const place = () => {
+      const [w, h, gap] = [el.offsetWidth, el.offsetHeight, 8];
+      const by = opener?.current?.getBoundingClientRect();
+      let [x, y] = at ? [at.x, at.y] : [gap, gap];
+      if (by) {
+        x = beside ? by.right + 14 : align === 'right' ? by.right - w : by.left;
+        y = beside ? by.bottom - h : by.bottom + 6 + h > window.innerHeight - gap ? by.top - 6 - h : by.bottom + 6;
+      }
+      x = Math.max(gap, Math.min(x, window.innerWidth - w - gap));
+      y = Math.max(gap, Math.min(y, window.innerHeight - h - gap));
+      // It grows out of what opened it.
+      const from = by ? [(by.left + by.right) / 2, (by.top + by.bottom) / 2] : [at?.x ?? x, at?.y ?? y];
+      Object.assign(el.style, { left: `${x}px`, top: `${y}px`, transformOrigin: `${from[0] - x}px ${from[1] - y}px` });
+      return from;
+    };
+    const from = place();
+    const under = opener?.current ?? document.elementsFromPoint(from[0], from[1]).find((n) => !el.contains(n));
+    back.current = opener?.current?.querySelector<HTMLElement>('[aria-haspopup]') ?? (document.activeElement as HTMLElement | null);
+    (el.querySelector<HTMLElement>(`${item}[aria-selected="true"]`) ?? el.querySelector<HTMLElement>(item))?.focus({ preventScroll: !list });
+    const away = (e: Event) => {
+      const t = e.target as Node;
+      if (!el.contains(t) && !opener?.current?.contains(t)) done.current();
+    };
+    // Scrolling closes it only where it moves what the menu belongs to: a chat goes on scrolling while its agent writes.
+    const scrolled = (e: Event) => under && (e.target as Node).contains(under) && done.current();
+    // Heard before anyone else: Escape closes the menu, not also the panel it was opened in.
+    const esc = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.stopPropagation();
+      back.current?.focus();
+      done.current();
+    };
+    // Only the height changed: a phone's keyboard went as the menu opened.
+    const wide = window.innerWidth;
+    const resized = () => (window.innerWidth === wide ? place() : done.current());
+    document.addEventListener('pointerdown', away);
+    document.addEventListener('focusin', away); // a dialog, or the palette
+    document.addEventListener('scroll', scrolled, true);
+    window.addEventListener('keydown', esc, true);
+    window.addEventListener('resize', resized);
+    return () => {
+      document.removeEventListener('pointerdown', away);
+      document.removeEventListener('focusin', away);
+      document.removeEventListener('scroll', scrolled, true);
+      window.removeEventListener('keydown', esc, true);
+      window.removeEventListener('resize', resized);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- where it opened, once
+  }, []);
+  const keys = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      back.current?.focus();
+      onClose();
+    }
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    e.preventDefault();
+ const items = Array.from(e.currentTarget.querySelectorAll<HTMLElement>(item));
+    const i = items.indexOf(document.activeElement as HTMLElement);
+    items[(i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus();
+  };
+  return (
+    <OverPage>
+      <div ref={box} id={id} role={list ? 'listbox' : 'menu'} aria-label={label} onKeyDown={keys} className={cx('over-page glass-pop pop-in fixed z-[58] min-w-48 rounded-2xl p-1.5 text-text', className)}>
+        {children}
+      </div>
+    </OverPage>
   );
 }
 
@@ -581,7 +686,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             <div
               key={t.id}
               role={t.tone === 'error' ? 'alert' : 'status'}
-              className={cx(t.leaving ? 'toast-out pointer-events-none' : 'toast-in pointer-events-auto', 'relative flex w-full max-w-md items-start gap-3 rounded-xl border border-border-strong/60 bg-surface py-3 pr-10 pl-3.5 shadow-pop sm:w-[23rem]')}
+              className={cx(t.leaving ? 'toast-out pointer-events-none' : 'toast-in pointer-events-auto', 'relative flex w-full max-w-md items-start gap-3 glass-pop rounded-2xl py-3 pr-10 pl-3.5 sm:w-[23rem]')}
             >
               <Icon className={cx('mt-px h-[18px] w-[18px] shrink-0', TOAST_TINT[t.tone])} aria-hidden />
               <div className="min-w-0 flex-1">

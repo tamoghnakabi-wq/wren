@@ -3,9 +3,10 @@
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef } from 'react';
 import { desktop } from '@/lib/client/desktop';
+import { NEW_CHAT, openChatWindow, roomForWindows } from '@/lib/client/windows';
 
 // Keyboard shortcuts across the app (after T3 Code's): ⌥⌘N a new task; in the desktop app, which has no browser
-// around it, ⌘[ / ⌘] back and forward and ⌘1–⌘9 the sidebar's active tasks (in a browser those keys are the
+// around it, ⌘[ / ⌘] back and forward, ⇧⌘N a new task in a window over the page, and ⌘1–⌘9 the sidebar's tasks (in a browser those keys are the
 // browser's own, so they're left alone there); `?` lists them all.
 
 /** Asks the shell to open the shortcuts list (the palette's "Keyboard shortcuts"). */
@@ -18,7 +19,7 @@ function typing(e: KeyboardEvent): boolean {
   return !!t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
 }
 
-/** The shortcuts themselves; `tasks` are the sidebar's active tasks, in order (⌘1 is the first). */
+/** The shortcuts themselves; `tasks` are the sidebar's tasks, in order (⌘1 is the first). */
 export function useShortcuts(tasks: string[], onShortcuts: () => void) {
   const router = useRouter();
   const list = useRef(tasks);
@@ -38,6 +39,11 @@ export function useShortcuts(tasks: string[], onShortcuts: () => void) {
       if (mod && e.code === 'KeyN' && !e.shiftKey && (e.altKey || inApp)) {
         e.preventDefault();
         router.push('/app?compose=1');
+        return;
+      }
+      if (inApp && mod && e.code === 'KeyN' && e.shiftKey && !e.altKey && roomForWindows()) {
+        e.preventDefault();
+        openChatWindow(NEW_CHAT);
         return;
       }
       if (inApp && mod && !e.altKey && !e.shiftKey) {
@@ -76,10 +82,12 @@ export function shortcutList(mac: boolean, inApp: boolean): { group: string; key
     { group: 'Anywhere', keys: `${m}\\`, what: 'Collapse or expand the sidebar' },
     ...(inApp
       ? [
-          { group: 'Anywhere', keys: `${m}1 – ${m}6`, what: 'Open an active task (as listed in the sidebar)' },
+          { group: 'Anywhere', keys: `${mac ? '⇧⌘' : 'Ctrl+Shift+'}N`, what: 'New task in a floating window' },
+          { group: 'Anywhere', keys: `${m}1 – ${m}9`, what: 'Open a task (as listed in the sidebar)' },
           { group: 'Anywhere', keys: `${m}[  ${m}]`, what: 'Back, forward' },
         ]
       : []),
+    { group: 'Anywhere', keys: `${mac ? '⌥' : 'Alt'}-click a task`, what: 'Open it in a floating window (also in search)' },
     { group: 'Anywhere', keys: '?', what: 'This list' },
     { group: 'Writing a message', keys: 'Enter', what: 'Send (Shift+Enter for a new line)' },
     { group: 'Writing a message', keys: '↑', what: 'In an empty box: your last message again' },

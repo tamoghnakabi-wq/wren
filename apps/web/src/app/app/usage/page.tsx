@@ -280,8 +280,8 @@ function AgentUsage() {
         )}
       </Card>
 
-      <div className="mt-4 grid gap-4 lg:grid-cols-2">
-        <Card className={cx('p-5', !list.length && 'lg:col-span-2')}>
+      <div className="mt-4 grid gap-4 wide:grid-cols-2">
+        <Card className={cx('p-5', !list.length && 'wide:col-span-2')}>
           <p className="mb-3 text-sm font-medium">By how it’s paid</p>
           <ul className="space-y-2.5">
             {group((r) => r.source).map(([k, v]) => (
@@ -324,7 +324,7 @@ function AgentUsage() {
           </Card>
         )}
         {list.length > 0 && (
-          <Card className="p-5 lg:col-span-2">
+          <Card className="p-5 wide:col-span-2">
             <p className="mb-3 text-sm font-medium">By model</p>
             <div className="overflow-x-auto">
               <table className="w-full text-sm">

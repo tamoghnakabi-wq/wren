@@ -39,7 +39,7 @@ export default function ComparePage() {
   if (tasks.loading) return <SessionSkeleton />;
   if (!both.length)
     return (
-      <div className="flex min-h-dvh items-center justify-center px-4">
+      <div className="flex min-h-dvh items-center justify-center px-4 lg:min-h-full">
         {tasks.error ? (
           <LoadFailed what="these answers" retry={tasks.reload} />
         ) : (
@@ -80,16 +80,16 @@ export default function ComparePage() {
   };
 
   return (
-    <div className="relative flex h-dvh flex-col overflow-hidden">
-      <header className="z-30 flex items-start gap-2 border-b border-border bg-bg/90 px-3 py-2.5 backdrop-blur-md sm:px-5" style={{ paddingTop: 'calc(max(env(safe-area-inset-top), 10px) + var(--wren-titlebar))' }}>
-        <button onClick={() => (history.length > 1 ? router.back() : router.push('/app'))} className="rounded-lg p-1.5 text-muted hover:bg-bg-subtle" aria-label="Back">
+    <div className="relative flex h-dvh flex-col overflow-hidden lg:h-full">
+      <header className="sheet-head z-30 flex items-start gap-2 border-b border-border px-3 pb-2.5 sm:px-5">
+        <button onClick={() => (history.length > 1 ? router.back() : router.push('/app'))} className="icon-btn" aria-label="Back">
           <ArrowLeft className="h-5 w-5" />
         </button>
         <Asked session={both[0]} names={both.map(nameOf)} />
       </header>
 
       {both.length > 1 && (
-        <div className="flex border-b border-border lg:hidden" role="tablist" aria-label="Answers">
+        <div className="flex border-b border-border split:hidden" role="tablist" aria-label="Answers">
           {both.map((s, i) => (
             <button key={s.id} type="button" role="tab" aria-selected={shown === i} onClick={() => setShown(i)} className={cx('-mb-px flex min-w-0 flex-1 items-center justify-center gap-2 border-b-2 px-2 py-2 text-[13.5px] font-medium transition-colors', shown === i ? 'border-text text-text' : 'border-transparent text-faint hover:text-muted')}>
               <AgentAvatar icon={agentById(s.agent_id)?.icon} color={agentById(s.agent_id)?.color} size={22} still seed={s.agent_id} />
@@ -101,7 +101,7 @@ export default function ComparePage() {
 
       <div className="flex min-h-0 flex-1">
         {both.map((s, i) => (
-          <Answer key={s.id} session={s} alone={both.length === 1} kept={kept === s.id} away={!!kept && kept !== s.id} keeping={keeping === s.id} busy={!!keeping} onKeep={() => void keep(s)} onRestore={() => void restore()} className={cx(i > 0 && 'lg:border-l lg:border-border', shown !== i && both.length > 1 && 'hidden lg:flex')} />
+          <Answer key={s.id} session={s} alone={both.length === 1} kept={kept === s.id} away={!!kept && kept !== s.id} keeping={keeping === s.id} busy={!!keeping} onKeep={() => void keep(s)} onRestore={() => void restore()} className={cx(i > 0 && 'split:border-l split:border-border', shown !== i && both.length > 1 && 'hidden split:flex')} />
         ))}
       </div>
     </div>

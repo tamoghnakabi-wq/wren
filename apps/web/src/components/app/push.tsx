@@ -129,7 +129,7 @@ export function PushPrompt() {
     } catch {}
   };
   return (
-    <div className="animate-in fixed inset-x-3 bottom-20 z-40 mx-auto max-w-md rounded-2xl border border-border bg-surface p-4 shadow-pop lg:right-6 lg:bottom-6 lg:left-auto">
+    <div className="animate-in fixed inset-x-3 bottom-20 z-40 mx-auto lg:z-30 max-w-md glass-pop rounded-2xl p-4 lg:right-6 lg:bottom-6 lg:left-auto">
       <div className="flex gap-3">
         <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-brand-soft text-brand">
           <BellRing className="h-5 w-5" />
