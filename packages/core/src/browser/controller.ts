@@ -70,6 +70,7 @@ type Target = NonNullable<BrowserResponse['target']>;
 const TARGET_KEYS = ['label', 'role', 'inputType', 'elementId', 'url', 'href', 'form'] as const;
 /** The selector engine below is registered under this name (see registerSelectors). */
 const ENGINE_NAME = 'wren';
+const FOCUS_LOST = 'Focus is no longer on the element that was checked, so the key was not pressed. Take a new snapshot and try again.';
 
 // Walks the DOM in order, tags interactive elements with data-wren-ref and returns a compact text
 // rendering. Runs as part of ENGINE, in the isolated world, so a page's scripts can't fake it.
@@ -532,7 +533,8 @@ export class BrowserController {
       if (r.missing) return { target: null, refused: 'That element is not on the page any more. Take a new snapshot and try again.' };
       const { missing: _m, focused, ...now } = r;
       // A key goes to whatever has focus: that has to be the element (or page) that was checked.
-      if ((a.action === 'press' && !focused) || !same(now, e)) return { target: now, refused: changed };
+      if (a.action === 'press' && !focused) return { target: now, refused: FOCUS_LOST };
+      if (!same(now, e)) return { target: now, refused: changed };
       return { id: e.elementId, target: now };
     }
     const now = await this.describe(page, a.action === 'press' ? '@focused' : a.ref ?? '');
@@ -544,7 +546,7 @@ export class BrowserController {
   private async pressOn(page: Page, id: string, key: string): Promise<string | null> {
     const armed = await this.ask<{ ok?: boolean; error?: string }>(page, 'arm', id, encodeURIComponent(key));
     if (armed.error === 'secret') return TYPE_ERRORS.secret;
-    if (!armed.ok) return 'Focus is no longer on the element that was checked, so the key was not pressed. Take a new snapshot and try again.';
+    if (!armed.ok) return FOCUS_LOST;
     try {
       await page.keyboard.press(key);
     } finally {
