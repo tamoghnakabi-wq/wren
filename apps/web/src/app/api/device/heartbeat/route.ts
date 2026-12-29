@@ -16,12 +16,14 @@ export const POST = route(async (req) => {
   const device = await requireDevice(req);
   const b = await body(req, Schema);
   const sql = db();
+  // A guest with no room left (0023) still checks in; what the computer can do is then kept as it was.
   await sql`
-    update public.devices set last_seen_at = now(),
-      app_version = coalesce(${b.appVersion ?? null}, app_version),
-      capabilities = coalesce(${b.capabilities ? sql.json(b.capabilities as Json) : null}, capabilities),
-      policy = coalesce(${b.policy ? sql.json(b.policy as Json) : null}, policy)
-    where id = ${device.id}`;
+    update public.devices d set last_seen_at = now(),
+      app_version = coalesce(${b.appVersion ?? null}, d.app_version),
+      capabilities = case when room.left then coalesce(${b.capabilities ? sql.json(b.capabilities as Json) : null}, d.capabilities) else d.capabilities end,
+      policy = case when room.left then coalesce(${b.policy ? sql.json(b.policy as Json) : null}, d.policy) else d.policy end
+    from (select public.wren_guest_refusal(${device.userId}) is null as left) room
+    where d.id = ${device.id}`;
   const runs = await sql`
     select id, status, cancel_requested, pause_requested, lease_until, trigger from public.runs
     where device_id = ${device.id} and runtime = 'desktop' and status in ('queued', 'running')

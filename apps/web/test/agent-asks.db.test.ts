@@ -187,6 +187,17 @@ describe.skipIf(!local)('agents asking agents (database)', () => {
     expect((await childRun(other)).status).not.toBe('cancelled');
   });
 
+  it('says only once why an asked agent stops, however often it is asked to', async () => {
+    const t = await askingTask();
+    const key = await t.step();
+    const { sessionId } = (await ask(t.runId, key)) as { sessionId: string };
+    // Its computer is busy with it, so it takes a while to stop.
+    await sql`update public.runs set status = 'running', lease_id = ${randomUUID()}, lease_until = now() + interval '2 minutes' where session_id = ${sessionId}`;
+    for (let i = 0; i < 4; i++) await runs.cancelAsk(userId, t.runId, key);
+    expect((await childRun(sessionId)) as unknown).toMatchObject({ status: 'running', cancel_requested: true });
+    expect(await sql`select 1 from public.events where session_id = ${sessionId} and type = 'status'`).toHaveLength(1);
+  });
+
   it('cron: wakes an asker whose wake-up was missed, and stops asked agents that ran too long', async () => {
     const t = await askingTask();
     const key = await t.step();

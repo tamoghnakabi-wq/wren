@@ -1301,10 +1301,11 @@ async function stopAsks(userId: string, runId: string, askerName: string) {
   for (const r of rows) await stopAsked(userId, { id: String(r.id), session_id: String(r.session_id) }, `${askerName}’s task ended, so it no longer needs this answer.`);
 }
 
-/** Stop an asked agent's run, saying why on its task first. */
-async function stopAsked(userId: string, r: { id: string; session_id: string }, why: string) {
+/** Stop an asked agent's run, saying why on its task first (once: a computer may take a while to stop, and be asked again). */
+async function stopAsked(userId: string, r: { id: string; session_id: string }, why: string, level: 'info' | 'warn' = 'info') {
   await db()`insert into public.events (user_id, session_id, run_id, type, status, data)
-    values (${userId}, ${r.session_id}, ${r.id}, 'status', 'done', ${db().json({ text: why, level: 'info' } satisfies StatusData as unknown as Json)})`;
+    select ${userId}, ${r.session_id}, ${r.id}, 'status', 'done', ${db().json({ text: why, level } satisfies StatusData as unknown as Json)}
+    where exists (select 1 from public.runs where id = ${r.id} and not cancel_requested)`;
   await cancelRun(userId, r.id);
 }
 
@@ -1333,9 +1334,7 @@ export async function tidyAsks(until = Infinity): Promise<{ woken: number; stopp
   for (const r of late) {
     if (Date.now() > until) break;
     const done = await onItsOwn('stop', r.id, async () => {
-      await sql`insert into public.events (user_id, session_id, run_id, type, status, data)
-        values (${r.user_id}, ${r.session_id}, ${r.id}, 'status', 'done', ${sql.json({ text: `Stopped: the agent that asked waits at most ${ASK_MINUTES} minutes for an answer.`, level: 'warn' } satisfies StatusData as unknown as Json)})`;
-      await cancelRun(r.user_id, r.id);
+      await stopAsked(String(r.user_id), { id: String(r.id), session_id: String(r.session_id) }, `Stopped: the agent that asked waits at most ${ASK_MINUTES} minutes for an answer.`, 'warn');
       return true;
     });
     if (done) stopped++;

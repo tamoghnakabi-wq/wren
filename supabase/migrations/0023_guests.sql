@@ -132,9 +132,9 @@ end $$;
 create or replace function public.wren_sync_user_email() returns trigger
 language plpgsql security definer set search_path = '' as $$
 begin
-  if coalesce(new.email, '') <> '' then delete from public.guest_usage where user_id = new.id; end if;
   update public.profiles set email = new.email, guest_until = case when coalesce(old.email, '') = '' and coalesce(new.email, '') <> '' then now() else guest_until end
     where id = new.id;
+  if coalesce(new.email, '') <> '' then delete from public.guest_usage where user_id = new.id; end if; -- last, as when counting
   return new;
 end $$;
 revoke all on function public.wren_handle_new_user() from public, anon, authenticated;
@@ -198,6 +198,8 @@ declare
   who uuid;
   size bigint;
   why text;
+  was jsonb;
+  now_is jsonb;
 begin
   if tg_table_name = 'profiles' then who := new.id;
   else
@@ -213,11 +215,19 @@ begin
     if tg_table_name in ('runs', 'digests') then return new; end if;
     why := public.wren_guest_refusal(who);
     if why is null then return new; end if;
-    perform 1 from jsonb_each(to_jsonb(new)) n where length(n.value::text) > 1000 and n.value is distinct from to_jsonb(old) -> n.key;
-    if not found then return new; end if;
+    was := to_jsonb(old);
+    now_is := to_jsonb(new);
+    if tg_table_name = 'events' then -- a step's parts: declining what it asks for adds a word to a long one
+      was := was -> 'data';
+      now_is := now_is -> 'data';
+    end if;
+    if jsonb_typeof(now_is) = 'object' then
+      perform 1 from jsonb_each(now_is) n where length(n.value::text) > 1000 and n.value is distinct from was -> n.key;
+      if not found then return new; end if;
+    end if;
   else
     size := pg_column_size(new) + 200; -- its share of the indexes with it
-    if size < 16384 then
+    if size < 40960 then -- the longest reason a task may end with, in any script
       if tg_table_name in ('notifications', 'usage_records', 'digests') then return new; end if;
       if tg_table_name = 'events' then
         if new.type = 'status' then return new; end if;
@@ -294,10 +304,12 @@ revoke all on function public.wren_limit_user_meta() from public, anon, authenti
 drop trigger if exists wren_limit_user_meta on auth.users;
 create trigger wren_limit_user_meta before insert or update of raw_user_meta_data on auth.users for each row execute function public.wren_limit_user_meta();
 
--- Erasing everything (0002): the count goes first, so the triggers above have nothing to keep.
+-- Erasing everything (0002): the count goes first, so the triggers above have nothing to keep. The user is locked before
+-- it, so a step being saved at that moment is done first (it holds the user's row, and takes the count last).
 create or replace function public.wren_delete_account(p_user uuid) returns void
 language plpgsql security definer set search_path = '' as $$
 begin
+  perform 1 from auth.users where id = p_user for update;
   delete from public.guest_usage where user_id = p_user;
   delete from auth.users where id = p_user;
 end $$;

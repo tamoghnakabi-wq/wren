@@ -190,17 +190,33 @@ describe.skipIf(!local)('without an account (database)', () => {
     // Full in every way there is.
     await sql`update public.guest_usage set bytes = ${30 * 1024 * 1024}, written = ${400 * 1024 * 1024}, tasks = 900, day = current_date where user_id = ${g.id}`;
     const status = async (t: { runId: string }) => (await sql`select status from public.runs where id = ${t.runId}`)[0].status;
-    expect(await runs.finishRun(finishing.runId, { kind: 'completed', result: long, steps: 2 }, lease)).toBe('ended');
+    expect(await runs.finishRun(finishing.runId, { kind: 'failed', error: '错'.repeat(10_000), steps: 2 }, lease)).toBe('ended');
+    // Declining what a long step asks for adds a word to it.
+    await sql`update public.events set data = data || '{"secretAnswer": "declined"}' where id = ${ev.id}`;
     await sql`update public.approvals set status = 'expired' where id = ${ap.id}`;
     expect(await runs.cancelRun(g.id, stopping.runId)).toBe(true);
     await sql`update public.schedules set enabled = false, next_run_at = null where id = ${sch.id}`;
     await revokeDevice(g.mac);
     await endOrphanedRuns(g.mac);
-    expect([await status(finishing), await status(stopping), await status(left)]).toEqual(['completed', 'cancelled', 'cancelled']);
+    expect([await status(finishing), await status(stopping), await status(left)]).toEqual(['failed', 'cancelled', 'cancelled']);
     await sql`update public.agents set archived_at = now() where id = ${g.agentId}`;
     // But nothing long is written anew.
     await expect(sql`update public.schedules set prompt = ${'y'.repeat(6000)} where id = ${sch.id}`).rejects.toMatchObject({ code: 'WRG01' });
     await expect(sql`update public.events set data = ${sql.json({ args: { long: long + 'more' } })} where id = ${ev.id}`).rejects.toMatchObject({ code: 'WRG01' });
+  });
+
+  it('erasing a guest waits for a step being saved, instead of failing', async () => {
+    const a = await person();
+    await device(a);
+    const run = await runs.startTask({ userId: a, agentId: await agent(a, 'desktop'), text: 'Hi' });
+    let erased: Promise<unknown> | undefined;
+    await sql.begin(async (tx) => {
+      await tx`insert into public.events (user_id, session_id, run_id, type, status, data) values (${a}, ${run.sessionId}, ${run.runId}, 'tool', 'done', '{}')`;
+      erased = sql`select public.wren_delete_account(${a})`.then(() => 'erased', (e: Error) => e.message);
+      await new Promise((r) => setTimeout(r, 200));
+    });
+    expect(await erased).toBe('erased');
+    expect(await there(a)).toBe(false);
   });
 
   it('gives back exactly what was counted, a file’s words too, when everything is deleted', async () => {
