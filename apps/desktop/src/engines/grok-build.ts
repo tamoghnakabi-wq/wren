@@ -44,10 +44,38 @@ function toolFor(call: { kind?: string; title?: string; rawInput?: Record<string
   return { name, args, paths: (call.locations ?? []).map((l) => l.path).filter(Boolean) };
 }
 
+/**
+ * The connected tool behind a step. Grok calls those through its own `use_tool`, with the tool's name and input
+ * inside. For the timeline only: what may run is decided in the hook, which gets the tool under its own name.
+ */
+export function connectedCall(u: Record<string, unknown>): { name: string; input: Record<string, unknown> } | null {
+  const raw = (u.rawInput ?? {}) as { tool_name?: unknown; tool_input?: unknown };
+  if (typeof raw.tool_name !== 'string' || !/^[\w.-]+__[\w.-]+$/.test(raw.tool_name)) return null;
+  return { name: raw.tool_name, input: raw.tool_input && typeof raw.tool_input === 'object' && !Array.isArray(raw.tool_input) ? (raw.tool_input as Record<string, unknown>) : {} };
+}
+
+/** Grok looking through the names of the connected tools (`search_tool`), which reads no file. */
+function lookup(u: Record<string, unknown>) {
+  return /^search_tool\b/i.test(String(u.title ?? '')) ? { name: 'grok.search_tool', args: (u.rawInput as Record<string, unknown>) ?? {}, title: 'Look for a connected tool' } : null;
+}
+
 /** What a finished tool call printed, from a `tool_call` or `tool_call_update`. */
-function toolOutput(u: Record<string, unknown>): string {
+export function toolOutput(u: Record<string, unknown>): string {
   const content = (u.content as { type: string; content?: { text?: string }; text?: string }[] | undefined) ?? [];
-  return content.map((c) => c.content?.text ?? c.text ?? '').join('\n') || (typeof u.rawOutput === 'string' ? u.rawOutput : JSON.stringify(u.rawOutput ?? ''));
+  const text = content.map((c) => c.content?.text ?? c.text ?? '').join('\n') || (typeof u.rawOutput === 'string' ? u.rawOutput : '');
+  // A connected tool's answer comes wrapped: {"type":"MCP","output":{"OkayOutput":"…"}}.
+  const wrapped = (() => {
+    try {
+      return (text ? JSON.parse(text) : u.rawOutput) as { type?: unknown; output?: Record<string, unknown> } | null;
+    } catch {
+      return null;
+    }
+  })();
+  if (wrapped?.type === 'MCP' && wrapped.output && typeof wrapped.output === 'object') {
+    const [only, ...more] = Object.values(wrapped.output);
+    if (typeof only === 'string' && !more.length) return only;
+  }
+  return text || JSON.stringify(u.rawOutput ?? '');
 }
 
 /**
@@ -65,6 +93,9 @@ const GROK_TOOLS: Record<string, 'shell' | 'write' | 'read' | 'list' | 'fetch' |
   // Grok's own bookkeeping: its plan, goal and mode, questions to the user, and its own subagents and
   // background commands, whose tool calls come through this hook like any other.
   todo_write: 'internal', todowrite: 'internal', update_goal: 'internal', enter_plan_mode: 'internal', exit_plan_mode: 'internal', ask_user_question: 'internal', task: 'internal', send_subagent_message: 'internal',
+  // Looks through the names of the connected tools (Wren's too, since Grok 1.0.9x keeps them out of its own list);
+  // calling one, `use_tool`, comes through this hook under that tool's own name.
+  search_tool: 'internal',
   get_task_output: 'internal', task_output: 'internal', wait_tasks: 'internal', kill_task: 'internal', get_terminal_command_output: 'internal', kill_terminal_command: 'internal', bashoutput: 'internal', killshell: 'internal',
 };
 
@@ -273,11 +304,12 @@ export async function runGrokBuild(run: EngineRun, inFolders: (p: string) => boo
             }
           } else if (kind === 'tool_call') {
             steps++;
-            const rawInput = (u.rawInput as Record<string, unknown>) ?? {};
-            const wrenMatch = wrenMcp ? /(?:mcp__)?wren__([a-z_]+)/.exec(String(u.title ?? '')) : null;
+            const own = connectedCall(u);
+            const rawInput = own?.input ?? (u.rawInput as Record<string, unknown>) ?? {};
+            const wrenMatch = wrenMcp ? /(?:mcp__)?wren__([a-z_]+)/.exec(own?.name ?? String(u.title ?? '')) : null;
             const mapped = wrenMatch ? mapWrenMcpTool(wrenMatch[1]!, rawInput) : null;
-            const t = mapped ? { name: mapped.name, args: mapped.args } : toolFor(u as never);
-            await writer.toolStart(String(u.toolCallId), t.name, mapped ? mapped.args : (u.rawInput as Record<string, unknown>) ?? t.args, mapped ? mapped.title : String(u.title ?? t.name));
+            const t = mapped ? { name: mapped.name, args: mapped.args, title: mapped.title } : own ? { name: `mcp_${own.name}`, args: rawInput, title: own.name } : lookup(u) ?? { ...toolFor(u as never), title: '' };
+            await writer.toolStart(String(u.toolCallId), t.name, mapped || own ? t.args : (u.rawInput as Record<string, unknown>) ?? t.args, t.title || String(u.title ?? t.name));
             // A call can arrive already finished; without an update to follow, it would spin forever.
             if (u.status === 'completed' || u.status === 'failed') {
               const out = toolOutput(u);

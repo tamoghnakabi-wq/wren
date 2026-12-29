@@ -107,7 +107,7 @@ vi.mock('../src/engines/common', () => {
     finishEngine: async (p: { kill: () => void }) => (p.kill(), true),
   };
 });
-const { grokHookTool, runGrokBuild } = await import('../src/engines/grok-build');
+const { connectedCall, grokHookTool, runGrokBuild, toolOutput } = await import('../src/engines/grok-build');
 
 const run = (resumeId?: string, prompt = 'how are you', images?: { mime: string; data: string }[]) => {
   const saved: string[] = [];
@@ -277,11 +277,30 @@ describe('Grok Build hook tool names', () => {
     expect(grokHookTool('read_file', { target_file: '/p/a.ts' }).paths).toEqual(['/p/a.ts']);
     expect(rate('list_dir', {})).toEqual({ name: 'computer.list_files', internal: false, risk: 'low' });
     expect(rate('todo_write', { todos: [] }).internal).toBe(true);
+    // Looking for a connected tool needs no approval; calling one through Grok's `use_tool` does if its own name is missing.
+    expect(rate('search_tool', { query: 'wren ask_agent' }).internal).toBe(true);
+    expect(rate('use_tool', { tool_name: 'db__drop', tool_input: {} })).toEqual({ name: 'grok.use_tool', internal: false, risk: 'high' });
     // MCP tools (server__tool), a shell call without a command, file tools without a path, and unknown tools.
     for (const [name, input] of [['postgres__execute_sql', { sql: 'drop table x' }], ['mcp__db__execute_sql', {}]] as const) expect(rate(name, input).risk, name).toBe('high');
     for (const [name, input] of [['run_terminal_cmd', {}], ['run_terminal_cmd', { command: ['rm', 1] }], ['write', {}], ['read_file', {}], ['list_tools', {}], ['scheduler_create', { cron: '* * * * *' }], ['image_gen', {}]] as const) {
       const r = rate(name, input as Record<string, unknown>);
       expect(r, name).toEqual({ name: `grok.${name}`, internal: false, risk: 'high' });
     }
+  });
+});
+
+describe('connected tools, which Grok calls through its own use_tool', () => {
+  it('are shown as the tool behind it', () => {
+    expect(connectedCall({ title: 'use_tool', rawInput: { tool_name: 'wren__ask_agent', tool_input: { agent: 'Rhea' } } })).toEqual({ name: 'wren__ask_agent', input: { agent: 'Rhea' } });
+    expect(connectedCall({ title: 'use_tool', rawInput: { tool_name: 'db__query', tool_input: 'select 1' } })).toEqual({ name: 'db__query', input: {} });
+    expect(connectedCall({ title: 'read_file', rawInput: { target_file: '/p/a' } })).toBeNull();
+    expect(connectedCall({ title: 'use_tool', rawInput: { tool_name: 'rm -rf wren__x' } })).toBeNull();
+  });
+  it('and answer with their own text, not the wrapping', () => {
+    const wrapped = { type: 'MCP', tool_name: 'ask_agent', server_name: 'wren', output: { OkayOutput: 'Rhea answered:\n\n51' } };
+    expect(toolOutput({ rawOutput: wrapped })).toBe('Rhea answered:\n\n51');
+    expect(toolOutput({ content: [{ type: 'content', content: { text: JSON.stringify(wrapped) } }] })).toBe('Rhea answered:\n\n51');
+    expect(toolOutput({ rawOutput: { type: 'File', output: { a: 'x' } } })).toBe('{"type":"File","output":{"a":"x"}}');
+    expect(toolOutput({ content: [{ type: 'text', text: '{"type":"MCP"} in a file' }] })).toBe('{"type":"MCP"} in a file');
   });
 });
