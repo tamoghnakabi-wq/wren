@@ -32,7 +32,8 @@ export function handoffLines(events: EventLike[], agentName: string): string[] {
       const text = clean(messageText(d));
       if (d.role === 'user') {
         const files = Array.isArray(d.attachments) ? (d.attachments as { name?: unknown }[]).map((a) => String(a?.name ?? '')).filter(Boolean) : [];
-        const label = d.answersCallId ? 'User (answering)' : 'User';
+        const from = d.from as { name?: unknown } | undefined;
+        const label = from ? `${clean(String(from.name ?? '')).replace(/\s+/g, ' ') || 'Another agent'} (another of the user’s agents)` : d.answersCallId ? 'User (answering)' : 'User';
         lines.push(`${label}: ${text}${files.length ? `\n(attached: ${files.join(', ')})` : ''}`);
       } else if (text) {
         lines.push(`${agentName}: ${text}`);

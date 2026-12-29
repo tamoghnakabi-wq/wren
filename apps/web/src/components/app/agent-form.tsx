@@ -92,6 +92,7 @@ const TOOLS: { key: keyof AgentDraft['tools']; title: string; body: string; desk
 export function AgentForm({ draft, onChange, selfId }: { draft: AgentDraft; onChange: (d: AgentDraft) => void; selfId?: string }) {
   const { devices, userId, agents } = useApp();
   const others = agents.filter((a) => a.id !== selfId);
+  const allAsked = others.slice(0, 20).every((a) => draft.tools.agents.includes(a.id));
   const set = <K extends keyof AgentDraft>(k: K, v: AgentDraft[K]) => onChange({ ...draft, [k]: v });
   const src = sourceInfo(draft.model.source);
   const isEngine = src?.id === 'claude-code' || src?.id === 'codex' || src?.id === 'grok-build' || src?.id === 'opencode';
@@ -199,8 +200,19 @@ export function AgentForm({ draft, onChange, selfId }: { draft: AgentDraft; onCh
       </section>
 
       <section>
-        <h3 className="mb-1 text-base font-semibold">Other agents it can ask</h3>
-        <p className="mb-3 text-[13px] text-muted">For a second opinion or help, in the middle of a task. Each one answers with its own brain and tools, and with no more freedom than this agent has.</p>
+        <div className="mb-1 flex items-baseline justify-between gap-3">
+          <h3 className="text-base font-semibold">Other agents it can ask</h3>
+          {others.length > 1 && (
+            <button
+              type="button"
+              onClick={() => set('tools', { ...draft.tools, agents: allAsked ? [] : others.slice(0, 20).map((a) => a.id) })}
+              className="shrink-0 rounded-md px-1.5 py-0.5 text-[12.5px] font-medium text-muted transition-colors hover:bg-bg-subtle hover:text-text"
+            >
+              {allAsked ? 'Turn all off' : 'Allow all'}
+            </button>
+          )}
+        </div>
+        <p className="mb-3 text-[13px] text-muted">For a second opinion or help, in the middle of a task. Each one answers with its own brain and tools, and with no more freedom than this agent has. Those left off can still be brought into a single task: name them with @ in your message.</p>
         {others.length ? (
           <Card className="divide-y divide-border">
             {others.map((a) => (

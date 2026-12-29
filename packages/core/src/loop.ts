@@ -2,7 +2,8 @@ import { cleanLesson, goalProgress, goalUpdate, type GoalUpdate } from './goals'
 import { assessCall, isReadOnlyCommand, needsApproval, type BrowserTarget, type ProgramTrust, type RiskContext } from './policy';
 import { ALWAYS_ASK } from './rules';
 import { askAgentTools, describeCall, type AskableAgent } from './tools';
-import { agentAnswerText, askedInBackgroundText, collectedAsk, gatherAnswers, openAsks, withMentioned } from './asks';
+import { agentAnswerText } from './ask-text';
+import { askedInBackgroundText, collectedAsk, gatherAnswers, openAsks, withMentioned } from './asks';
 import { clipMiddle, promptHistory } from './transcript';
 import type {
   Autonomy,

@@ -37,6 +37,14 @@ describe('naming agents with @', () => {
     expect(mentionChoices('', agents)).toHaveLength(5);
     expect(mentionChoices('nothing', agents)).toEqual([]);
   });
+  it('stops offering once the name is there in full, unless a longer one goes on from it', () => {
+    expect(mentionChoices('zoë', agents)).toEqual([]);
+    expect(mentionChoices('Zoë ', agents)).toEqual([]);
+    expect(mentionChoices('Zoë please', agents)).toEqual([]);
+    expect(mentionChoices('Code', agents).map((a) => a.id)).toEqual(['2', '3']);
+    expect(mentionChoices('Code ', agents).map((a) => a.id)).toEqual(['3']);
+    expect(mentionChoices('Code please', agents)).toEqual([]);
+  });
   it('puts the chosen name in, with a space to carry on', () => {
     expect(insertMention('Ask @Sc', 4, 7, 'Scout')).toEqual({ text: 'Ask @Scout ', caret: 11 });
     expect(insertMention('Ask @Sc about it', 4, 7, 'Scout')).toEqual({ text: 'Ask @Scout about it', caret: 11 });

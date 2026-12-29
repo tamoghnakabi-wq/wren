@@ -22,6 +22,7 @@ import { api } from '@/lib/client/api';
 import { useLive } from '@/lib/client/live';
 import { useSetPageName } from '@/lib/client/page-name';
 import { useStageLight } from '@/lib/client/stage-light';
+import { namedAgents } from '@/lib/mentions';
 import { openChatWindow, SIDE_FROM, useRoomFor, WINDOWS_FROM } from '@/lib/client/windows';
 import { TASK_EVENTS_PAGE, taskQueries } from '@/lib/client/task-queries';
 import { supabase } from '@/lib/client/supabase';
@@ -63,7 +64,7 @@ export interface ChatFrame {
 export function SessionView({ id, at = null, frame }: { id: string; /** A message (by seq) to open at. */ at?: number | null; frame?: ChatFrame }) {
   const router = useRouter();
   const toast = useToast();
-  const { agentById, approvals, devices, notifications } = useApp();
+  const { agents, agentById, approvals, devices, notifications } = useApp();
   // The same queries a list preloads when the pointer rests on this task (lib/client/task-queries.ts).
   const q = useMemo(() => taskQueries(id), [id]);
   const session = useLive<Session>(q.session);
@@ -208,6 +209,9 @@ export function SessionView({ id, at = null, frame }: { id: string; /** A messag
     // The chat is in its own window now, so the page behind it is free for something else.
     router.push('/app');
   };
+  // Another agent's task, opened from this chat: at the side, or over the page when this chat is itself at the side.
+  const beside = canSide && !frame ? 'side' : canFloat ? 'float' : null;
+  const openBeside = useMemo(() => (beside ? (other: string) => openChatWindow(other, beside) : undefined), [beside]);
   // runs.step is only saved when a run stops, so count model turns while it works.
   const turns = new Map<string, number>();
   for (const e of events.rows) if (e.run_id && e.type === 'message' && e.data.role === 'assistant') turns.set(e.run_id, (turns.get(e.run_id) ?? 0) + 1);
@@ -260,12 +264,12 @@ export function SessionView({ id, at = null, frame }: { id: string; /** A messag
       run_id: null,
       type: 'message',
       status: 'sending',
-      data: { role: 'user', text: p.text, attachments: p.attachments, pending: true },
+      data: { role: 'user', text: p.text, attachments: p.attachments, pending: true, mentions: namedAgents(p.text, agents.filter((a) => a.id !== s?.agent_id)) },
       created_at: p.sentAt,
       updated_at: p.sentAt,
     }));
     return [...events.rows, ...synthetic];
-  }, [events.rows, activePending, id]);
+  }, [events.rows, activePending, id, agents, s?.agent_id]);
 
   const effectiveWorking = working || (activePending.length > 0 && !limitLine && !waitingForComputer);
   const headerStatus: SessionStatus =
@@ -938,7 +942,7 @@ export function SessionView({ id, at = null, frame }: { id: string; /** A messag
               ) : events.error && !timelineEvents.length ? (
                 <LoadFailed what="this chat" retry={events.reload} />
               ) : (
-                <Timeline events={timelineEvents} agent={agent} engineLabel={sourceInfo(run?.model?.source ?? agent?.model?.source)?.label} approvals={sessionApprovals} working={effectiveWorking} waitingFor={waitingForComputer ? (device?.name ?? 'your computer') : undefined} stoppedRuns={runs.rows.filter((r) => r.status === 'cancelled').map((r) => r.id)} endedRuns={runs.rows.filter((r) => ['completed', 'failed', 'cancelled'].includes(r.status)).map((r) => r.id)} cleaningRuns={runs.rows.filter((r) => r.cleanup_pending).map((r) => r.id)} changes={changes} devices={devices} onEditMessage={agent && !s.parent_session_id ? editMessage : undefined} onRegenerate={agent && !s.parent_session_id ? regenerateMessage : undefined} retryId={lastError?.id} onRetry={() => void retryTask()} retrying={retrying} />
+                <Timeline agents={agents} onOpenChat={openBeside} events={timelineEvents} agent={agent} engineLabel={sourceInfo(run?.model?.source ?? agent?.model?.source)?.label} approvals={sessionApprovals} working={effectiveWorking} waitingFor={waitingForComputer ? (device?.name ?? 'your computer') : undefined} stoppedRuns={runs.rows.filter((r) => r.status === 'cancelled').map((r) => r.id)} endedRuns={runs.rows.filter((r) => ['completed', 'failed', 'cancelled'].includes(r.status)).map((r) => r.id)} cleaningRuns={runs.rows.filter((r) => r.cleanup_pending).map((r) => r.id)} changes={changes} devices={devices} onEditMessage={agent && !s.parent_session_id ? editMessage : undefined} onRegenerate={agent && !s.parent_session_id ? regenerateMessage : undefined} retryId={lastError?.id} onRetry={() => void retryTask()} retrying={retrying} />
               )}
               {bareError && !events.loading && (
                 <div className="mt-5">
@@ -1011,7 +1015,7 @@ export function SessionView({ id, at = null, frame }: { id: string; /** A messag
                   working={working}
                   stopping={acting === 'cancel'}
                   onStop={() => void act('cancel')}
-                  placeholder={askingSecret ? 'Fill in the secret card above to continue…' : askingQuestion ? 'Answer the question…' : waitingForComputer ? 'Add to the task before it starts…' : working ? 'Add guidance while it works…' : 'Follow up or give a new instruction…'}
+                  placeholder={askingSecret ? 'Fill in the secret card above to continue…' : askingQuestion ? 'Answer the question…' : waitingForComputer ? 'Add to the task before it starts…' : working ? 'Add guidance while it works…' : agents.length > 1 ? 'Follow up, or @ another agent…' : 'Follow up or give a new instruction…'}
                   onSending={(p) => {
                     const afterSeq = events.rows.reduce((m, e) => Math.max(m, e.seq), 0);
                     setPendingMsgs((cur) => addPending(cur, { session: id, ...p, afterSeq, sentAt: new Date().toISOString() }));

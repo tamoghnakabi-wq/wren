@@ -7,7 +7,8 @@ export function transcriptMarkdown(title: string, agentName: string, events: Pic
     if (e.type !== 'message') continue;
     const text = String(e.data.text ?? '').trim();
     if (!text) continue;
-    parts.push(`## ${e.data.role === 'user' ? 'You' : agentName}`, '', text, '');
+    const from = e.data.from as { name?: string } | undefined; // another agent's question, not the user's
+    parts.push(`## ${e.data.role === 'user' ? (from ? from.name || 'Another agent' : 'You') : agentName}`, '', text, '');
   }
   return parts.join('\n').trim() + '\n';
 }

@@ -46,6 +46,9 @@ export function mentionsIn<T extends Mentionable>(text: string, agents: T[]): Me
   return out;
 }
 
+/** "Scout", "Scout and Penny", "Scout, Penny and Fern". */
+export const nameList = (names: string[]) => (names.length < 3 ? names.join(' and ') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
+
 /** The agents `text` names, each once. */
 export function namedAgents<T extends Mentionable>(text: string, agents: T[]): T[] {
   const seen = new Map<string, T>();
@@ -62,11 +65,18 @@ export function typedMention(text: string, caret: number): { start: number; quer
   return { start, query };
 }
 
-/** The agents to offer for what is typed after the @: names that start with it first, then names with a word that does. */
+/**
+ * The agents to offer for what is typed after the @: names that start with it first, then names with a word that does.
+ * None once the name is there in full: "@Scout" needs no choosing, unless there is a "Scout Two" to choose as well.
+ */
 export function mentionChoices<T extends Mentionable>(query: string, agents: T[]): T[] {
   const q = query.trim().toLowerCase();
   if (!q) return agents;
   const name = (a: T) => a.name.trim().toLowerCase();
+  if (agents.some((a) => name(a) === q)) {
+    const longer = agents.filter((a) => name(a) !== q && name(a).startsWith(/\s$/.test(query) ? `${q} ` : q));
+    return longer.length && !/\s$/.test(query) ? [...agents.filter((a) => name(a) === q), ...longer] : longer;
+  }
   const first = agents.filter((a) => name(a).startsWith(q));
   return [...first, ...agents.filter((a) => !first.includes(a) && name(a).split(/\s+/).some((w) => w.startsWith(q)))];
 }

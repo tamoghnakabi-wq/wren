@@ -142,7 +142,7 @@ const took = (runs: Run[]) => {
 };
 
 function Answer({ session: s, alone, kept, away, keeping, busy, onKeep, onRestore, className }: { session: Session; alone: boolean; kept: boolean; away: boolean; keeping: boolean; busy: boolean; onKeep: () => void; onRestore: () => void; className?: string }) {
-  const { agentById, approvals, devices } = useApp();
+  const { agents, agentById, approvals, devices } = useApp();
   const agent = agentById(s.agent_id);
   const q = useMemo(() => taskQueries(s.id), [s.id]);
   const events = useLive<EventRow>(q.events);
@@ -213,6 +213,7 @@ function Answer({ session: s, alone, kept, away, keeping, busy, onKeep, onRestor
             <TimelineSkeleton />
           ) : (
             <Timeline
+              agents={agents}
               events={shown}
               agent={agent}
               engineLabel={sourceInfo(run?.model?.source ?? agent?.model?.source)?.label}

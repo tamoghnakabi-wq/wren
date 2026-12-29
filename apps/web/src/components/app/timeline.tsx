@@ -1,15 +1,16 @@
 'use client';
 
-import { AlertTriangle, ArrowDownUp, Bell, NotebookPen, Target, Brain, CalendarClock, Camera, Check, ChevronRight, CircleHelp, CircleX, Code2, Copy, Download, ExternalLink, Eye, EyeOff, FileText, FolderTree, Globe, Hand, Info, KeyRound, Keyboard, LayoutTemplate, ListChecks, Loader2, MessagesSquare, Monitor, MousePointerClick, Pencil, Pin, Plug, RotateCcw, Search, Share2, Terminal, Undo2, X } from 'lucide-react';
+import { AlertTriangle, ArrowDownUp, Bell, NotebookPen, Target, Brain, CalendarClock, Camera, Check, ChevronRight, CircleHelp, CircleX, Code2, Copy, Download, ExternalLink, Eye, EyeOff, FileText, FolderTree, Globe, Hand, Info, KeyRound, Keyboard, LayoutTemplate, ListChecks, Loader2, Monitor, MousePointerClick, Pencil, Pin, Plug, RotateCcw, Search, Share2, Terminal, Undo2, X } from 'lucide-react';
 import Link from 'next/link';
 import { GithubMark as Github } from '../brand';
 import { createContext, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { Approval, Device, EventRow, PlanItem, RunChanges } from '@/lib/client/types';
+import type { Agent, Approval, Device, EventRow, PlanItem, RunChanges } from '@/lib/client/types';
 import { AgentAvatar } from '../agent-avatar';
 import { Markdown } from '../markdown';
 import { api } from '@/lib/client/api';
 import { Button, cx, formatBytes, keepTabIn, OverPage, useToast } from '../ui';
 import { Shimmer } from '../shimmer';
+import { AskStep, ChatLink, MarkedMentions, Talk, useFace } from './agent-talk';
 import { ApprovalCard } from './approval-card';
 import { ArgsView } from './arg-rows';
 import { ChangesCard } from './changes-card';
@@ -21,6 +22,7 @@ import { argsShown } from '@/lib/client/arg-rows';
 import { formatFullTime, formatMessageTime } from '@/lib/client/message-time';
 import { lastVisibleEvent, SETTLE_GRACE_MS, streamingMarkdown, thinkingMode } from '@/lib/client/timeline-state';
 import { messageText } from '@/lib/files-note';
+import { nameList } from '@/lib/mentions';
 import { askOptions } from '@wren/core/goals';
 
 const TOOL_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
@@ -52,7 +54,6 @@ const TOOL_ICONS: Record<string, React.ComponentType<{ className?: string }>> = 
   'memory.add_lesson': NotebookPen,
   'task.request_secret': KeyRound,
   'task.schedule': CalendarClock,
-  'task.ask_agent': MessagesSquare,
   'task.show_page': LayoutTemplate,
   'task.notify': Bell,
   'screen.capture': Camera,
@@ -73,7 +74,9 @@ interface ToolData {
   turnId?: string;
   engine?: boolean;
   /** task.ask_agent: the task the other agent works on, and its name. */
-  ask?: { sessionId: string; agent: string };
+  ask?: { sessionId: string; agent: string; followUp?: boolean; background?: boolean; collected?: boolean };
+  /** task.agent_answers: the agents it still waits for. */
+  waitsOn?: string[];
 }
 
 type Item =
@@ -173,7 +176,17 @@ function findRegenerateTarget(items: Item[]): { assistantId: string; seq: number
   return null;
 }
 
-export function Timeline({ events, agent, engineLabel, approvals, changes, devices, working, waitingFor, stoppedRuns, endedRuns, cleaningRuns, onEditMessage, onRegenerate, retryId, onRetry, retrying }: { events: EventRow[]; agent?: { name: string; icon: string; color: string }; engineLabel?: string; approvals: Approval[]; working: boolean; /** The (offline) computer a queued task waits for. */ waitingFor?: string; stoppedRuns?: string[]; endedRuns?: string[]; /** Ended runs whose commands aren't confirmed stopped yet. */ cleaningRuns?: string[]; /** What ended runs changed on a computer. */ changes?: RunChanges[]; devices?: Device[]; onEditMessage?: (seq: number, text: string) => Promise<void>; onRegenerate?: (seq: number, text: string) => Promise<void>; /** The error that has the Retry button. */ retryId?: string; onRetry?: () => void; retrying?: boolean }) {
+/** The agents whose answers the task waits for, over all its steps. */
+export function waitedFor(steps: EventRow[]): string {
+  const names = steps.flatMap((e) => {
+    const d = e.data as unknown as ToolData;
+    return d.waitsOn?.length ? d.waitsOn : [String(d.ask?.agent || d.args?.agent || 'another agent')];
+  });
+  return nameList([...new Set(names)]);
+}
+
+export function Timeline({ agents, onOpenChat, events, agent, engineLabel, approvals, changes, devices, working, waitingFor, stoppedRuns, endedRuns, cleaningRuns, onEditMessage, onRegenerate, retryId, onRetry, retrying }: { events: EventRow[]; agent?: { name: string; icon: string; color: string }; engineLabel?: string; approvals: Approval[]; working: boolean; /** The (offline) computer a queued task waits for. */ waitingFor?: string; stoppedRuns?: string[]; endedRuns?: string[]; /** Ended runs whose commands aren't confirmed stopped yet. */ cleaningRuns?: string[]; /** What ended runs changed on a computer. */ changes?: RunChanges[]; devices?: Device[]; onEditMessage?: (seq: number, text: string) => Promise<void>; onRegenerate?: (seq: number, text: string) => Promise<void>; /** The error that has the Retry button. */ retryId?: string; onRetry?: () => void; retrying?: boolean; /** The user's agents: the faces of those this one talks to. */ agents?: Agent[]; /** Opens another chat beside this one. */ onOpenChat?: (id: string) => void }) {
+  const talk = useMemo(() => ({ agents: agents ?? [], openChat: onOpenChat }), [agents, onOpenChat]);
   const stoppedKey = (stoppedRuns ?? []).join(',');
   const endedKey = (endedRuns ?? []).join(',');
   const cleaningKey = (cleaningRuns ?? []).join(',');
@@ -210,8 +223,7 @@ export function Timeline({ events, agent, engineLabel, approvals, changes, devic
   const showThinking = mode === 'show' || (mode === 'settling' && !!lastVisible && settledId === lastVisible.id);
   // Waiting for another agent's answer (task.ask_agent): working, through that agent. Only a run still going
   // counts: a step an ended run left open isn't what this task is doing now.
-  const askingStep = events.find((e) => e.type === 'tool' && e.status === 'awaiting_agent' && !(e.run_id && ended.has(e.run_id)));
-  const asking = askingStep ? String((askingStep.data as unknown as ToolData).ask?.agent || askingStep.data.args && (askingStep.data.args as Record<string, unknown>).agent || 'another agent') : undefined;
+  const asking = waitedFor(events.filter((e) => e.type === 'tool' && e.status === 'awaiting_agent' && !(e.run_id && ended.has(e.run_id)))) || undefined;
   const toolRunning = !!asking || events.some((e) => e.type === 'tool' && e.status === 'running' && !(e.run_id && ended.has(e.run_id)));
 
   // Find the latest reply and its preceding user message so Regenerate can re-run it cleanly.
@@ -221,6 +233,7 @@ export function Timeline({ events, agent, engineLabel, approvals, changes, devic
     <OpenLightbox.Provider value={setPreviewImg}>
     <EngineLabel.Provider value={engineLabel || 'the CLI'}>
     <EndedRuns.Provider value={ended}>
+    <Talk.Provider value={talk}>
     <div className="space-y-5">
       {items.map((it, i) => {
         switch (it.kind) {
@@ -327,6 +340,7 @@ export function Timeline({ events, agent, engineLabel, approvals, changes, devic
         </div>
       </OverPage>
     )}
+    </Talk.Provider>
     </EndedRuns.Provider>
     </EngineLabel.Provider>
     </OpenLightbox.Provider>
@@ -340,7 +354,7 @@ const elapsed = (s: number) =>
  * "Thinking…" with how long it has been since the agent's last step. Some models think for minutes between
  * steps without showing any of it (Grok Build at its default effort), which otherwise looks frozen.
  */
-function QuietFor({ at, thinking, asking }: { at?: string; thinking: boolean; /** The agent whose answer this one waits for. */ asking?: string }) {
+function QuietFor({ at, thinking, asking }: { at?: string; thinking: boolean; /** The agents whose answers this one waits for. */ asking?: string }) {
   // The step's server time, or when this page saw it if that's earlier: a clock here running behind the
   // server's would otherwise show nothing. After a reload the server time still counts the whole wait.
   const [since] = useState(() => Math.min(Date.now(), Date.parse(at ?? '') || Date.now()));
@@ -385,7 +399,10 @@ function UserBubble({
   const answered = !!ev.data.answersCallId;
   const pending = ev.status === 'sending' || ev.data.pending === true;
   const edited = ev.data.edited === true;
-  const canEdit = !!onEdit && !answered && !pending;
+  // Another agent's words (task.ask_agent), not the user's.
+  const from = ev.data.from as { agentId?: string; name?: string; sessionId?: string } | undefined;
+  const asker = useFace(from?.name ?? '', from?.agentId);
+  const canEdit = !!onEdit && !answered && !pending && !from;
 
   const [copied, setCopied] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -435,6 +452,19 @@ function UserBubble({
     <div className="group/user flex scroll-mt-24 justify-end" data-seq={ev.seq}>
       <div className={cx('flex flex-col items-end', editing ? 'w-full max-w-[92%] sm:max-w-[82%]' : 'max-w-[85%] sm:max-w-[75%]')}>
         {answered && <p className="mb-1 text-right text-[11.5px] text-faint">Your answer</p>}
+        {from && (
+          <p className="mb-1.5 flex max-w-full items-center gap-1.5 text-[12.5px] text-muted">
+            <AgentAvatar icon={asker?.icon} color={asker?.color} size={22} still seed={asker?.id ?? from.name} />
+            {isSafeSegment(from.sessionId) ? (
+              <ChatLink id={from.sessionId} className="truncate font-medium text-text hover:underline">
+                {from.name || 'Another agent'}
+              </ChatLink>
+            ) : (
+              <span className="truncate font-medium text-text">{from.name || 'Another agent'}</span>
+            )}
+            asks
+          </p>
+        )}
         {editing ? (
           <div className="w-full rounded-2xl border border-border-strong bg-surface p-3 shadow-card">
             <textarea
@@ -480,7 +510,7 @@ function UserBubble({
           </div>
         ) : (
           <>
-            {text && <div className={cx('rounded-[20px] rounded-br-md bg-bubble px-4 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap text-text transition-opacity', pending && 'opacity-75')}>{text}</div>}
+            {text && <div className={cx('rounded-[20px] rounded-br-md bg-bubble px-4 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap text-text transition-opacity', pending && 'opacity-75')}><MarkedMentions text={text} mentions={ev.data.mentions} /></div>}
             {atts.length > 0 && (
               <div className="mt-1.5 flex flex-wrap justify-end gap-1.5">
                 {atts.map((a) =>
@@ -736,6 +766,8 @@ function Step({ ev }: { ev: EventRow }) {
 
   if (status === 'awaiting_secret') return <SecretCard ev={ev} d={d} />;
 
+  if (d.name === 'task.ask_agent' || d.name === 'task.agent_answers') return <AskStep name={d.name} d={d} status={status} statusMark={<StepStatus status={status} />} />;
+
   return (
     <div className="border-b border-border last:border-0">
       <button
@@ -758,14 +790,6 @@ function Step({ ev }: { ev: EventRow }) {
       </button>
       {status === 'awaiting_approval' && <p className="px-3.5 pb-2.5 text-[12.5px] text-warning">Waiting for approval…</p>}
       {d.name === 'task.request_secret' && status === 'done' && <SavedSecret ev={ev} name={String(d.args.name ?? '')} />}
-      {d.name === 'task.ask_agent' && d.ask && isSafeSegment(d.ask.sessionId) && (
-        <p className="px-3.5 pb-2.5 pl-10 text-[12.5px] text-muted">
-          {status === 'awaiting_agent' ? `${d.ask.agent} is working on the answer. ` : ''}
-          <Link href={`/app/s/${d.ask.sessionId}`} className="font-medium text-text underline decoration-border-strong underline-offset-2 hover:decoration-text">
-            Open {d.ask.agent}’s task
-          </Link>
-        </p>
-      )}
       {(images.length > 0 || artifacts.length > 0) && (
         <div className="flex flex-wrap gap-2 px-3.5 pb-2.5">
           {images.map((im, idx) => (

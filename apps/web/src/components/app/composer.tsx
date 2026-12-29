@@ -1,7 +1,7 @@
 'use client';
 
 import { ArchiveRestore, ArrowUp, ChevronDown, Cloud, Laptop, Link2, Loader2, Paperclip, Square, X, UsersRound } from 'lucide-react';
-import { useEffect, useRef, useState, useSyncExternalStore, type ClipboardEvent, type ComponentProps, type ReactNode, type RefObject } from 'react';
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type ClipboardEvent, type ComponentProps, type ReactNode, type RefObject } from 'react';
 import { api } from '@/lib/client/api';
 import { isUuid } from '@/lib/markdown-rules';
 import { MAX_MESSAGE_CHARS, PASTE_AS_FILE_CHARS, pastedFileName, READABLE_TEXT_BYTES } from '@/lib/client/paste';
@@ -11,11 +11,13 @@ import { putAside, readDrafts, STASH_EVENT, takeBack } from '@/lib/client/stash'
 import { giveBack, keepUnsent, MAX_FILES, mergeUnsent, onGiveBack, unsentAccount, unsentFor, type Unsent } from '@/lib/client/unsent';
 import { isLiveDevice, type Agent } from '@/lib/client/types';
 import { useNewTaskModel } from '@/lib/client/model-choices';
+import { insertMention, mentionChoices, namedAgents, nameList, typedMention } from '@/lib/mentions';
 import { choiceFor, sameModel, type TaskModel } from '@/lib/task-model';
 import { AgentAvatar } from '../agent-avatar';
 import { cx, formatBytes, MenuPanel, useToast } from '../ui';
 import { useApp } from './provider';
 import { ChatGPTPlanBadge, useUsesChatGPTPlan } from './chatgpt-ui';
+import { MentionList } from './mention-list';
 import { ModelMenu } from './model-menu';
 import { ANSWER_EVENT, DROP_FILES_EVENT, FILL_EVENT, HOME_BOX, onBox, QUOTE_EVENT } from './composer-events';
 
@@ -178,6 +180,32 @@ export function Composer({
         },
       ),
     );
+  }
+
+  // Bringing in another agent with @: the ones that can be named here, what's typed after an @, and who was named.
+  const others = agents.filter((a) => a.id !== agent?.id);
+  const listId = useId();
+  const [caret, setCaret] = useState<number | null>(null);
+  const [marked, setMarked] = useState({ query: '', n: 0 });
+  const [closedAt, setClosedAt] = useState<number | null>(null);
+  const typed = caret === null || holding || !agent ? null : typedMention(text, Math.min(caret, text.length));
+  const choices = typed && typed.start !== closedAt ? mentionChoices(typed.query, others) : [];
+  const at = marked.query === typed?.query ? Math.min(marked.n, choices.length - 1) : 0;
+  const mark = (n: number) => setMarked({ query: typed?.query ?? '', n: (n + choices.length) % choices.length });
+  if (closedAt !== null && typed?.start !== closedAt) setClosedAt(null);
+  const named = agent ? namedAgents(text, others) : [];
+  const away = (a: Agent) => {
+    if ((sourceInfo(a.model?.source)?.desktopOnly ? 'desktop' : a.runtime) !== 'desktop') return undefined;
+    const on = devices.find((d) => d.id === a.device_id) ?? devices[0];
+    return on && isLiveDevice(on) ? undefined : on ? `${on.name} is offline` : 'No computer is linked yet';
+  };
+  function nameAgent(a: Agent) {
+    if (!typed || caret === null) return;
+    const next = insertMention(text, typed.start, caret, a.name);
+    setText(next.text);
+    setCaret(next.caret);
+    // Its own place, once the new text is in the box.
+    requestAnimationFrame(() => ta.current?.value === next.text && ta.current.setSelectionRange(next.caret, next.caret));
   }
 
   const updateFiles = (next: Attachment[] | ((cur: Attachment[]) => Attachment[])) => {
@@ -451,10 +479,36 @@ export function Composer({
         value={text}
         onChange={(e) => {
           setText(e.target.value);
+          setCaret(e.target.selectionStart);
           if (!e.target.value.trim()) setFromLink(false); // the linked draft is gone, so the warning is too
         }}
         onPaste={paste}
+        onSelect={(e) => setCaret(e.currentTarget.selectionStart === e.currentTarget.selectionEnd ? e.currentTarget.selectionStart : null)}
+        onBlur={() => setCaret(null)}
+        aria-autocomplete="list"
+        aria-controls={choices.length ? listId : undefined}
+        aria-activedescendant={choices.length ? `${listId}-${at}` : undefined}
         onKeyDown={(e) => {
+          if (choices.length && !e.nativeEvent.isComposing && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) {
+            if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+              e.preventDefault();
+              mark(at + (e.key === 'ArrowDown' ? 1 : -1));
+              return;
+            }
+            if (e.key === 'Enter' || e.key === 'Tab') {
+              e.preventDefault();
+              nameAgent(choices[at]);
+              return;
+            }
+            if (e.key === 'Escape') {
+              // Only the list closes, not also the window the chat is in.
+              e.preventDefault();
+              e.stopPropagation();
+              e.nativeEvent.stopImmediatePropagation();
+              setClosedAt(typed!.start);
+              return;
+            }
+          }
           if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && window.matchMedia('(pointer: fine)').matches) {
             e.preventDefault();
             send();
@@ -481,6 +535,8 @@ export function Composer({
         readOnly={holding}
         aria-busy={holding || undefined}
       />
+      {choices.length > 0 && <MentionList id={listId} agents={choices} marked={at} offline={away} by={ta} onMark={mark} onPick={nameAgent} />}
+      {agent && named.length > 0 && <NamedAgents agent={agent} named={named} away={away} />}
       <div className="mt-1 flex items-center gap-1.5">
         {!sessionId && onAgentChange && (
           <AgentPicker
@@ -620,6 +676,24 @@ export function Composer({
         <p className="mt-2 px-2 text-[12.5px] text-warning">{device ? `${device.name} is offline — the task will start when it comes online.` : 'No computer is linked yet — install the desktop app to run tasks locally.'}</p>
       )}
     </div>
+  );
+}
+
+/** The agents a message names with @, as Wren understood it: who may be asked, and who isn't there to answer. */
+function NamedAgents({ agent, named, away }: { agent: Agent; named: Agent[]; away: (a: Agent) => string | undefined }) {
+  const gone = named.filter(away);
+  return (
+    <p className="fade-in flex items-center gap-2 px-2 pt-0.5 pb-1.5 text-[12.5px] text-muted" role="status">
+      <span className="flex shrink-0 -space-x-1.5">
+        {named.slice(0, 4).map((a) => (
+          <AgentAvatar key={a.id} icon={a.icon} color={a.color} size={22} seed={a.id} />
+        ))}
+      </span>
+      <span className="min-w-0">
+        {agent.name} can ask {named.length > 3 ? `${named.length} agents` : nameList(named.map((a) => a.name))} in this task.
+        {gone.length > 0 && <span className="text-warning"> {gone.length === 1 ? `${gone[0].name} can’t answer now: ${away(gone[0])}.` : `${nameList(gone.map((a) => a.name))} can’t answer now: their computer is offline.`}</span>}
+      </span>
+    </p>
   );
 }
 
