@@ -1,13 +1,15 @@
 'use client';
 
 import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { watchFace } from '@/lib/client/face-watch';
 import { cx } from '@/lib/cx';
 
 // Wren's agent characters: small hand-drawn SVG companions, one per agent.
 // Each has its own silhouette and a signature motion; all share one face and
 // six moods. Animation is pure CSS (globals.css, "Agent characters"), honours
 // prefers-reduced-motion, and settles after a few seconds: at rest a
-// character holds its pose and costs nothing.
+// character holds its pose and costs nothing. Near the mouse it looks at it
+// (lib/client/face-watch.ts).
 
 import type { CharacterKey, Mood } from '@/lib/characters';
 
@@ -294,16 +296,24 @@ function Face({ mood, character, beak }: { mood: Mood; character: CharacterKey; 
         mouth = <ellipse cx="0" cy={my + 0.4} rx="1.5" ry="1.9" fill={INK} />;
         break;
       default:
-        mouth = <path transform={`translate(0 ${my})`} d="M-2.8 0Q0 2.7 2.8 0" {...line} />;
+        mouth = (
+          <g transform={`translate(0 ${my})`}>
+            <path className="wc-smile" d="M-2.8 0Q0 2.7 2.8 0" {...line} />
+          </g>
+        );
     }
   }
 
   return (
     <>
-      <ellipse cx={-10.6} cy={4.4} rx={2.8} ry={1.7} fill={BLUSH} opacity={blush} />
-      <ellipse cx={10.6} cy={4.4} rx={2.8} ry={1.7} fill={BLUSH} opacity={blush} />
-      <g className="wc-eyes">{eyes}</g>
-      {brows}
+      <g className="wc-blush">
+        <ellipse cx={-10.6} cy={4.4} rx={2.8} ry={1.7} fill={BLUSH} opacity={blush} />
+        <ellipse cx={10.6} cy={4.4} rx={2.8} ry={1.7} fill={BLUSH} opacity={blush} />
+      </g>
+      <g className="wc-look">
+        <g className="wc-eyes">{eyes}</g>
+        {brows}
+      </g>
       {character === 'kit' && <ellipse cx="0" cy="4.2" rx="1.5" ry="1.05" fill={INK} />}
       {mouth}
     </>
@@ -390,7 +400,7 @@ export interface AgentCharacterProps {
   size?: number;
   /** Desynchronises idle motion between characters on the same screen. */
   seed?: string;
-  /** No motion at all (e.g. old messages in a long timeline). */
+  /** No motion of its own (e.g. old messages in a long timeline). It still notices the mouse. */
   still?: boolean;
   /**
    * Moods play for a moment, then the character rests in its pose (default): one that never stops redraws the page 60
@@ -441,15 +451,19 @@ export function AgentCharacter({ character, color = 'violet', mood = 'idle', siz
       setLive(false);
     };
   }, [rests, big, mood]);
+  const [fx, fy] = build.face;
+  const svg = useRef<SVGSVGElement>(null);
+  useEffect(() => watchFace(svg.current!, [fx / 64, fy / 64]), [fx, fy]);
   const animate = !still && (!settle || playing);
   const delay = `${-((hash(seed ?? character) % 6000) / 1000).toFixed(2)}s`;
 
   return (
     <svg
+      ref={svg}
       viewBox="0 0 64 64"
       width={size}
       height={size}
-      className={cx('wc', `wc-${mood}`, animate ? 'wc-anim' : 'wc-still', rests && (mood === 'working' ? 'wc-busy' : live ? 'wc-live' : 'wc-rest'), size < 30 && 'wc-sm', className)}
+      className={cx('wc', `wc-${mood}`, animate ? 'wc-anim' : 'wc-still', rests && (mood === 'working' ? 'wc-busy' : live ? 'wc-live' : 'wc-rest'), size < 30 ? 'wc-sm' : size < BIG && 'wc-md', className)}
       style={{ '--wc-d': delay } as CSSProperties}
       // At the end of a breath, not in the middle of one.
       onAnimationIteration={(e) => {
@@ -471,19 +485,23 @@ export function AgentCharacter({ character, color = 'violet', mood = 'idle', siz
         </radialGradient>
       </defs>
       <ellipse className="wc-shadow" cx="32" cy="59.3" rx="13" ry="2.3" />
-      <g className="wc-body">
-        {build.back}
-        <g fill={`url(#${uid}b)`}>{build.body}</g>
-        {!build.noSheen && <g fill={`url(#${uid}h)`}>{build.body}</g>}
-        {build.front}
-        {build.limbs.map(([x, y], i) => (
-          <g key={i} className={cx('wc-limb', i === 0 ? 'wc-limb-l' : 'wc-limb-r')} style={{ transformOrigin: `${x}px ${y}px` }}>
-            <ellipse cx={x + (i === 0 ? -0.4 : 0.4)} cy={y + 4.6} rx="3.3" ry="5" fill={pal.lo} transform={`rotate(${i === 0 ? 14 : -14} ${x} ${y})`} />
-          </g>
-        ))}
-        <g transform={`translate(${build.face[0]} ${build.face[1]})`}>
-          <g key={mood} className="wc-face">
-            <Face mood={mood} character={character} beak={beak} />
+      <g className="wc-lean">
+        <g className="wc-body">
+          {build.back}
+          <g fill={`url(#${uid}b)`}>{build.body}</g>
+          {!build.noSheen && <g fill={`url(#${uid}h)`}>{build.body}</g>}
+          {build.front}
+          {build.limbs.map(([x, y], i) => (
+            <g key={i} className={cx('wc-limb', i === 0 ? 'wc-limb-l' : 'wc-limb-r')} style={{ transformOrigin: `${x}px ${y}px` }}>
+              <ellipse cx={x + (i === 0 ? -0.4 : 0.4)} cy={y + 4.6} rx="3.3" ry="5" fill={pal.lo} transform={`rotate(${i === 0 ? 14 : -14} ${x} ${y})`} />
+            </g>
+          ))}
+          <g transform={`translate(${fx} ${fy})`}>
+            <g className="wc-turn">
+              <g key={mood} className="wc-face">
+                <Face mood={mood} character={character} beak={beak} />
+              </g>
+            </g>
           </g>
         </g>
       </g>

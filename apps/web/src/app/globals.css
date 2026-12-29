@@ -1245,6 +1245,47 @@ dialog[open].dialog-in::backdrop {
   will-change: transform;
 }
 
+/* It notices the mouse (lib/client/face-watch.ts): --wc-x and --wc-y say where it looks (-1…1), --wc-hop how far it is
+   off the ground. The eyes go furthest, the face a little less and the body leans after them, as a head turns; a small
+   character turns further, or it wouldn't show. data-greet: it has just been pointed at. */
+.wc {
+  --wc-k: 1px;
+}
+.wc-md {
+  --wc-k: 1.2px;
+}
+.wc-sm {
+  --wc-k: 1.45px;
+}
+.wc-look {
+  transform: translate(calc(var(--wc-x, 0) * 1.5 * var(--wc-k)), calc(var(--wc-y, 0) * 1.35 * var(--wc-k)));
+}
+.wc-turn {
+  transform: translate(calc(var(--wc-x, 0) * 1.7 * var(--wc-k)), calc(var(--wc-y, 0) * 1.3 * var(--wc-k)));
+}
+.wc-lean {
+  transform-origin: 32px 57px;
+  transform: translateY(calc(min(var(--wc-hop, 0), 0) * 1px)) rotate(calc(var(--wc-x, 0) * 2.2deg)) scale(calc(1 + var(--wc-hop, 0) * 0.014), calc(1 - var(--wc-hop, 0) * 0.018));
+}
+.wc .wc-smile {
+  transform-origin: 0 0;
+  transform-box: view-box;
+  transition: transform 0.25s cubic-bezier(0.3, 1.5, 0.5, 1);
+}
+/* The cheeks stay on the body when the face turns. */
+.wc-blush {
+  transform: translateX(calc(var(--wc-x, 0) * -1.1 * var(--wc-k)));
+}
+.wc[data-greet] .wc-smile {
+  transform: scale(1.22, 1.5);
+}
+.wc[data-greet] .wc-eyes {
+  animation: wc-wink 0.3s 0.14s 1;
+}
+.wc-idle[data-greet] .wc-limb-r {
+  animation: wc-greet 1.05s ease-in-out 1;
+}
+
 /* ambient motions share a per-character offset (--wc-d) so lists don't move in sync */
 .wc-anim .wc-face {
   animation: wc-pop 0.32s cubic-bezier(0.3, 1.6, 0.5, 1) both;
@@ -1544,6 +1585,20 @@ dialog[open].dialog-in::backdrop {
   }
   50% {
     transform: rotate(-108deg);
+  }
+}
+@keyframes wc-greet {
+  0%,
+  100% {
+    transform: rotate(0);
+  }
+  24%,
+  62% {
+    transform: rotate(-142deg);
+  }
+  43%,
+  80% {
+    transform: rotate(-112deg);
   }
 }
 @keyframes wc-wag {
