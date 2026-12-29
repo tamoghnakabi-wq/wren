@@ -131,6 +131,7 @@ export async function runTick(runId: string): Promise<string> {
 
     const access = await resolveCloudModel({ id: run.user_id, email: profile?.email ?? '' }, modelRef, loadImage);
     if (access.note && run.step === 0) await store.append<StatusData>('status', { text: access.note, level: 'info' }, 'done');
+    const askable = await askableAgents(run as unknown as { user_id: string; agent_id: string; session_id: string; trigger: string }, tools);
     const instructions = systemPrompt({ name: agent.name, instructions: agent.instructions }, 'cloud').replace('/workspace', WORKSPACE);
     outcome = await runLoop({
       model: access.client,
@@ -138,7 +139,9 @@ export async function runTick(runId: string): Promise<string> {
       source: access.source,
       effort: modelRef.effort,
       instructions,
-      tools: toolCatalog({ runtime: 'cloud', tools, githubConnected: !!github, extra: mcpSpecs, askable: await askableAgents(run as unknown as { user_id: string; agent_id: string; trigger: string }, tools), goal: !!(await goalForSession(run.user_id, run.session_id)) }),
+      tools: toolCatalog({ runtime: 'cloud', tools, githubConnected: !!github, extra: mcpSpecs, askable, goal: !!(await goalForSession(run.user_id, run.session_id)) }),
+      // An agent answering another's question may ask none itself, also not one named in a message meanwhile.
+      askable: run.trigger === 'agent' ? undefined : askable,
       hosted: tools.web && access.webSearch ? [{ type: 'web_search' }] : [],
       runId,
       // A task another agent asked works with no more freedom than that agent.

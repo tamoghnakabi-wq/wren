@@ -1,4 +1,5 @@
 import type { ImageRef, MessageData, RawTurn, SessionEvent, ToolCallData } from './types';
+import { messageForAgent } from './mentions';
 
 // Converts the session's event log into a provider-neutral list of turns. Each
 // adapter then renders these turns in its own wire format.
@@ -64,7 +65,8 @@ export function buildTurns(events: SessionEvent[]): NeutralTurn[] {
       if (ev.status === 'failed' || ev.status === 'streaming') continue;
       if (d.role === 'user') {
         if (d.answersCallId) continue;
-        const text = d.context ? `${d.context}\n\n${d.text ?? ''}` : d.text ?? '';
+        const said = messageForAgent(d);
+        const text = d.context ? `${d.context}\n\n${said}` : said;
         turns.push({ kind: 'user', text, images: d.images ?? [] });
         lastAssistant = undefined;
       } else {

@@ -11,13 +11,14 @@ import {
   type AskAgentStart,
   type Autonomy,
   type LoopOutcome,
+  type MentionedAgent,
   type MessageData,
   type ModelRef,
   type Runtime,
   type StatusData,
   type UsageLimit,
 } from '@wren/core';
-import type { TransactionSql } from 'postgres';
+import type { Sql, TransactionSql } from 'postgres';
 import { db, type Json } from './db';
 import { env, selfUrl } from './env';
 import { HttpError } from './auth';
@@ -26,6 +27,7 @@ import { notifyUser, nudgeDevice } from './notify';
 import { SandboxHost } from './runner/sandbox-host';
 import { sourceInfo } from './client/sources';
 import { filesNote, messageText } from './files-note';
+import { MAX_MENTIONS, namedAgents } from './mentions';
 import { choiceFor, sameModel, taskModel, type TaskModel } from './task-model';
 import { comparisonContext, pinnedAttachments, putBackSince, withPinned, type TaskAttachment } from './task-context';
 import { continuedTranscript, handoffTranscript } from './handoff';
@@ -86,17 +88,42 @@ interface AskParent {
   agentName: string;
   taskTitle: string;
   autonomy: Autonomy;
+  /** The asking agent, shown on the question in the asked agent's task. */
+  agentId: string;
 }
 
 const imagesOf = (atts: TaskAttachment[]) => atts.filter((a) => a.mime?.startsWith('image/')).map((a) => ({ artifactId: a.artifactId, mime: a.mime }));
 
-function taskMessage(i: StartTaskInput) {
+/**
+ * The user's other agents that `text` names with @. Only for the user's own words: what another agent asks, a link
+ * or a file brings in, a schedule repeats, or Wren writes for a hand-off names nobody.
+ */
+async function mentionsFor(sql: Sql | TransactionSql, userId: string, agentId: string, text: string): Promise<MentionedAgent[]> {
+  if (!text.includes('@')) return [];
+  const others = await sql`select id, name, model, instructions from public.agents where user_id = ${userId} and id <> ${agentId} and archived_at is null order by created_at`;
+  return namedAgents(text, others.map((a) => ({ id: String(a.id), ...asAskable(a) })));
+}
+
+async function taskMessage(i: StartTaskInput) {
   const text = i.text.trim().slice(0, 20000);
   if (!text && !i.attachments?.length) throw new HttpError(400, 'Say what the agent should do.', 'invalid');
   const own = i.attachments ?? [];
   const attachNote = filesNote(own.map((a) => a.name));
-  const messageWith = (attachments: TaskAttachment[]) => ({ role: 'user', text: text + attachNote, images: imagesOf(attachments), attachments });
-  return { text, own, messageWith };
+  const theirs = (i.trigger ?? 'user') === 'user' && !i.parent && !i.handoff && !i.checkIn;
+  const mentions = theirs ? await mentionsFor(db(), i.userId, i.agentId, text) : [];
+  const from = i.parent && { agentId: i.parent.agentId, name: i.parent.agentName, sessionId: i.parent.sessionId };
+  const messageWith = (attachments: TaskAttachment[]) => ({
+    role: 'user', text: text + attachNote, images: imagesOf(attachments), attachments, ...(mentions.length ? { mentions } : {}), ...(from ? { from } : {}),
+  });
+  return { text, own, mentions, messageWith };
+}
+
+/** The user named these agents in this task: its agent may ask them from now on. Under the task's lock. */
+async function addMentioned(tx: TransactionSql, sessionId: string, mentions: MentionedAgent[]) {
+  if (!mentions.length) return;
+  await tx`update public.sessions set mentioned_agents = (select coalesce(array_agg(id), '{}') from (
+      select distinct id from unnest(mentioned_agents || ${mentions.map((m) => m.id)}::uuid[]) id limit ${MAX_MENTIONS}) all_named)
+    where id = ${sessionId}`;
 }
 
 type TaskLocation = Pick<StartTaskInput, 'runtime' | 'deviceId'>;
@@ -104,11 +131,12 @@ type RunAgent = { id: string; model: ModelRef; runtime: Runtime; device_id: stri
 type JoinedRun = { runId: string; kick: boolean };
 
 export async function startTask(i: StartTaskInput): Promise<{ sessionId: string; runId: string; continued: boolean }> {
-  const turn = taskMessage(i);
+  const turn = await taskMessage(i);
   const userMessage = turn.messageWith(turn.own);
   let location: TaskLocation = {};
-  // Check and join an active run under the session lock. A finished task keeps its chosen computer.
-  if (i.sessionId) {
+  // Check and join an active run under the session lock. A finished task keeps its chosen computer. Another
+  // agent's follow-up never joins one: it is a question of its own, with its own answer (prepareRun).
+  if (i.sessionId && !i.parent) {
     const cont = await continueOrRestart(i.sessionId, i.userId, i.agentId, userMessage, !!i.checkIn);
     if ('runId' in cont) {
       if (cont.kick) await wakeQueued(cont.runId);
@@ -151,9 +179,8 @@ export async function startTaskPair(first: ComparisonSide, second: ComparisonSid
     if (e instanceof HttpError) throw new HttpError(e.status, `${first.compare.withAgent} couldn’t start, so neither did. ${e.message}`, e.code);
     throw e;
   };
-  const turn = taskMessage(first);
-  const one = await prepareRun(first, turn);
-  const two = await prepareRun(second, taskMessage(second)).catch(secondFailed);
+  const one = await prepareRun(first, await taskMessage(first));
+  const two = await prepareRun(second, await taskMessage(second)).catch(secondFailed);
   const pair = await taskTx(async (tx) => {
     const a = await one(tx);
     const b = await two(tx).catch(secondFailed);
@@ -222,7 +249,7 @@ export async function setTaskModel(userId: string, sessionId: string, wanted: Ta
 }
 
 /** Prepare context outside the transaction. Only the returned insert takes locks. */
-async function prepareRun(i: StartTaskInput, { text, own, messageWith }: ReturnType<typeof taskMessage>) {
+async function prepareRun(i: StartTaskInput, { text, own, mentions, messageWith }: Awaited<ReturnType<typeof taskMessage>>) {
   const sql = db();
   const [agent] = await sql<RunAgent[]>`select id, model, runtime, device_id, name, memory_enabled, playbook from public.agents where id = ${i.agentId} and user_id = ${i.userId} and archived_at is null`;
   if (!agent) throw new HttpError(404, 'Agent not found.', 'not_found');
@@ -281,9 +308,9 @@ async function prepareRun(i: StartTaskInput, { text, own, messageWith }: ReturnT
       const [asker] = await tx`select status, cancel_requested, lease_id from public.runs where id = ${p.runId}`;
       if (!asker || !(ACTIVE as readonly string[]).includes(asker.status) || asker.cancel_requested) throw new HttpError(409, 'The task that asked has ended.', 'conflict');
       if (p.lease && asker.lease_id !== p.lease) throw new HttpError(409, 'This worker no longer holds this run.', 'lease_lost');
-      const [same] = await tx`select id from public.sessions where parent_run_id = ${p.runId} and parent_ask_key = ${p.key}`;
-      if (same) return { sessionId: same.id as string, runId: null as string | null };
-      const [{ n }] = await tx`select count(*)::int as n from public.sessions where parent_run_id = ${p.runId}`;
+      const [same] = await tx`select session_id from public.runs where ask_run_id = ${p.runId} and ask_key = ${p.key}`;
+      if (same) return { sessionId: same.session_id as string, runId: null as string | null };
+      const [{ n }] = await tx`select count(*)::int as n from public.runs where ask_run_id = ${p.runId}`;
       if (n >= MAX_ASKS_PER_RUN) throw new HttpError(429, `This task has already asked other agents ${MAX_ASKS_PER_RUN} times, the most one task may. Carry on with what you have.`, 'ask_limit');
       const [{ m }] = await tx`select count(*)::int as m from public.runs where user_id = ${i.userId} and trigger = 'agent' and status in ('queued', 'running', 'waiting', 'paused')`;
       if (m >= MAX_ACTIVE_ASKS) throw new HttpError(429, `${m} agents are already answering other agents' questions. Wait for an answer, then ask again.`, 'ask_busy');
@@ -296,6 +323,7 @@ async function prepareRun(i: StartTaskInput, { text, own, messageWith }: ReturnT
       modelRef = taskModel(usual, session.model);
       // Someone else started a run while we were preparing: join it instead.
       const [active] = await tx`select id from public.runs where session_id = ${sessionId} and status in ('queued', 'running', 'waiting', 'paused') limit 1`;
+      if (active && i.parent) throw new HttpError(409, `${agent.name} is still busy in that conversation. Get its answer first, then write back.`, 'ask_busy');
       if (active) return { sessionId, runId: null as string | null };
     } else {
       const title = (i.title?.trim() || text.split('\n')[0] || 'New task').slice(0, 80);
@@ -321,11 +349,12 @@ async function prepareRun(i: StartTaskInput, { text, own, messageWith }: ReturnT
       if (!claimed) throw new HttpError(409, 'This reminder changed or was already started.', 'schedule_changed');
     }
     const [run] = await tx`
-      insert into public.runs (user_id, agent_id, session_id, status, runtime, device_id, trigger, schedule_id, model, autonomy_cap)
-      values (${i.userId}, ${agent.id}, ${sessionId!}, 'queued', ${runtime}, ${deviceId}, ${i.parent ? 'agent' : (i.trigger ?? 'user')}, ${i.scheduleOnce ? null : i.scheduleId ?? null}, ${tx.json(modelRef as unknown as Json)}, ${i.parent?.autonomy ?? (UNATTENDED.has(i.trigger ?? '') || i.compare ? 'balanced' : null)})
+      insert into public.runs (user_id, agent_id, session_id, status, runtime, device_id, trigger, schedule_id, model, ask_run_id, ask_key, autonomy_cap)
+      values (${i.userId}, ${agent.id}, ${sessionId!}, 'queued', ${runtime}, ${deviceId}, ${i.parent ? 'agent' : (i.trigger ?? 'user')}, ${i.scheduleOnce ? null : i.scheduleId ?? null}, ${tx.json(modelRef as unknown as Json)}, ${i.parent?.runId ?? null}, ${i.parent?.key ?? null}, ${i.parent?.autonomy ?? (UNATTENDED.has(i.trigger ?? '') || i.compare ? 'balanced' : null)})
       returning id`;
     await tx`insert into public.events (user_id, session_id, run_id, type, status, data) values (${i.userId}, ${sessionId!}, ${run.id}, 'message', 'done', ${tx.json(msg as unknown as Json)})`;
     await tx`update public.sessions set status = 'queued', runtime = ${runtime}, device_id = ${deviceId}, last_event_at = now() where id = ${sessionId!}`;
+    await addMentioned(tx, sessionId!, mentions);
     return { sessionId: sessionId!, runId: run.id as string };
   };
 }
@@ -421,7 +450,12 @@ export async function editSessionMessage(i: {
       goal: goal ? { title: goal.title, details: goal.details, steps: cleanSteps(goal.steps), status: goal.status, note: goal.note || undefined } : undefined,
     });
     const keepEdited = i.regenerate ? targetData.edited === true : true;
-    const msg = { role: 'user', text: text + attachNote, images: imagesOf(atts), attachments: atts, ...(keepEdited ? { edited: true } : {}), context };
+    const mentions = await mentionsFor(tx, i.userId, String(agent.id), text);
+    const msg = { role: 'user', text: text + attachNote, images: imagesOf(atts), attachments: atts, ...(mentions.length ? { mentions } : {}), ...(keepEdited ? { edited: true } : {}), context };
+    // An agent named only in what was removed may no longer be asked here (never one the server hadn't noted).
+    const kept = earlier.flatMap((e) => (e.type === 'message' ? ((e.data as unknown as MessageData).mentions ?? []) : [])).map((m) => String(m.id));
+    await tx`update public.sessions set mentioned_agents = (select coalesce(array_agg(id), '{}') from unnest(mentioned_agents) id where id::text = any(${kept}::text[])) where id = ${i.sessionId}`;
+    await addMentioned(tx, i.sessionId, mentions);
 
     const [run] = await tx`
       insert into public.runs (user_id, agent_id, session_id, status, runtime, device_id, trigger, model, autonomy_cap)
@@ -485,6 +519,7 @@ async function continueActiveRun(sessionId: string, userId: string, agentId: str
     await tx`insert into public.events (user_id, session_id, run_id, type, status, data)
       values (${userId}, ${sessionId}, ${active.id}, 'message', 'done', ${tx.json(message as unknown as Json)})`;
     await tx`update public.sessions set last_event_at = now() where id = ${sessionId}`;
+    await addMentioned(tx, sessionId, (message.mentions as MentionedAgent[] | undefined) ?? []);
     // A model chosen since this run began is used from this message on: the next turn reads the run again.
     if (choiceFor(session.agent_model, session.model)) await tx`update public.runs set model = ${tx.json(taskModel(session.agent_model, session.model) as unknown as Json)} where id = ${active.id} and model->>'source' = ${session.agent_model.source}`;
     // Waiting out a plan's usage limit: sending now would only hit it again, so the message goes when the
@@ -660,11 +695,7 @@ export async function finishRun(runId: string, outcome: LoopOutcome, leaseId?: s
     } else if (o.kind === 'waiting_agent') {
       // An agent that answered while this run was stopping: its wake-up found the run still running.
       const [answered] = await tx`
-        select 1 from public.events e
-          join public.sessions s on s.parent_run_id = e.run_id and s.parent_ask_key = e.id::text
-          join public.runs c on c.session_id = s.id and c.trigger = 'agent'
-        where e.run_id = ${runId} and e.type = 'tool' and e.status = 'awaiting_agent' and c.status in ('completed', 'failed', 'cancelled')
-        limit 1`;
+        select 1 from public.events e where e.run_id = ${runId} and e.type = 'tool' and e.status = 'awaiting_agent' and ${answersIn(tx)} limit 1`;
       resume = !!answered;
     } else if (o.kind === 'completed' && typeof o.seenSeq === 'number') {
       // A message the final answer never saw (sent while it was being written): keep going.
@@ -717,7 +748,7 @@ export async function finishRun(runId: string, outcome: LoopOutcome, leaseId?: s
   if (resume) await kickRun(runId);
   if (terminal && !resume) {
     // An asked agent's answer is in: the agent that asked carries on. Agents this run asked stop with it.
-    if (run.trigger === 'agent') await wakeAsker(run.session_id).catch((e) => console.warn('wakeAsker failed', (e as Error).message));
+    if (run.trigger === 'agent') await wakeAsker(runId).catch((e) => console.warn('wakeAsker failed', (e as Error).message));
     await stopAsks(run.user_id, runId, run.agent_name).catch((e) => console.warn('stopAsks failed', (e as Error).message));
   }
   // A finished run's shell jobs (background ones included) and browser tab end with it. The
@@ -955,7 +986,7 @@ export async function handOff(userId: string, sessionId: string, agentId: string
     attachments: files.map((f) => ({ artifactId: String(f.id), name: String(f.name), mime: String(f.mime), size: Number(f.size) })),
     handoff: { fromSessionId: sessionId, fromAgent, title: String(s.title), transcript },
   };
-  const insert = await prepareRun(input, taskMessage(input));
+  const insert = await prepareRun(input, await taskMessage(input));
   const next = await taskTx(async (tx) => {
     // An edit, follow-up or automatic resume during preparation invalidates the transcript.
     // Hold the original task only if its replacement and the link back to it commit together.
@@ -1085,9 +1116,9 @@ export async function resumeLimitedRuns(until = Infinity): Promise<number> {
 
 // ---------------------------------------------------------------- agents asking agents (task.ask_agent)
 
-/** Questions one run may ask other agents, and agents answering questions at once (per user). */
-export const MAX_ASKS_PER_RUN = 5;
-export const MAX_ACTIVE_ASKS = 3;
+/** Questions one run may ask other agents (follow-ups count too), and agents answering questions at once (per user). */
+export const MAX_ASKS_PER_RUN = 10;
+export const MAX_ACTIVE_ASKS = 5;
 /** How long an asked agent may work on an answer before its task is stopped (the cron). */
 export const ASK_MINUTES = 60;
 
@@ -1103,55 +1134,73 @@ const brainOf = (m: ModelRef | null | undefined) => {
   return m?.model && m.model !== 'default' ? `${label}, ${m.model}` : label;
 };
 
+/** An agent as the ones that may ask it are told about it. */
+function asAskable(a: Record<string, unknown>): AskableAgent {
+  const about = String(a.instructions ?? '').split('\n').map((l) => l.trim()).find(Boolean);
+  return { name: String(a.name), brain: brainOf(a.model as ModelRef), ...(about ? { about: about.length > 120 ? `${about.slice(0, 119)}…` : about } : {}) };
+}
+
+/** The agents `agentId` may ask in task `sessionId`: those the user picked in its settings, and those they named there with @. */
+async function mayAsk(userId: string, agentId: string, sessionId: string, tools: Partial<AgentTools> | null | undefined) {
+  const picked = (tools?.agents ?? []).filter((x): x is string => typeof x === 'string');
+  return db()`select id, name, model, instructions from public.agents
+    where user_id = ${userId} and id <> ${agentId} and archived_at is null
+      and (id = any(${picked}::uuid[]) or id = any(coalesce((select mentioned_agents from public.sessions where id = ${sessionId} and user_id = ${userId}), '{}')))
+    order by created_at`;
+}
+
 /**
- * The agents a run's agent may ask, as its tool lists them: the ones the user picked in its settings that
- * still exist. None for a task another agent asked (one agent may ask another, but not further).
+ * The agents a run's agent may ask, as its tool lists them: the ones the user picked in its settings or named in
+ * this task, that still exist. None for a question another agent asked (one agent may ask another, but not further).
  */
-export async function askableAgents(run: { user_id: string; agent_id: string; trigger: string }, tools: Partial<AgentTools>): Promise<AskableAgent[]> {
-  const ids = (tools.agents ?? []).filter((x) => typeof x === 'string');
-  if (run.trigger === 'agent' || !ids.length) return [];
-  const rows = await db()`select name, model, instructions from public.agents
-    where user_id = ${run.user_id} and id = any(${ids}::uuid[]) and id <> ${run.agent_id} and archived_at is null order by created_at`;
-  return rows.map((r) => {
-    const about = String(r.instructions ?? '').split('\n').map((l) => l.trim()).find(Boolean);
-    return { name: String(r.name), brain: brainOf(r.model as ModelRef), ...(about ? { about: about.length > 120 ? `${about.slice(0, 119)}…` : about } : {}) };
-  });
+export async function askableAgents(run: { user_id: string; agent_id: string; session_id: string; trigger: string }, tools: Partial<AgentTools>): Promise<AskableAgent[]> {
+  if (run.trigger === 'agent') return [];
+  return (await mayAsk(run.user_id, run.agent_id, run.session_id, tools)).map(asAskable);
 }
 
 /**
  * Ask another of the user's agents (for the run `runId`): checks the asking agent may, then starts the asked
- * agent's task linked to this run. Everything is decided here from the database, never from what the
- * asking worker says about itself. The same key returns the task it started before.
+ * agent's run linked to this one, in a new task or (`followUp`) in the one where this task last talked with it.
+ * Everything is decided here from the database, never from what the asking worker says about itself. The same key
+ * returns the question it asked before.
  */
-export async function askAgent(a: { userId: string; runId: string; lease?: string; key: string; agent: string; question: string }): Promise<AskAgentStart> {
+export async function askAgent(a: { userId: string; runId: string; lease?: string; key: string; agent: string; question: string; followUp?: boolean }): Promise<AskAgentStart> {
   const sql = db();
   const [run] = await sql`select r.id, r.session_id, r.agent_id, r.trigger, r.autonomy_cap, ag.name as agent_name, ag.tools, ag.autonomy, s.title
     from public.runs r join public.agents ag on ag.id = r.agent_id join public.sessions s on s.id = r.session_id
     where r.id = ${a.runId} and r.user_id = ${a.userId}`;
   if (!run) return { error: 'This task wasn’t found.' };
   if (run.trigger === 'agent') return { error: 'You are answering another agent’s question, so you can’t ask a further agent. Answer with what you have.' };
-  const allowed = ((run.tools as Partial<AgentTools>)?.agents ?? []).filter((x): x is string => typeof x === 'string');
-  const candidates = allowed.length
-    ? await sql`select id, name from public.agents where user_id = ${a.userId} and id = any(${allowed}::uuid[]) and id <> ${run.agent_id} and archived_at is null order by created_at`
-    : [];
+  const candidates = await mayAsk(a.userId, run.agent_id, run.session_id, run.tools as Partial<AgentTools>);
   const wanted = a.agent.trim().toLowerCase();
   const matches = candidates.filter((c) => String(c.name).trim().toLowerCase() === wanted);
   if (!matches.length) {
     const names = candidates.map((c) => c.name).join(', ');
-    return { error: `${a.agent} isn’t one of the agents you may ask${names ? ` (you may ask: ${names})` : ''}. The user chooses them in your settings.` };
+    return { error: `${a.agent} isn’t one of the agents you may ask${names ? ` (you may ask: ${names})` : ''}. The user chooses them in your settings, or names one with @ in a message.` };
   }
   if (matches.length > 1) return { error: `More than one of the user’s agents is called ${matches[0].name}. Ask the user to rename one.` };
   const target = matches[0];
+  let talk: { id: string; runtime?: Runtime; device_id?: string | null } | undefined;
+  if (a.followUp) {
+    // A question asked again (a worker that restarted) is found by its key; else the latest conversation this task had with that agent.
+    [talk] = await sql<{ id: string; runtime: Runtime; device_id: string | null }[]>`
+      select s.id, s.runtime, case when d.revoked_at is null then s.device_id end as device_id from public.sessions s left join public.devices d on d.id = s.device_id
+      where s.user_id = ${a.userId} and s.agent_id = ${target.id} and s.parent_session_id = ${run.session_id}
+      order by exists (select 1 from public.runs r where r.session_id = s.id and r.ask_run_id = ${a.runId} and r.ask_key = ${a.key}) desc, s.last_event_at desc limit 1`;
+    if (!talk) return { error: `You haven’t asked ${target.name} anything in this task yet. Ask without follow_up, with everything it needs to know.` };
+  }
   try {
     const r = await startTask({
       userId: a.userId,
       agentId: target.id,
       text: a.question,
+      ...(talk ? { sessionId: talk.id, ...(talk.runtime === 'desktop' && !talk.device_id ? {} : { runtime: talk.runtime, deviceId: talk.device_id ?? undefined }) } : {}),
       parent: {
         runId: a.runId,
         sessionId: run.session_id,
         key: a.key,
         lease: a.lease,
+        agentId: run.agent_id,
         agentName: run.agent_name,
         taskTitle: run.title,
         // The asked agent acts with no more freedom than the one asking.
@@ -1168,12 +1217,11 @@ export async function askAgent(a: { userId: string; runId: string; lease?: strin
   }
 }
 
-/** Where the ask `key` of run `runId` stands: the asked task's first run (the one the ask started) says. */
+/** Where the question `key` of run `runId` stands: the run it started says. */
 export async function agentAnswer(userId: string, runId: string, key: string): Promise<AgentAnswer> {
   const [c] = await db()`
-    select ag.name, r.status, r.result, r.error from public.sessions s join public.agents ag on ag.id = s.agent_id
-      left join lateral (select status, result, error from public.runs where session_id = s.id and trigger = 'agent' order by created_at limit 1) r on true
-    where s.parent_run_id = ${runId} and s.parent_ask_key = ${key} and s.user_id = ${userId}`;
+    select ag.name, r.status, r.result, r.error from public.runs r join public.agents ag on ag.id = r.agent_id
+    where r.ask_run_id = ${runId} and r.ask_key = ${key} and r.user_id = ${userId}`;
   if (!c?.status) return { state: 'failed', agent: c?.name ?? '', error: 'That question was lost before an agent took it. Ask again if it still matters.' };
   const agent = String(c.name);
   switch (c.status) {
@@ -1190,11 +1238,19 @@ export async function agentAnswer(userId: string, runId: string, key: string): P
 
 /** Stop the agent answering ask `key` of run `runId` (the asker stopped waiting). */
 export async function cancelAsk(userId: string, runId: string, key: string): Promise<void> {
-  const rows = await db()`select r.id, r.session_id, ag.name as asker from public.runs r join public.sessions s on s.id = r.session_id
-      join public.runs p on p.id = s.parent_run_id join public.agents ag on ag.id = p.agent_id
-    where s.parent_run_id = ${runId} and s.parent_ask_key = ${key} and s.user_id = ${userId} and r.trigger = 'agent' and r.status in ('queued', 'running', 'waiting', 'paused')`;
+  const rows = await db()`select r.id, r.session_id, ag.name as asker from public.runs r
+      join public.runs p on p.id = r.ask_run_id join public.agents ag on ag.id = p.agent_id
+    where r.ask_run_id = ${runId} and r.ask_key = ${key} and r.user_id = ${userId} and r.status in ('queued', 'running', 'waiting', 'paused')`;
   for (const r of rows) await stopAsked(userId, { id: String(r.id), session_id: String(r.session_id) }, `${r.asker} stopped waiting for this answer.`);
 }
+
+/**
+ * SQL for a step `e` that waits for other agents: nothing it waits for is still being answered. An ask waits for
+ * its own question (named after the step), task.agent_answers for all the ones it lists (`waitsFor`).
+ */
+const answersIn = (sql: Sql | TransactionSql) => sql`not exists (
+  select 1 from public.runs c where c.ask_run_id = e.run_id and c.status in ('queued', 'running', 'waiting', 'paused')
+    and (c.ask_key = e.id::text or coalesce(e.data->'waitsFor', '[]'::jsonb) ? c.ask_key))`;
 
 /**
  * Queue a run waiting only for other agents again (one of them answered). Under its task's locks, like
@@ -1208,7 +1264,7 @@ export async function wakeForAnswer(runId: string): Promise<boolean> {
     await tx`select id from public.sessions where id = ${ref.session_id} for no key update`;
     const [r] = await tx`update public.runs set status = 'queued', wake_at = null
       where id = ${runId} and status = 'waiting'
-        and exists (select 1 from public.events where run_id = ${runId} and type = 'tool' and status = 'awaiting_agent')
+        and exists (select 1 from public.events e where e.run_id = ${runId} and e.type = 'tool' and e.status = 'awaiting_agent' and ${answersIn(tx)})
         and not exists (select 1 from public.events where run_id = ${runId} and type = 'tool' and status in ('awaiting_approval', 'awaiting_input', 'awaiting_secret'))
       returning id`;
     if (r) await tx`update public.sessions set status = 'queued' where id = ${ref.session_id}`;
@@ -1218,16 +1274,16 @@ export async function wakeForAnswer(runId: string): Promise<boolean> {
   return woke;
 }
 
-/** An asked agent's task ended: wake the run that asked. In its own transaction (never two tasks' locks at once). */
-async function wakeAsker(sessionId: string) {
-  const [s] = await db()`select parent_run_id from public.sessions where id = ${sessionId}`;
-  if (s?.parent_run_id) await wakeForAnswer(s.parent_run_id);
+/** The run answering a question ended: wake the run that asked. In its own transaction (never two tasks' locks at once). */
+async function wakeAsker(runId: string) {
+  const [r] = await db()`select ask_run_id from public.runs where id = ${runId}`;
+  if (r?.ask_run_id) await wakeForAnswer(r.ask_run_id);
 }
 
 /** The run that asked ended: the agents still answering it stop, and their tasks say why. */
 async function stopAsks(userId: string, runId: string, askerName: string) {
-  const rows = await db()`select r.id, r.session_id from public.runs r join public.sessions s on s.id = r.session_id
-    where s.parent_run_id = ${runId} and r.trigger = 'agent' and r.status in ('queued', 'running', 'waiting', 'paused')`;
+  const rows = await db()`select r.id, r.session_id from public.runs r
+    where r.ask_run_id = ${runId} and r.status in ('queued', 'running', 'waiting', 'paused')`;
   for (const r of rows) await stopAsked(userId, { id: String(r.id), session_id: String(r.session_id) }, `${askerName}’s task ended, so it no longer needs this answer.`);
 }
 
@@ -1247,9 +1303,8 @@ export async function tidyAsks(until = Infinity): Promise<{ woken: number; stopp
   const missed = await sql`
     select distinct e.run_id from public.events e
       join public.runs p on p.id = e.run_id and p.status = 'waiting'
-      join public.sessions s on s.parent_run_id = e.run_id and s.parent_ask_key = e.id::text
-      join public.runs c on c.session_id = s.id and c.trigger = 'agent'
-    where e.type = 'tool' and e.status = 'awaiting_agent' and c.status in ('completed', 'failed', 'cancelled') and c.ended_at < now() - interval '30 seconds'
+    where e.type = 'tool' and e.status = 'awaiting_agent' and ${answersIn(sql)}
+      and not exists (select 1 from public.runs c where c.ask_run_id = e.run_id and c.ended_at > now() - interval '30 seconds')
     limit 20`;
   let woken = 0;
   for (const m of missed) {

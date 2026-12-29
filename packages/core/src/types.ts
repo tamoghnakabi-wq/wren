@@ -142,6 +142,18 @@ export interface MessageData {
   source?: string;
   /** Tool calls parsed from this turn, so a crash before they were saved can be repaired. */
   calls?: { callId: string; namespace: string; name: string; args: Record<string, unknown>; argsError?: string }[];
+  /** The user's other agents this message names with @ (the server finds them in the user's own words). */
+  mentions?: MentionedAgent[];
+  /** The message is another agent's (task.ask_agent), not the user's: who, and the task it is working on. */
+  from?: { agentId: string; name: string; sessionId: string };
+}
+
+/** An agent the user named with @ in a message, as the agent reading it is told about it. */
+export interface MentionedAgent {
+  id: string;
+  name: string;
+  brain: string;
+  about?: string;
 }
 
 export interface ToolCallData {
@@ -159,8 +171,15 @@ export interface ToolCallData {
   startedAt?: number;
   endedAt?: number;
   engine?: boolean; // emitted by an external CLI engine (display only)
-  /** task.ask_agent: the task that asks the other agent, and that agent's name. */
-  ask?: { sessionId: string; agent: string };
+  /**
+   * task.ask_agent: the task that asks the other agent, and that agent's name. `key` finds the answer (asks
+   * before 0.1.72 have none). `background`: the asking agent carried on, and `collected` once it was given the
+   * answer (task.agent_answers).
+   */
+  ask?: { sessionId: string; agent: string; key?: string; followUp?: boolean; background?: boolean; collected?: boolean };
+  /** task.agent_answers while it waits: the questions (their keys) and agents it waits for. */
+  waitsFor?: string[];
+  waitsOn?: string[];
   /** task.ask_user / task.request_secret: latest event seq when this step began waiting, so earlier answers aren't reused. */
   askedAtSeq?: number;
   /** The page element a browser action was assessed (and approved) against. */

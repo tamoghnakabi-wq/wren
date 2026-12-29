@@ -63,7 +63,7 @@ describe.skipIf(!local)('agents asking agents (database)', () => {
     };
     return { ...t, step };
   }
-  type RunRow = { id: string; user_id: string; agent_id: string; trigger: string; status: string; autonomy_cap: string | null };
+  type RunRow = { id: string; user_id: string; agent_id: string; session_id: string; trigger: string; status: string; autonomy_cap: string | null };
   const run = async (id: string) => (await sql`select * from public.runs where id = ${id}`)[0] as RunRow;
   const childRun = async (sessionId: string) => (await sql`select * from public.runs where session_id = ${sessionId}`)[0] as RunRow;
   const ask = (runId: string, key: string, who = 'Claude', question = 'Is the plan sound?') => runs.askAgent({ userId, runId, key, agent: who, question });
@@ -203,5 +203,116 @@ describe.skipIf(!local)('agents asking agents (database)', () => {
     await sql`update public.runs set created_at = now() - make_interval(mins => ${runs.ASK_MINUTES + 1}) where session_id = ${s2}`;
     expect(await runs.tidyAsks()).toMatchObject({ stopped: 1 });
     expect((await childRun(s2)).status).toBe('cancelled');
+  });
+
+  const askWith = (runId: string, key: string, more: { agent?: string; question?: string; followUp?: boolean } = {}) =>
+    runs.askAgent({ userId, runId, key, agent: 'Claude', question: 'Is the plan sound?', ...more });
+  const runsOf = async (sessionId: string) => (await sql`select * from public.runs where session_id = ${sessionId} order by created_at`) as unknown as RunRow[];
+
+  it('writes back in the same conversation: a new question with its own answer, across the task’s messages', async () => {
+    const t = await askingTask();
+    expect(await askWith(t.runId, 'k0', { followUp: true })).toEqual({ error: 'You haven’t asked Claude anything in this task yet. Ask without follow_up, with everything it needs to know.' });
+    const first = (await askWith(t.runId, 'k1')) as { sessionId: string };
+    // Still working on the first question: get that answer first.
+    expect(await askWith(t.runId, 'k2', { followUp: true, question: 'Why?' })).toEqual({ error: 'Claude is still busy in that conversation. Get its answer first, then write back.' });
+    await runs.finishRun((await runsOf(first.sessionId))[0].id, { kind: 'completed', result: 'Yes. Which market?', steps: 1 });
+    const second = (await askWith(t.runId, 'k2', { followUp: true, question: 'Australia. Still yes?' })) as { sessionId: string };
+    expect(second.sessionId).toBe(first.sessionId);
+    // The same key finds the same question, also now that it is being answered.
+    expect(await askWith(t.runId, 'k2', { followUp: true, question: 'Australia. Still yes?' })).toEqual(second);
+    const [, b] = await runsOf(first.sessionId);
+    expect(await runsOf(first.sessionId)).toHaveLength(2);
+    expect(b).toMatchObject({ trigger: 'agent', autonomy_cap: 'balanced' });
+    expect(await runs.agentAnswer(userId, t.runId, 'k1')).toMatchObject({ state: 'answered', answer: 'Yes. Which market?' });
+    expect(await runs.agentAnswer(userId, t.runId, 'k2')).toEqual({ state: 'pending', agent: 'Claude' });
+    await runs.finishRun(b.id, { kind: 'completed', result: 'Still yes.', steps: 1 });
+    expect(await runs.agentAnswer(userId, t.runId, 'k2')).toMatchObject({ state: 'answered', answer: 'Still yes.' });
+    // The question shows whose it is, and isn't taken for the user's words.
+    const [m] = await sql`select data from public.events where run_id = ${b.id} and type = 'message'`;
+    expect(m.data).toMatchObject({ role: 'user', text: 'Australia. Still yes?', from: { agentId: agent.Grok, name: 'Grok', sessionId: t.sessionId } });
+    expect(m.data.context).toContain('This question comes from Grok');
+
+    // A later message of the same task still knows the conversation.
+    await runs.finishRun(t.runId, { kind: 'completed', result: 'Launch.', steps: 2 });
+    const next = await runs.startTask({ userId, agentId: agent.Grok, sessionId: t.sessionId, text: 'Ask again' });
+    expect(((await askWith(next.runId, 'k3', { followUp: true })) as { sessionId: string }).sessionId).toBe(first.sessionId);
+    // Another task doesn't.
+    const other = await askingTask();
+    expect(await askWith(other.runId, 'k4', { followUp: true })).toHaveProperty('error');
+  });
+
+  it('stops only the questions of the run that ended, and only the one no longer waited for', async () => {
+    const t = await askingTask();
+    const { sessionId } = (await askWith(t.runId, 'k1')) as { sessionId: string };
+    await runs.finishRun((await runsOf(sessionId))[0].id, { kind: 'completed', result: 'Yes', steps: 1 });
+    await askWith(t.runId, 'k2', { followUp: true });
+    await runs.cancelAsk(userId, t.runId, 'k1');
+    expect((await runsOf(sessionId)).map((r) => r.status)).toEqual(['completed', 'queued']);
+    await runs.cancelAsk(userId, t.runId, 'k2');
+    expect((await runsOf(sessionId)).map((r) => r.status)).toEqual(['completed', 'cancelled']);
+  });
+
+  it('wakes an agent waiting for several background answers once, when the last is in', async () => {
+    const t = await askingTask();
+    const [a, b] = [await t.step(), await t.step()];
+    const one = (await ask(t.runId, a)) as { sessionId: string };
+    const two = (await ask(t.runId, b, 'Scout')) as { sessionId: string };
+    await sql`update public.events set status = 'done' where id in (${a}, ${b})`;
+    const wait = await t.step();
+    await sql`update public.events set status = 'awaiting_agent', data = data || ${sql.json({ name: 'task.agent_answers', waitsFor: [a, b] })} where id = ${wait}`;
+    expect(await runs.finishRun(t.runId, { kind: 'waiting_agent', steps: 1 })).toBe('paused');
+    await runs.finishRun((await childRun(one.sessionId)).id, { kind: 'completed', result: 'A', steps: 1 });
+    expect(await run(t.runId)).toMatchObject({ status: 'waiting' });
+    expect(await runs.tidyAsks()).toMatchObject({ woken: 0 });
+    await runs.finishRun((await childRun(two.sessionId)).id, { kind: 'completed', result: 'B', steps: 1 });
+    expect(await run(t.runId)).toMatchObject({ status: 'queued' });
+  });
+
+  it('wakes an agent whose asked agent’s task was deleted, rather than leaving it waiting', async () => {
+    const t = await askingTask();
+    const key = await t.step();
+    const { sessionId } = (await ask(t.runId, key)) as { sessionId: string };
+    await sql`update public.events set status = 'awaiting_agent' where id = ${key}`;
+    await runs.finishRun(t.runId, { kind: 'waiting_agent', steps: 1 });
+    await sql`delete from public.sessions where id = ${sessionId}`;
+    expect(await runs.tidyAsks()).toMatchObject({ woken: 1 });
+    expect(await runs.agentAnswer(userId, t.runId, key)).toMatchObject({ state: 'failed', error: expect.stringContaining('lost') });
+  });
+
+  it('lets a task ask an agent the user names with @, in that task only and never from another agent’s words', async () => {
+    const named = async (sessionId: string) => (await sql`select mentioned_agents from public.sessions where id = ${sessionId}`)[0].mentioned_agents as string[];
+    const askable = async (runId: string) => (await runs.askableAgents(await run(runId), {})).map((a) => a.name);
+    // Scout's settings let it ask nobody.
+    const t = await runs.startTask({ userId, agentId: agent.Scout, text: 'Check this with @claude, not with me@grok.example' });
+    expect(await named(t.sessionId)).toEqual([agent.Claude]);
+    expect(await askable(t.runId)).toEqual(['Claude']);
+    const [m] = await sql`select data from public.events where run_id = ${t.runId} and type = 'message'`;
+    expect(m.data.mentions).toEqual([{ id: agent.Claude, name: 'Claude', brain: 'Claude Code', about: 'I am Claude.' }]);
+    expect(await askWith(t.runId, 'k1', { agent: 'Grok' })).toMatchObject({ error: expect.stringContaining('you may ask: Claude') });
+    const asked = (await askWith(t.runId, 'k1', { question: 'Is it right? Ask @Grok too.' })) as { sessionId: string };
+    // What Scout wrote names nobody for Claude.
+    expect(await named(asked.sessionId)).toEqual([]);
+    expect(await askable((await childRun(asked.sessionId)).id)).toEqual([]);
+
+    // Sent into the running task: from now on it may ask that one too.
+    await runs.startTask({ userId, agentId: agent.Scout, sessionId: t.sessionId, text: 'and @Grok' });
+    expect(new Set(await named(t.sessionId))).toEqual(new Set([agent.Claude, agent.Grok]));
+    expect(await askable(t.runId)).toEqual(['Grok', 'Claude']);
+
+    // Not in its other tasks, and not from a schedule's, link's or file's text.
+    const u = await runs.startTask({ userId, agentId: agent.Scout, text: 'Hello @Nobody' });
+    expect(await askable(u.runId)).toEqual([]);
+    const l = await runs.startTask({ userId, agentId: agent.Scout, trigger: 'link', link: { name: 'Form', instructed: false }, text: 'Do it with @Claude' });
+    expect(await named(l.sessionId)).toEqual([]);
+  });
+
+  it('forgets an agent named only in a message the user edited away', async () => {
+    const t = await runs.startTask({ userId, agentId: agent.Scout, text: 'Start with @Claude' });
+    await runs.finishRun(t.runId, { kind: 'completed', result: 'ok', steps: 1 });
+    const two = await runs.startTask({ userId, agentId: agent.Scout, sessionId: t.sessionId, text: 'Now @Grok' });
+    await runs.finishRun(two.runId, { kind: 'completed', result: 'ok', steps: 1 });
+    const [m] = await sql`select seq from public.events where run_id = ${two.runId} and type = 'message' and data->>'role' = 'user'`;
+    const e = await runs.editSessionMessage({ userId, sessionId: t.sessionId, seq: Number(m.seq), text: 'Now alone' });
+    expect((await runs.askableAgents(await run(e.runId), {})).map((a) => a.name)).toEqual(['Claude']);
   });
 });

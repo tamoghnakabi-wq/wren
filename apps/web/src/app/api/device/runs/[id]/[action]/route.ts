@@ -138,7 +138,7 @@ export const POST = route<Ctx>(async (req, ctx) => {
         agent: { id: agent.id, name: agent.name, autonomy: stricter(agent.autonomy, claimed[0].autonomy_cap), tools, instructions: systemPrompt({ name: agent.name, instructions: agent.instructions }, 'desktop', device.platform) },
         mcpTools,
         githubConnected: github,
-        askable: await askableAgents(claimed[0] as { user_id: string; agent_id: string; trigger: string }, tools),
+        askable: await askableAgents(claimed[0] as { user_id: string; agent_id: string; session_id: string; trigger: string }, tools),
         // The task is for one of the user's goals: the agent gets task.update_goal (desktop 0.1.56+).
         goal: !!(await sql`select 1 from public.goals where session_id = ${run.session_id} and user_id = ${run.user_id}`).length,
       });
@@ -200,8 +200,8 @@ export const POST = route<Ctx>(async (req, ctx) => {
       return json({ ok: true });
     }
     case 'ask-agent': {
-      // Who may be asked is decided from the database (the agent's settings), not from this request.
-      const b = z.object({ key: z.string().min(1).max(100), agent: z.string().trim().min(1).max(100), question: z.string().trim().min(1).max(8000) }).parse(raw);
+      // Who may be asked is decided from the database (the agent's settings, the user's messages), not from this request.
+      const b = z.object({ key: z.string().min(1).max(100), agent: z.string().trim().min(1).max(100), question: z.string().trim().min(1).max(8000), followUp: z.boolean().optional() }).parse(raw);
       await renew(runId, lease);
       return json(await askAgent({ userId: run.user_id as string, runId, lease: lease!, ...b }));
     }

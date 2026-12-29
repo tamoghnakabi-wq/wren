@@ -1573,6 +1573,7 @@ export function assessCall(
     case 'task.update_goal':
     case 'task.ask_user':
     case 'task.ask_agent':
+    case 'task.agent_answers':
     case 'task.notify':
     case 'task.show_page':
     case 'browser.snapshot':
