@@ -5,14 +5,14 @@ import { usePathname, useRouter } from 'next/navigation';
 import { Archive, ArrowDownToLine, CalendarClock, ChevronDown, ChevronsUpDown, FolderOpen, Gauge, Home, Inbox, Keyboard, LayoutGrid, LogOut, Monitor, MoreHorizontal, PanelLeftClose, PanelLeftOpen, PanelRight, Pencil, PictureInPicture2, Plug, Plus, Search, Settings, Sparkles, Target } from 'lucide-react';
 import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { api } from '@/lib/client/api';
-import { groupChats, useToday, type ActiveState, type ChatRow } from '@/lib/client/chat-groups';
+import { groupChats, useToday, type ChatRow } from '@/lib/client/chat-groups';
 import { togglePane, usePaneCollapsed } from '@/lib/client/layout';
 import { useInApp, useIsMac } from '@/lib/client/platform';
 import { notifySettingsLocation } from '@/lib/client/settings-sections';
 import { preloadOn } from '@/lib/client/task-queries';
 import { isLiveDevice } from '@/lib/client/types';
 import { useSettingsAt } from '@/lib/client/settings-window';
-import { NEW_CHAT, openChatWindow, SIDE_FROM, useRoomFor, WINDOWS_FROM } from '@/lib/client/windows';
+import { NEW_CHAT, openChatWindow, SIDE_FROM, useChatWindows, useRoomFor, WINDOWS_FROM } from '@/lib/client/windows';
 import { AgentAvatar, sessionMood } from '../agent-avatar';
 import { Logo, WrenMark } from '../brand';
 import { cx, MenuPanel, PointMenu, Skeleton, useToast, type MenuItem } from '../ui';
@@ -20,6 +20,7 @@ import { openPalette } from './command-palette';
 import { useApp } from './provider';
 import { openShortcuts } from './shortcuts';
 import { signOutHere } from './sign-out';
+import { StateDot } from './status';
 import { openWhatsNew, useHasWhatsNew } from './whats-new';
 
 /** Every page of the app. `more`: behind "More" until it's opened; `foot`: at the bottom, by the account. */
@@ -90,17 +91,6 @@ function setMore(open: boolean) {
   for (const l of moreListeners) l();
 }
 
-/** Dot for a chat that's going on: amber is only ever "needs you". */
-function StateDot({ state }: { state: ActiveState }) {
-  const label = { needs: 'Needs you', working: 'Working', queued: 'Waiting to start', paused: 'Paused' }[state];
-  return (
-    <span className="flex h-2 w-2 shrink-0" title={label}>
-      <span className="sr-only">{label}</span>
-      <span aria-hidden className={cx('h-2 w-2 rounded-full', state === 'needs' ? 'bg-lamp' : state === 'working' ? 'animate-wren-pulse bg-success' : 'border-[1.5px] border-faint')} />
-    </span>
-  );
-}
-
 /**
  * Your chats, one click away: the ones that need you, the ones going on, then the rest by day. Each opens at once
  * (its conversation is loaded when the pointer rests on it), and can open in a window over the page instead.
@@ -110,6 +100,7 @@ function Chats({ onMenu, renaming, onRenamed }: { onMenu: (row: ChatRow, at: { x
   const { active, recent, recentLoading, recentFailed, reloadRecent, approvals, notifications, agentById } = useApp();
   const openWindow = useOpenWindow();
   const canFloat = useRoomFor(WINDOWS_FROM);
+  const { list: windows } = useChatWindows();
   const mac = useIsMac();
   const inApp = useInApp();
   const today = useToday();
@@ -151,6 +142,7 @@ function Chats({ onMenu, renaming, onRenamed }: { onMenu: (row: ChatRow, at: { x
               const i = order.get(s.id) ?? 99;
               if (renaming === s.id) return <RenameRow key={s.id} id={s.id} title={s.title} onDone={onRenamed} />;
               const isNew = !state && unread.has(s.id);
+              const inWindow = canFloat && windows.some((w) => w.id === s.id);
               return (
                 <li key={s.id} className="group/chat relative">
                   <Link
@@ -173,6 +165,12 @@ function Chats({ onMenu, renaming, onRenamed }: { onMenu: (row: ChatRow, at: { x
                   >
                     <AgentAvatar icon={a?.icon} color={a?.color} size={21} mood={state ? (state === 'needs' ? 'waiting' : state === 'working' ? 'working' : 'idle') : s.status === 'failed' ? sessionMood('failed') : 'idle'} still={state !== 'needs' && state !== 'working'} seed={a?.id} />
                     <span className={cx('min-w-0 flex-1 truncate pointer-fine:group-hover/chat:pr-11 pointer-fine:group-focus-within/chat:pr-11', isNew && 'font-medium text-text')}>{s.title}</span>
+                    {inWindow && (
+                      <span className="flex shrink-0 text-faint pointer-fine:group-hover/chat:hidden pointer-fine:group-focus-within/chat:hidden" title="Open in a window">
+                        <span className="sr-only">Open in a window</span>
+                        <PictureInPicture2 className="h-[13px] w-[13px]" aria-hidden />
+                      </span>
+                    )}
                     {state ? (
                       <span className="pointer-fine:group-hover/chat:hidden pointer-fine:group-focus-within/chat:hidden">
                         <StateDot state={state} />
@@ -185,7 +183,7 @@ function Chats({ onMenu, renaming, onRenamed }: { onMenu: (row: ChatRow, at: { x
                   </Link>
                   {canFloat && (
                     <span className="absolute inset-y-0 right-1 flex items-center opacity-0 group-hover/chat:opacity-100 group-focus-within/chat:opacity-100 pointer-coarse:hidden">
-                      <button type="button" onClick={() => openWindow(s.id)} className="rounded-md p-1 text-muted transition-colors hover:text-text" aria-label={`Open “${s.title}” in a floating window`} title={`Open in a floating window (${mac ? '⌥' : 'Alt'}-click)`}>
+                      <button type="button" onClick={() => openWindow(s.id, windows.find((w) => w.id === s.id)?.mode === 'side' ? 'side' : 'float')} className="rounded-md p-1 text-muted transition-colors hover:text-text" aria-label={inWindow ? `Bring the window with “${s.title}” forward` : `Open “${s.title}” in a floating window`} title={inWindow ? 'Bring its window forward' : `Open in a floating window (${mac ? '⌥' : 'Alt'}-click)`}>
                         <PictureInPicture2 className="h-[15px] w-[15px]" aria-hidden />
                       </button>
                       <button
@@ -429,7 +427,7 @@ export function SidebarContent({ collapsible = false }: { collapsible?: boolean 
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex items-center justify-between gap-2 pt-3 pr-2.5 pb-2 pl-4 rail:flex-col rail:gap-3 rail:px-0 rail:pt-4 rail:pb-2 lg:[:root:not([data-titlebar])_&]:pt-4">
-        <Link href="/app" data-glide aria-label="Wren home" className="rounded-lg">
+        <Link href="/app" data-glide aria-label="Wren home" className="flex rounded-lg">
           <Logo className="rail:hidden" />
           <WrenMark className="hidden rail:block" />
         </Link>

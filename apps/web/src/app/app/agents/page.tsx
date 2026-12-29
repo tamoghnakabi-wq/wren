@@ -23,7 +23,7 @@ export default function AgentsPage() {
         }
       />
       {agentsLoading && !agents.length ? (
-        <div className="grid gap-3 sm:grid-cols-2 roomy:grid-cols-3" aria-busy="true">
+        <div className="grid gap-3 wide:grid-cols-2 roomy:grid-cols-3" aria-busy="true">
           {[0, 1, 2].map((i) => (
             <Skeleton key={i} className="h-36 rounded-2xl" />
           ))}
@@ -45,7 +45,7 @@ export default function AgentsPage() {
           Create an agent, give it a name and instructions, and hand it real work.
         </EmptyState>
       ) : (
-        <div className="grid gap-3 sm:grid-cols-2 roomy:grid-cols-3">
+        <div className="grid gap-3 wide:grid-cols-2 roomy:grid-cols-3">
           {agents.map((a) => {
             const sessions = active.filter((s) => s.agent_id === a.id && !s.archived_at && s.status !== 'paused');
             const live = sessions.some((s) => s.status === 'waiting' || asked.has(s.id)) ? 'waiting' : sessions.some((s) => s.status === 'running' || s.status === 'queued') ? 'running' : null;

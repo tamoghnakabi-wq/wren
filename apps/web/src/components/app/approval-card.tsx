@@ -2,13 +2,15 @@
 
 import Link from 'next/link';
 import { Check, ShieldAlert, ShieldCheck } from 'lucide-react';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { api } from '@/lib/client/api';
+import { argsShown } from '@/lib/client/arg-rows';
 import { desktop } from '@/lib/client/desktop';
 import type { Approval } from '@/lib/client/types';
 import { AgentAvatar } from '../agent-avatar';
 import { Button, cx, Input, timeAgo, useConfirm, useToast } from '../ui';
-import { approvalRule, approvalText } from '@wren/core/rules';
+import { approvalRule } from '@wren/core/rules';
+import { ArgRows } from './arg-rows';
 import { useApp } from './provider';
 import { CodeText } from '@/components/app/code-text';
 
@@ -19,15 +21,15 @@ const RISK = {
   critical: { label: 'Critical', cls: 'text-danger' },
 } as const;
 
-function preview(args: Record<string, unknown> | undefined) {
-  if (!args) return '';
+function preview(args: Record<string, unknown> | undefined): ReturnType<typeof argsShown> {
+  if (!args) return null;
   // task.schedule: what starts, and when on this device's clock.
   if (typeof args.task === 'string' && typeof args.when === 'string') {
     const at = new Date(args.when);
     const when = Number.isFinite(at.getTime()) ? at.toLocaleString(undefined, { weekday: 'long', day: 'numeric', month: 'long', hour: 'numeric', minute: '2-digit' }) : args.when;
-    return `Starts on its own: ${when}\n\n${args.task}`;
+    return { text: `Starts on its own: ${when}\n\n${args.task}` };
   }
-  return approvalText(args, 20_000);
+  return argsShown(args);
 }
 
 export function ApprovalCard({ approval, showAgent = true, compact }: { approval: Approval; showAgent?: boolean; compact?: boolean }) {
@@ -82,13 +84,23 @@ export function ApprovalCard({ approval, showAgent = true, compact }: { approval
       setBusy(null);
     }
   };
-  const body = preview(approval.detail?.args);
-  const lines = body.trimEnd().split('\n').length;
-  const long = lines > 9 || body.length > 500;
+  const shown = preview(approval.detail?.args);
+  const text = !shown ? '' : 'text' in shown ? shown.text : shown.rows.map((x) => x.value).join('\n');
+  const lines = text.trimEnd().split('\n').length;
+  const long = lines > 9 || text.length > 500;
+  const box = cx('overflow-auto p-3 scrollbar-thin', !full && 'scroll-fade max-h-48');
+  let details: ReactNode = null;
+  if (shown && !compact)
+    details = (
+      <div className="mt-2.5 overflow-hidden rounded-xl border border-border bg-bg-subtle">
+        {'text' in shown ? <pre className={cx(box, 'font-mono text-[12px] leading-relaxed whitespace-pre-wrap')}>{shown.text}</pre> : <ArgRows rows={shown.rows} className={cx(box, 'text-[13px]')} />}
+      </div>
+    );
   return (
     <div className={cx('rounded-2xl border bg-surface p-4 shadow-card', approval.risk === 'critical' ? 'border-danger/40' : 'border-warning/40')}>
       <div className="flex items-start gap-3">
-        {showAgent && agent ? <AgentAvatar icon={agent.icon} color={agent.color} size={36} mood="waiting" seed={agent.id} /> : <ShieldAlert className="h-6 w-6 text-warning" />}
+        {/* In its chat there's no face to show, and in a narrow window the words need the room. */}
+        {showAgent && agent && <AgentAvatar icon={agent.icon} color={agent.color} size={36} mood="waiting" seed={agent.id} />}
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[13px]">
             {showAgent && agent ? (
@@ -96,15 +108,17 @@ export function ApprovalCard({ approval, showAgent = true, compact }: { approval
                 <span className="font-semibold">{agent.name}</span> <span className="text-muted">needs your approval</span>
               </span>
             ) : (
-              <span className="text-muted">Needs your approval</span>
+              <span className="flex items-center gap-1.5 text-muted">
+                <ShieldAlert className={cx('h-4 w-4', approval.risk === 'critical' ? 'text-danger' : 'text-warning')} aria-hidden /> Needs your approval
+              </span>
             )}
             <span className={cx('font-medium', r.cls)}>{r.label}</span>
             <span className="text-faint">{timeAgo(approval.created_at)}</span>
           </div>
           <p className="mt-1 text-[15px] font-medium break-words"><CodeText text={approval.title} /></p>
           {approval.detail?.reason && <p className="mt-0.5 text-[13px] text-muted">This {approval.detail.reason}.</p>}
-          {body && !compact && <pre className={cx('mt-2.5 overflow-auto rounded-xl border border-border bg-bg-subtle p-3 font-mono text-[12px] leading-relaxed whitespace-pre-wrap', !full && 'max-h-48')}>{body}</pre>}
-          {body && !compact && long && (
+          {details}
+          {details && long && (
             <button type="button" onClick={() => setFull(!full)} aria-expanded={full} className="mt-1.5 text-[13px] text-muted hover:text-text">
               {full ? 'Show less' : lines > 9 ? `Show all ${lines.toLocaleString()} lines` : 'Show all of it'}
             </button>

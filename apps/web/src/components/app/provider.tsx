@@ -4,6 +4,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState, type R
 import { approvalNotice } from '@wren/core/approval-notice';
 import { api } from '@/lib/client/api';
 import { appQueries, type AppQuery, type StartData } from '@/lib/app-queries';
+import { approvalOf, besidesWaiting } from '@/lib/client/inbox';
 import { expectRows, useLive } from '@/lib/client/live';
 import { supabase } from '@/lib/client/supabase';
 import { desktop, type DesktopStatus } from '@/lib/client/desktop';
@@ -132,7 +133,7 @@ export function AppProvider({ userId, email, start, children }: { userId: string
       if (n.kind === 'run_completed' && settings?.notifyOnComplete === false) continue;
       if (n.kind === 'approval' && settings?.notifyOnApproval === false) continue;
       if (document.visibilityState === 'visible' && document.hasFocus()) continue;
-      const approvalId = n.kind === 'approval' && n.url ? /[?&]approval=([0-9a-f-]{36})/i.exec(n.url)?.[1] : undefined;
+      const approvalId = approvalOf(n);
       const tag = approvalId ? `approval-${approvalId}` : n.id;
       if (d.notify) {
         const note = { title: n.title, body: n.body, url: n.url ?? undefined, tag };
@@ -158,7 +159,8 @@ export function AppProvider({ userId, email, start, children }: { userId: string
   }, []);
 
   // Sync unread inbox count (approvals + unread notifications) to Dock/taskbar badge and PWA app badge.
-  const inboxCount = approvals.rows.length + notifications.rows.filter((n) => !n.read_at).length;
+  const unread = useMemo(() => besidesWaiting(notifications.rows, approvals.rows).filter((n) => !n.read_at).length, [notifications.rows, approvals.rows]);
+  const inboxCount = approvals.rows.length + unread;
   useEffect(() => setInboxBadge(inboxCount), [inboxCount]);
   useEffect(() => watchAccount(userId, () => setInboxBadge(0)), [userId]);
 
@@ -174,7 +176,7 @@ export function AppProvider({ userId, email, start, children }: { userId: string
       devices: devices.rows,
       approvals: approvals.rows,
       notifications: notifications.rows,
-      unread: notifications.rows.filter((n) => !n.read_at).length,
+      unread,
       active: active.rows,
       recent: recent.rows,
       recentLoading: recent.loading,
@@ -185,7 +187,7 @@ export function AppProvider({ userId, email, start, children }: { userId: string
       reloadProfile: profile.reload,
       agentById: (id) => agents.rows.find((a) => a.id === id),
     }),
-    [userId, email, profile.rows, profile.reload, agents.rows, agents.loading, agents.error, agents.reload, devices.rows, approvals.rows, notifications.rows, active.rows, recent.rows, recent.loading, recent.error, recent.reload, desk, flags],
+    [userId, email, profile.rows, profile.reload, agents.rows, agents.loading, agents.error, agents.reload, devices.rows, approvals.rows, notifications.rows, unread, active.rows, recent.rows, recent.loading, recent.error, recent.reload, desk, flags],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

@@ -187,6 +187,13 @@ export function SkeletonList({ rows = 4, avatar = true, className }: { rows?: nu
   );
 }
 
+/** Between two facts on one line. */
+export const Dot = () => (
+  <span aria-hidden className="mx-1.5">
+    ·
+  </span>
+);
+
 /** A list or page that didn't load (offline, or the server didn't answer), which isn't the same as an empty one. */
 export function LoadFailed({ what, retry }: { what: string; retry: () => void }) {
   return (

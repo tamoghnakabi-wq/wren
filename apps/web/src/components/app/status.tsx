@@ -1,6 +1,7 @@
 'use client';
 
 import { AlertTriangle, CheckCircle2, CircleDashed, CirclePause, CircleX, Clock, Hand, Laptop, Loader2 } from 'lucide-react';
+import type { ActiveState } from '@/lib/client/chat-groups';
 import type { SessionStatus } from '@/lib/client/types';
 import { cx } from '../ui';
 
@@ -14,6 +15,17 @@ const MAP: Record<SessionStatus, { label: string; cls: string; Icon: typeof Cloc
   failed: { label: 'Failed', cls: 'bg-danger-soft text-danger', Icon: AlertTriangle },
   cancelled: { label: 'Stopped', cls: 'bg-bg-subtle text-faint', Icon: CircleX },
 };
+
+/** Dot for a chat that's going on, or that failed: amber is only ever "needs you". */
+export function StateDot({ state }: { state: ActiveState | 'failed' }) {
+  const label = { needs: 'Needs you', working: 'Working', queued: 'Waiting to start', paused: 'Paused', failed: 'Failed' }[state];
+  return (
+    <span className="flex h-2 w-2 shrink-0" title={label}>
+      <span className="sr-only">{label}</span>
+      <span aria-hidden className={cx('h-2 w-2 rounded-full', state === 'needs' ? 'bg-lamp' : state === 'working' ? 'animate-wren-pulse bg-success' : state === 'failed' ? 'bg-danger' : 'border-[1.5px] border-faint')} />
+    </span>
+  );
+}
 
 /** A queued task whose computer is offline hasn't started: it waits for the computer, not on Wren. */
 const WAITING_FOR_COMPUTER = { label: 'Waiting for computer', cls: 'bg-bg-subtle text-muted', Icon: Laptop };

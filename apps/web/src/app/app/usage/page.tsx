@@ -235,7 +235,7 @@ function AgentUsage() {
     return (
       <div aria-busy="true">
         {rangeBar}
-        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 sm:gap-4">
+        <div className="grid grid-cols-2 gap-2.5 wide:grid-cols-4 wide:gap-4">
           {[0, 1, 2, 3].map((i) => (
             <Skeleton key={i} className="h-20 rounded-2xl sm:h-24" />
           ))}
@@ -246,7 +246,7 @@ function AgentUsage() {
   return (
     <div>
       {rangeBar}
-      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 sm:gap-4">
+      <div className="grid grid-cols-2 gap-2.5 wide:grid-cols-4 wide:gap-4">
         <Stat label="Tokens" value={formatTokens(total)} />
         <Stat label="Model calls" value={String(list.reduce((n, r) => n + r.calls, 0))} />
         <Stat label="Cached input" value={formatTokens(list.reduce((n, r) => n + r.cached_tokens, 0))} />

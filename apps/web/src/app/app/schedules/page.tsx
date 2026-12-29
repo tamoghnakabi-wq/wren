@@ -6,9 +6,9 @@ import { CalendarClock, Play, Plus, Trash2, X } from 'lucide-react';
 import { Suspense, useState, useSyncExternalStore } from 'react';
 import { AgentAvatar } from '@/components/agent-avatar';
 import { useApp } from '@/components/app/provider';
-import { Button, ButtonLink, cx, Dialog, EmptyState, Input, Label, LoadFailed, PageHeader, Select, SkeletonList, Switch, Textarea, timeAgo, useConfirm, useToast } from '@/components/ui';
+import { Button, ButtonLink, cx, Dialog, Dot, EmptyState, Input, Label, LoadFailed, PageHeader, Select, SkeletonList, Switch, Textarea, timeAgo, useConfirm, useToast } from '@/components/ui';
 import { api } from '@/lib/client/api';
-import { cronToPreset, describeCronClient, presetToCron, type Preset } from '@/lib/client/cron';
+import { cronToPreset, describeCronClient, nextLabel, presetToCron, type Preset } from '@/lib/client/cron';
 import { useLive } from '@/lib/client/live';
 import type { Schedule } from '@/lib/client/types';
 
@@ -81,10 +81,28 @@ function Schedules() {
                 <div className="min-w-0 flex-1">
                   <button className="block w-full text-left" onClick={() => (setEditing(x), setOpen(true))}>
                     <p className="truncate font-medium">{x.name}</p>
-                    <p className="truncate text-[12.5px] text-muted">
-                      {x.cron ? describeCronClient(x.cron) : x.run_at && x.enabled ? `Once, ${onceLabel(x.run_at)}` : 'Didn’t start: set a new time'} · {a?.name ?? 'Agent removed'}
-                      {x.cron && x.enabled && x.next_run_at && ` · next ${new Date(x.next_run_at).toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' })}`}
-                      {x.last_run_at && !x.last_session_id && ` · last ${timeAgo(x.last_run_at)}`}
+                    <p className="flex flex-col text-[12.5px] text-muted wide:block wide:truncate">
+                      <span className="truncate">
+                        {x.cron ? describeCronClient(x.cron) : x.run_at && x.enabled ? `Once, ${onceLabel(x.run_at)}` : 'Didn’t start: set a new time'}
+                        <Dot />
+                        {a?.name ?? 'Agent removed'}
+                      </span>
+                      {x.cron && x.enabled && x.next_run_at && (
+                        <span>
+                          <span className="hidden wide:inline">
+                            <Dot />
+                          </span>
+                          <span className="inline-block first-letter:uppercase wide:inline">next {nextLabel(x.next_run_at)}</span>
+                        </span>
+                      )}
+                      {x.last_run_at && !x.last_session_id && (
+                        <span>
+                          <span className="hidden wide:inline">
+                            <Dot />
+                          </span>
+                          <span className="inline-block first-letter:uppercase wide:inline">last {timeAgo(x.last_run_at)}</span>
+                        </span>
+                      )}
                     </p>
                   </button>
                   {x.last_run_at && x.last_session_id && (

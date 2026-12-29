@@ -15,6 +15,7 @@ vi.mock('@/lib/cx', () => import('../src/lib/cx'));
 vi.mock('@/lib/characters', () => import('../src/lib/characters'));
 vi.mock('@/lib/markdown-rules', () => import('../src/lib/markdown-rules'));
 vi.mock('@/lib/files-note', () => import('../src/lib/files-note'));
+vi.mock('@/lib/client/arg-rows', () => import('../src/lib/client/arg-rows'));
 vi.mock('@/lib/client/message-time', () => import('../src/lib/client/message-time'));
 vi.mock('@/lib/client/timeline-state', () => import('../src/lib/client/timeline-state'));
 vi.mock('@/lib/client/api', () => ({ api: async () => ({}) }));
@@ -67,6 +68,24 @@ describe('a timeline with an ask in it', () => {
     expect(html).toContain('Thinking…');
     // The empty streaming AssistantTurn must not render its own row/avatar above the Thinking footer.
     expect(html).not.toContain(`data-seq="${empty.seq}"`);
+  });
+
+  it('keeps the steps after a plan with the message before them, in one row', () => {
+    const talk = row('r1', 'message', 'done', { role: 'assistant', text: 'I’ll look first.' });
+    const plan = row('r1', 'plan', 'done', { items: [{ text: 'Look', status: 'done' }] });
+    const step = row('r1', 'tool', 'done', { name: 'computer.read_file', title: 'Read theme.css', args: { path: 'theme.css' } });
+    const html = renderToString(createElement(Timeline, { events: [said('r1', 'Go'), talk, plan, step], approvals: [], working: false }));
+    const turn = html.slice(html.indexOf(`data-seq="${talk.seq}"`));
+    expect(turn).toContain('Read theme.css');
+    expect(turn).not.toContain('pl-11'); // steps on their own, away from their message
+  });
+
+  it('offers Retry on the error it’s for, and only there', () => {
+    const bad = (run: string) => row(run, 'status', 'done', { level: 'error', text: `${run} failed` });
+    const [first, last] = [bad('r1'), bad('r2')];
+    const html = renderToString(createElement(Timeline, { events: [said('r1', 'Go'), first, said('r2', 'Again'), last], approvals: [], working: false, retryId: last.id, onRetry: () => {} }));
+    expect(html.match(/Retry/g)).toHaveLength(1);
+    expect(html.indexOf('Retry')).toBeGreaterThan(html.indexOf('r2 failed'));
   });
 
   it('shows Regenerate on the latest finished assistant reply when allowed', () => {

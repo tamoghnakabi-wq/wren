@@ -40,7 +40,7 @@ function Goals() {
   const open = goals.rows.filter((g) => g.status !== 'done');
   const done = goals.rows.filter((g) => g.status === 'done');
   return (
-    <div className="mx-auto max-w-3xl">
+    <div className="max-w-3xl">
       <PageHeader
         title="Goals"
         subtitle="Something you’re working towards. An agent breaks it into steps, keeps them up to date and checks in with you."
@@ -249,8 +249,11 @@ function GoalCard({ goal: g, reload }: { goal: Goal; reload: () => void }) {
           </Button>
         )}
         {g.status !== 'done' && (
-          <div className="ml-auto w-40">
-            <Select value={g.check_in} onChange={(e) => void patch({ checkIn: e.target.value }, 'check')} disabled={!!busy} aria-label="How often to check in" className="h-8! text-[13px]">
+          <div className="ml-auto flex items-center gap-2 text-[13px] text-muted">
+            <span aria-hidden className="shrink-0 whitespace-nowrap">
+              Checks in
+            </span>
+            <Select value={g.check_in} onChange={(e) => void patch({ checkIn: e.target.value }, 'check')} disabled={!!busy} aria-label="How often to check in" className="h-8! w-36 text-[13px]">
               {(['weekly', 'daily', 'none'] as const).map((c) => (
                 <option key={c} value={c}>
                   {CHECK_IN_LABEL[c]}

@@ -8,13 +8,14 @@ import { CHARACTERS, characterFor, type Mood } from '@/lib/characters';
 import { AgentFilesTab } from '@/components/app/agent-files-tab';
 import { AutomationsTab } from '@/components/app/automations-tab';
 import { AgentForm, draftFromAgent, toPayload, type AgentDraft } from '@/components/app/agent-form';
+import { FormBar } from '@/components/app/form-bar';
 import { Composer } from '@/components/app/composer';
 import { MemoryImport } from '@/components/app/memory-import';
 import { PlaybookTab } from '@/components/app/playbook-tab';
 import { useStageLight } from '@/lib/client/stage-light';
 import { useApp } from '@/components/app/provider';
 import { SessionList } from '@/components/app/session-list';
-import { Button, ButtonLink, Dialog, EmptyState, Input, Label, Select, Skeleton, SkeletonList, Tabs, timeAgo, useConfirm, useToast, LoadFailed } from '@/components/ui';
+import { Button, ButtonLink, Dialog, Dot, EmptyState, Input, Label, Select, Skeleton, SkeletonList, Tabs, timeAgo, useConfirm, useToast, LoadFailed } from '@/components/ui';
 import { api } from '@/lib/client/api';
 import { useLive } from '@/lib/client/live';
 import { EFFORT_LABEL, effortChoices, engineModels, mergeOpenAIModels, modelLabel, type ModelChoice } from '@/lib/client/sources';
@@ -119,7 +120,12 @@ function AgentView() {
           >
             <span className="truncate">
               {modelLabel(agent.model?.source, agent.model?.model)}
-              {agent.model?.effort ? ` · ${EFFORT_LABEL[agent.model.effort] ?? agent.model.effort}` : ''}
+              {agent.model?.effort && (
+                <>
+                  <Dot />
+                  {EFFORT_LABEL[agent.model.effort] ?? agent.model.effort}
+                </>
+              )}
             </span>
             <SlidersHorizontal className="h-3.5 w-3.5 shrink-0 text-faint" aria-hidden />
           </button>
@@ -253,7 +259,7 @@ function QuickModelDialog({ agent, onClose }: { agent: Agent; onClose: () => voi
   };
 
   return (
-    <Dialog open busy={saving} onClose={onClose} title={`Switch model · ${agent.name}`}>
+    <Dialog open busy={saving} onClose={onClose} title={`Switch ${agent.name}’s model`}>
       <form onSubmit={save} className="space-y-4">
         <div>
           <Label htmlFor="qm-model">Model</Label>
@@ -329,9 +335,9 @@ function AgentSettings({ onDirtyChange }: { onDirtyChange: (dirty: boolean) => v
     return () => onDirtyChange(false);
   }, [dirty, onDirtyChange]);
   return (
-    <div className="mx-auto max-w-2xl">
+    <div className="max-w-2xl">
       <AgentForm draft={draft} onChange={setDraft} selfId={agent.id} />
-      <div className="sticky bottom-0 z-10 mt-10 flex items-center justify-between gap-2 border-t border-border bg-bg/95 py-4 backdrop-blur-md">
+      <FormBar className="justify-between">
         <Button
           variant="ghost"
           className="text-danger"
@@ -366,7 +372,7 @@ function AgentSettings({ onDirtyChange }: { onDirtyChange: (dirty: boolean) => v
         >
           Save changes
         </Button>
-      </div>
+      </FormBar>
     </div>
   );
 }

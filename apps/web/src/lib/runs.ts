@@ -744,6 +744,7 @@ export async function decideApproval(userId: string, approvalId: string, approve
     return { status: approve ? 'approved' : 'denied', kick: !!run, transitioned: true };
   });
   if (r.kick) await kickRun(a.run_id);
+  if (r.transitioned) await approvalsSeen(userId, a.session_id, approvalId);
   // Only save a rule when this call actually transitioned the approval from pending -> approved.
   if (rule && r.transitioned && r.status === 'approved') {
     const saved = await sql.begin(async (tx) => {
@@ -761,6 +762,14 @@ export async function decideApproval(userId: string, approvalId: string, approve
     return { runId: a.run_id, status: r.status, rule: rule.label };
   }
   return { runId: a.run_id, status: r.status };
+}
+
+/** An approval that was answered, or that its stopped task no longer needs, isn't news any more: its notification is read. */
+async function approvalsSeen(userId: string, sessionId: string, approvalId?: string): Promise<void> {
+  const sql = db();
+  await sql`update public.notifications set read_at = now()
+    where user_id = ${userId} and session_id = ${sessionId} and kind = 'approval' and read_at is null
+      ${approvalId ? sql`and url like ${'%approval=' + approvalId}` : sql``}`.catch((e) => console.warn('approval notification not marked read', e?.message));
 }
 
 /** "Always allow" rules per account. */
@@ -784,6 +793,7 @@ export async function cancelRun(userId: string, runId: string): Promise<boolean>
     return r;
   });
   if (!run) return true;
+  await approvalsSeen(userId, ref.session_id);
   let ended = false;
   if (!run.leased) {
     // Nothing is executing it: finish it here (unless a worker has claimed it since).

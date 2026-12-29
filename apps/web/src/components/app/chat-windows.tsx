@@ -286,7 +286,7 @@ function Head({ w }: { w: ChatWindow }) {
       </span>
       <button type="button" onClick={() => openChatWindow(w.id)} aria-label={`Bring back “${title}”${state}`} className="pop-in flex h-11 w-11 items-center justify-center rounded-full bg-[color-mix(in_oklab,var(--text)_7%,transparent)] transition-[transform,background-color] duration-150 hover:scale-105 hover:bg-[color-mix(in_oklab,var(--text)_12%,transparent)] active:scale-95">
         {w.id === NEW_CHAT ? <Plus className="h-5 w-5" aria-hidden /> : <AgentAvatar icon={a?.icon} color={a?.color} size={32} live={needs ? 'waiting' : working ? 'running' : null} seed={a?.id} />}
-        {(needs || working || news) && <span aria-hidden className={cx('absolute right-0 bottom-0 h-3 w-3 rounded-full border-2 border-bg', needs ? 'bg-lamp' : working ? 'bg-success' : 'bg-text')} />}
+        {(working || news) && <span aria-hidden className={cx('absolute right-0 bottom-0 h-3 w-3 rounded-full border-2 border-bg', working ? 'bg-success' : 'bg-text')} />}
       </button>
       <button type="button" onClick={() => closeChatWindow(w.id)} aria-label={`Close “${title}”`} className="absolute -top-1 -left-1 flex h-5 w-5 items-center justify-center rounded-full bg-text text-bg opacity-0 transition-opacity pointer-events-none group-focus-within/head:pointer-events-auto group-focus-within/head:opacity-100 group-hover/head:pointer-events-auto group-hover/head:opacity-100">
         <X className="h-3 w-3" strokeWidth={2.6} aria-hidden />

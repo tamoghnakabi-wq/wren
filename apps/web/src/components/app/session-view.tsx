@@ -11,13 +11,13 @@ import { Composer } from '@/components/app/composer';
 import { DROP_FILES_EVENT, QUOTE_EVENT, toBox } from '@/components/app/composer-events';
 import { TASK_ACTION_EVENT, type TaskAction } from '@/components/app/command-palette';
 import { useApp } from '@/components/app/provider';
-import { StatusPill } from '@/components/app/status';
+import { StateDot, StatusPill } from '@/components/app/status';
 import { useIsMac } from '@/lib/client/platform';
 import { togglePane, usePaneCollapsed } from '@/lib/client/layout';
-import { PlanCard, Timeline, whenLabel } from '@/components/app/timeline';
+import { PlanCard, StatusLine, Timeline, whenLabel } from '@/components/app/timeline';
 import { SessionSkeleton, TimelineSkeleton } from '@/components/app/task-skeleton';
 import { AgentCharacter } from '@/components/agent-character';
-import { Button, ButtonLink, cx, Dialog, EmptyState, formatBytes, formatTokens, Input, LoadFailed, Menu, OverPage, timeAgo, useConfirm, useToast } from '@/components/ui';
+import { Button, ButtonLink, cx, Dialog, Dot, EmptyState, formatBytes, formatTokens, Input, LoadFailed, Menu, OverPage, timeAgo, useConfirm, useToast } from '@/components/ui';
 import { api } from '@/lib/client/api';
 import { useLive } from '@/lib/client/live';
 import { useSetPageName } from '@/lib/client/page-name';
@@ -277,6 +277,13 @@ export function SessionView({ id, at = null, frame }: { id: string; /** A messag
           : run.status
         : (s?.status ?? 'idle');
 
+  // A failed task's error has the Retry button itself; without one in sight it's in the header.
+  const lastError = canRetry && run?.status === 'failed' ? events.rows.findLast((e) => e.type === 'status' && e.data.level === 'error' && e.run_id === run.id) : undefined;
+  const bareError = run?.status === 'failed' && !!run.error && !lastError && !events.rows.some((e) => e.type === 'status' && e.data.text === run.error);
+  const retryInChat = canRetry && (!!lastError || bareError);
+  // The state a window's header shows by the title (its page has the whole pill).
+  const dot = sessionApprovals.length || askingQuestion || headerStatus === 'waiting' ? 'needs' : headerStatus === 'running' ? 'working' : headerStatus === 'queued' || headerStatus === 'paused' || headerStatus === 'failed' ? headerStatus : null;
+
   const mood: Mood =
     sessionApprovals.length || askingQuestion || headerStatus === 'waiting'
       ? 'waiting'
@@ -461,9 +468,9 @@ export function SessionView({ id, at = null, frame }: { id: string; /** A messag
       // Safari only allows copying during the click itself: it's handed the text to come.
       if (hasOlder && typeof ClipboardItem !== 'undefined') await navigator.clipboard.write([new ClipboardItem({ 'text/plain': transcript().then((t) => new Blob([t], { type: 'text/plain' })) })]);
       else await navigator.clipboard.writeText(await transcript());
-      toast('Markdown transcript copied.', 'success');
+      toast('Conversation copied.', 'success');
     } catch {
-      toast('Could not copy the transcript.', 'error');
+      toast('Couldn’t copy the conversation.', 'error');
     }
   };
   const downloadTranscript = async () => {
@@ -598,7 +605,7 @@ export function SessionView({ id, at = null, frame }: { id: string; /** A messag
             {working && <span className="h-2 w-2 animate-wren-pulse rounded-full bg-success" title="Live" />}
           </div>
           <img src={`data:image/jpeg;base64,${liveShot.image}`} alt={`Agent's browser: ${liveShot.title ?? ''}`} className="block w-full" />
-          <p className="px-3 py-1.5 text-[11.5px] text-faint">Agent’s browser · updated {timeAgo(liveShot.updated_at)}</p>
+          <p className="px-3 py-1.5 text-[11.5px] text-faint">Agent’s browser<Dot />updated {timeAgo(liveShot.updated_at)}</p>
         </div>
       )}
       {plan && plan.length > 0 && <PlanCard items={plan} />}
@@ -666,8 +673,8 @@ export function SessionView({ id, at = null, frame }: { id: string; /** A messag
         ...(frame && canRetry ? [{ label: 'Retry', icon: RotateCcw, onSelect: () => void retryTask() }] : []),
         ...(!frame && canSide ? [{ label: 'Open at the side', icon: PanelRight, onSelect: () => popOut('side') }] : []),
         { label: 'Rename', icon: Pencil, onSelect: startRename },
-        { label: 'Copy Markdown', icon: Copy, onSelect: copyTranscript },
-        { label: 'Export Markdown', icon: Download, onSelect: downloadTranscript },
+        { label: 'Copy conversation', icon: Copy, onSelect: copyTranscript },
+        { label: 'Download conversation', icon: Download, onSelect: downloadTranscript },
         ...(working ? [] : [{ label: 'Carry on with another agent…', icon: Forward, onSelect: () => setHanding(true) }]),
         { label: s.archived_at ? 'Unarchive' : 'Archive', icon: Archive, onSelect: archive },
         ...(canDelete
@@ -737,9 +744,12 @@ export function SessionView({ id, at = null, frame }: { id: string; /** A messag
           {renaming ? (
             titleForm
           ) : (
-            <p className="min-w-0 flex-1 truncate text-[13.5px] font-semibold" title={s.title}>
-              {s.title}
-            </p>
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <p className="truncate text-[13.5px] font-semibold" title={s.title}>
+                {s.title}
+              </p>
+              {dot && <StateDot state={dot} />}
+            </div>
           )}
           <span data-still className="flex shrink-0 items-center">
             {menu}
@@ -778,7 +788,7 @@ export function SessionView({ id, at = null, frame }: { id: string; /** A messag
             </p>
           </div>
           <StatusPill status={headerStatus} computerOffline={waitingForComputer} brief className="mr-1 shrink-0 max-sm:hidden" />
-          {canRetry && (
+          {canRetry && !retryInChat && (
             <Button size="sm" variant="secondary" onClick={retryTask} loading={retrying} title="Retry task">
               <RotateCcw className="h-3.5 w-3.5" aria-hidden />
               <span className="hidden sm:max-lg:inline split:inline">Retry</span>
@@ -925,10 +935,16 @@ export function SessionView({ id, at = null, frame }: { id: string; /** A messag
               )}
               {events.loading ? (
                 <TimelineSkeleton />
+              ) : events.error && !timelineEvents.length ? (
+                <LoadFailed what="this chat" retry={events.reload} />
               ) : (
-                <Timeline events={timelineEvents} agent={agent} engineLabel={sourceInfo(run?.model?.source ?? agent?.model?.source)?.label} approvals={sessionApprovals} working={effectiveWorking} waitingFor={waitingForComputer ? (device?.name ?? 'your computer') : undefined} stoppedRuns={runs.rows.filter((r) => r.status === 'cancelled').map((r) => r.id)} endedRuns={runs.rows.filter((r) => ['completed', 'failed', 'cancelled'].includes(r.status)).map((r) => r.id)} cleaningRuns={runs.rows.filter((r) => r.cleanup_pending).map((r) => r.id)} changes={changes} devices={devices} onEditMessage={agent && !s.parent_session_id ? editMessage : undefined} onRegenerate={agent && !s.parent_session_id ? regenerateMessage : undefined} />
+                <Timeline events={timelineEvents} agent={agent} engineLabel={sourceInfo(run?.model?.source ?? agent?.model?.source)?.label} approvals={sessionApprovals} working={effectiveWorking} waitingFor={waitingForComputer ? (device?.name ?? 'your computer') : undefined} stoppedRuns={runs.rows.filter((r) => r.status === 'cancelled').map((r) => r.id)} endedRuns={runs.rows.filter((r) => ['completed', 'failed', 'cancelled'].includes(r.status)).map((r) => r.id)} cleaningRuns={runs.rows.filter((r) => r.cleanup_pending).map((r) => r.id)} changes={changes} devices={devices} onEditMessage={agent && !s.parent_session_id ? editMessage : undefined} onRegenerate={agent && !s.parent_session_id ? regenerateMessage : undefined} retryId={lastError?.id} onRetry={() => void retryTask()} retrying={retrying} />
               )}
-              {run?.status === 'failed' && run.error && !events.rows.some((e) => e.type === 'status' && e.data.text === run.error) && <p className="mt-4 text-center text-sm text-danger">{run.error}</p>}
+              {bareError && !events.loading && (
+                <div className="mt-5">
+                  <StatusLine ev={{ data: { level: 'error', text: run?.error } }} onRetry={canRetry ? () => void retryTask() : undefined} retrying={retrying} />
+                </div>
+              )}
             </div>
             {agent && <QuoteSelection box={id} container={scroller} />}
             </div>

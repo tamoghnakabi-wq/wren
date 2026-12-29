@@ -3,6 +3,7 @@
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useState } from 'react';
 import { AgentForm, emptyDraft, toPayload, type AgentDraft } from '@/components/app/agent-form';
+import { FormBar } from '@/components/app/form-bar';
 import { AgentAvatar } from '@/components/agent-avatar';
 import { Button, cx, PageHeader, SkeletonList, useToast } from '@/components/ui';
 import { api } from '@/lib/client/api';
@@ -46,7 +47,7 @@ function NewAgent() {
   };
 
   return (
-    <div className="mx-auto max-w-2xl">
+    <div className="max-w-2xl">
       <PageHeader title="New agent" subtitle="Start from a template or build your own." />
       <div className="mb-8 flex gap-2 overflow-x-auto pb-1 scrollbar-thin">
         {TEMPLATES.map((t) => (
@@ -64,14 +65,14 @@ function NewAgent() {
         ))}
       </div>
       <AgentForm draft={draft} onChange={setDraft} />
-      <div className="sticky bottom-[calc(5rem+env(safe-area-inset-bottom))] mt-10 flex justify-end gap-2 glass-pop rounded-2xl p-3 lg:bottom-4">
+      <FormBar className="justify-end">
         <Button variant="ghost" onClick={() => router.back()}>
           Cancel
         </Button>
         <Button onClick={save} loading={saving}>
           Create agent
         </Button>
-      </div>
+      </FormBar>
     </div>
   );
 }

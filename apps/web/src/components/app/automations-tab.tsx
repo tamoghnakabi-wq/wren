@@ -4,11 +4,11 @@ import Link from 'next/link';
 import { CalendarClock, Check, Copy, FolderInput, Link2, MoreHorizontal, Pause, Pencil, Play, Plus, RefreshCw, Trash2, TriangleAlert } from 'lucide-react';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { api } from '@/lib/client/api';
-import { describeCronClient } from '@/lib/client/cron';
+import { describeCronClient, nextLabel } from '@/lib/client/cron';
 import { useDesktop, type WatchedFolder } from '@/lib/client/desktop';
 import { useLive } from '@/lib/client/live';
 import type { Agent, Schedule, StartLink } from '@/lib/client/types';
-import { Badge, Button, ButtonLink, cx, Dialog, Input, Label, Menu, SkeletonList, Textarea, timeAgo, useConfirm, useToast } from '../ui';
+import { Badge, Button, ButtonLink, cx, Dialog, Dot, Input, Label, Menu, SkeletonList, Textarea, timeAgo, useConfirm, useToast } from '../ui';
 import { useApp } from './provider';
 
 // What starts this agent without the user typing here (its Automations tab): the clock (schedules), a private link
@@ -107,7 +107,17 @@ function Schedules({ agent }: { agent: Agent }) {
                 icon={CalendarClock}
                 title={x.name}
                 off={!x.enabled && !!x.cron}
-                sub={`${x.cron ? describeCronClient(x.cron) : 'Once'}${x.enabled ? ` · ${x.next_run_at ? `${x.cron ? 'next ' : ''}${new Date(x.next_run_at).toLocaleString()}` : 'pending'}` : x.cron ? '' : ' · didn’t start'}`}
+                sub={
+                  <>
+                    {x.cron ? describeCronClient(x.cron) : 'Once'}
+                    {(x.enabled || !x.cron) && (
+                      <>
+                        <Dot />
+                        {!x.enabled ? 'didn’t start' : !x.next_run_at ? 'pending' : `${x.cron ? 'next ' : ''}${nextLabel(x.next_run_at)}`}
+                      </>
+                    )}
+                  </>
+                }
               />
             ))}
           </List>
@@ -164,7 +174,7 @@ function StartLinks({ agent }: { agent: Agent }) {
                         Used {l.uses === 1 ? 'once' : `${l.uses} times`}, {timeAgo(l.last_used_at)}
                         {l.last_session_id && (
                           <>
-                            {' · '}
+                            <Dot />
                             <Link href={`/app/s/${l.last_session_id}`} className="underline decoration-border-strong underline-offset-2 hover:text-text">
                               last task
                             </Link>
@@ -424,7 +434,7 @@ function WatchedFolders({ agent }: { agent: Agent }) {
                       Last started {timeAgo(w.lastAt)}
                       {w.lastSessionId && (
                         <>
-                          {' · '}
+                          <Dot />
                           <Link href={`/app/s/${w.lastSessionId}`} className="underline decoration-border-strong underline-offset-2 hover:text-text">
                             last task
                           </Link>

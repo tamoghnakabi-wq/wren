@@ -8,6 +8,7 @@ import { ApprovalCard } from '@/components/app/approval-card';
 import { useApp } from '@/components/app/provider';
 import { Button, cx, EmptyState, PageHeader, Tabs, timeAgo } from '@/components/ui';
 import { api } from '@/lib/client/api';
+import { besidesWaiting } from '@/lib/client/inbox';
 import { safeNext } from '@/lib/next-path';
 import type { Notification } from '@/lib/client/types';
 import { CodeText } from '@/components/app/code-text';
@@ -38,7 +39,8 @@ const ICON: Record<string, typeof Bell> = { run_completed: CheckCircle2, run_fai
 type InboxFilter = 'all' | 'approvals' | 'questions' | 'updates';
 
 export default function InboxPage() {
-  const { approvals, notifications, unread } = useApp();
+  const { approvals, notifications: all, unread } = useApp();
+  const notifications = useMemo(() => besidesWaiting(all, approvals), [all, approvals]);
   const [filter, setFilter] = useState<InboxFilter>('all');
   const [shown, setShown] = useState(PAGE);
   const [marking, setMarking] = useState(false);

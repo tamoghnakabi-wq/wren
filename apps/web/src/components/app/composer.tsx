@@ -1,6 +1,6 @@
 'use client';
 
-import { ArchiveRestore, ArrowUp, ChevronDown, Cloud, Columns2, Laptop, Link2, Loader2, Paperclip, Square, X } from 'lucide-react';
+import { ArchiveRestore, ArrowUp, ChevronDown, Cloud, Laptop, Link2, Loader2, Paperclip, Square, X, UsersRound } from 'lucide-react';
 import { useEffect, useRef, useState, useSyncExternalStore, type ClipboardEvent, type ComponentProps, type ReactNode, type RefObject } from 'react';
 import { api } from '@/lib/client/api';
 import { isUuid } from '@/lib/markdown-rules';
@@ -491,7 +491,7 @@ export function Composer({
                     <span className="hidden max-w-[90px] truncate sm:inline sm:max-w-[140px]">{also.name}</span>
                   </>
                 ) : (
-                  <Columns2 className="h-4 w-4" aria-hidden />
+                  <UsersRound className="h-4 w-4" aria-hidden />
                 )
               }
             </AgentPicker>

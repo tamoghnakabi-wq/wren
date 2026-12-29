@@ -11,11 +11,13 @@ import { api } from '@/lib/client/api';
 import { Button, cx, formatBytes, keepTabIn, OverPage, useToast } from '../ui';
 import { Shimmer } from '../shimmer';
 import { ApprovalCard } from './approval-card';
+import { ArgRows } from './arg-rows';
 import { ChangesCard } from './changes-card';
 import { PageCard } from './page-frame';
 import { CodeText } from '@/components/app/code-text';
 import { ANSWER_EVENT, toBox } from './composer-events';
 import { isSafeSegment, isUuid } from '@/lib/markdown-rules';
+import { argsShown } from '@/lib/client/arg-rows';
 import { formatFullTime, formatMessageTime } from '@/lib/client/message-time';
 import { lastVisibleEvent, SETTLE_GRACE_MS, streamingMarkdown, thinkingMode } from '@/lib/client/timeline-state';
 import { messageText } from '@/lib/files-note';
@@ -121,7 +123,7 @@ function group(events: EventRow[]): Item[] {
       if (ev.data.role === 'user') items.push({ kind: 'user', ev });
       else {
         // Consecutive tool-only turns read better as one block of steps.
-        const last = items[items.length - 1];
+        const last = items.findLast((it) => it.kind !== 'plan');
         const hasText = !!String(ev.data.text ?? '').trim();
         if (!hasText && last?.kind === 'assistant') {
           byTurn.set(ev.id, last);
@@ -137,7 +139,8 @@ function group(events: EventRow[]): Item[] {
       const owner = d.turnId ? byTurn.get(d.turnId) : undefined;
       if (owner) owner.tools.push(ev);
       else {
-        const last = items[items.length - 1];
+        // Past a plan, which draws nothing here: steps after one still belong to the message before it.
+        const last = items.findLast((it) => it.kind !== 'plan');
         if (last?.kind === 'tools') last.tools.push(ev);
         else if (last?.kind === 'assistant') last.tools.push(ev);
         else items.push({ kind: 'tools', tools: [ev] });
@@ -170,7 +173,7 @@ function findRegenerateTarget(items: Item[]): { assistantId: string; seq: number
   return null;
 }
 
-export function Timeline({ events, agent, engineLabel, approvals, changes, devices, working, waitingFor, stoppedRuns, endedRuns, cleaningRuns, onEditMessage, onRegenerate }: { events: EventRow[]; agent?: { name: string; icon: string; color: string }; engineLabel?: string; approvals: Approval[]; working: boolean; /** The (offline) computer a queued task waits for. */ waitingFor?: string; stoppedRuns?: string[]; endedRuns?: string[]; /** Ended runs whose commands aren't confirmed stopped yet. */ cleaningRuns?: string[]; /** What ended runs changed on a computer. */ changes?: RunChanges[]; devices?: Device[]; onEditMessage?: (seq: number, text: string) => Promise<void>; onRegenerate?: (seq: number, text: string) => Promise<void> }) {
+export function Timeline({ events, agent, engineLabel, approvals, changes, devices, working, waitingFor, stoppedRuns, endedRuns, cleaningRuns, onEditMessage, onRegenerate, retryId, onRetry, retrying }: { events: EventRow[]; agent?: { name: string; icon: string; color: string }; engineLabel?: string; approvals: Approval[]; working: boolean; /** The (offline) computer a queued task waits for. */ waitingFor?: string; stoppedRuns?: string[]; endedRuns?: string[]; /** Ended runs whose commands aren't confirmed stopped yet. */ cleaningRuns?: string[]; /** What ended runs changed on a computer. */ changes?: RunChanges[]; devices?: Device[]; onEditMessage?: (seq: number, text: string) => Promise<void>; onRegenerate?: (seq: number, text: string) => Promise<void>; /** The error that has the Retry button. */ retryId?: string; onRetry?: () => void; retrying?: boolean }) {
   const stoppedKey = (stoppedRuns ?? []).join(',');
   const endedKey = (endedRuns ?? []).join(',');
   const cleaningKey = (cleaningRuns ?? []).join(',');
@@ -239,6 +242,7 @@ export function Timeline({ events, agent, engineLabel, approvals, changes, devic
                 tools={it.tools}
                 agent={agent}
                 approvals={approvals}
+                midway={['assistant', 'tools', 'status'].includes(items.slice(i + 1).find((n) => n.kind !== 'plan')?.kind ?? '')}
                 thinkingEv={it.streaming}
                 onRegenerate={
                   onRegenerate && regenerateTarget && regenerateTarget.assistantId === it.ev.id
@@ -254,7 +258,7 @@ export function Timeline({ events, agent, engineLabel, approvals, changes, devic
               </div>
             );
           case 'status':
-            return <StatusLine key={it.ev.id} ev={it.ev} />;
+            return <StatusLine key={it.ev.id} ev={it.ev} onRetry={it.ev.id === retryId ? onRetry : undefined} retrying={retrying} />;
           case 'plan':
             return null;
           case 'changes':
@@ -276,13 +280,13 @@ export function Timeline({ events, agent, engineLabel, approvals, changes, devic
         }
       })}
       {showThinking && waitingFor && (
-        <div className="fade-in flex items-center gap-3 pl-1" role="status">
+        <div className="fade-in flex items-center gap-3" role="status">
           {agent && <AgentAvatar icon={agent.icon} color={agent.color} size={32} mood="idle" still seed={agent.name} />}
           <span className="text-sm text-muted">Waiting for {waitingFor} to come online. The task starts as soon as it does.</span>
         </div>
       )}
       {showThinking && !waitingFor && (
-        <div className="fade-in flex items-center gap-3 pl-1" role="status">
+        <div className="fade-in flex items-center gap-3" role="status">
           {agent && <AgentAvatar icon={agent.icon} color={agent.color} size={32} mood={toolRunning ? 'working' : 'thinking'} seed={agent.name} />}
           <QuietFor key={lastVisible?.id ?? 'start'} at={lastVisible?.updated_at ?? lastVisible?.created_at} thinking={!toolRunning} asking={asking} />
         </div>
@@ -566,7 +570,7 @@ function UserBubble({
   );
 }
 
-function AssistantTurn({ ev, tools, agent, approvals, thinkingEv, onRegenerate }: { ev: EventRow; tools: EventRow[]; agent?: { name: string; icon: string; color: string }; approvals: Approval[]; thinkingEv?: EventRow; onRegenerate?: () => Promise<void> }) {
+function AssistantTurn({ ev, tools, agent, approvals, midway, thinkingEv, onRegenerate }: { ev: EventRow; tools: EventRow[]; /** More of the same answer follows. */ midway?: boolean; agent?: { name: string; icon: string; color: string }; approvals: Approval[]; thinkingEv?: EventRow; onRegenerate?: () => Promise<void> }) {
   const toast = useToast();
   const [regenerating, setRegenerating] = useState(false);
   const text = String(ev.data.text ?? '');
@@ -584,10 +588,11 @@ function AssistantTurn({ ev, tools, agent, approvals, thinkingEv, onRegenerate }
   const visible = tools.filter((t) => (t.data as unknown as ToolData).name !== 'task.update_plan' && !pages.some((p) => p.ev.id === t.id));
   // Hide completely empty streaming placeholders so they don't render a blank second avatar above "Thinking…".
   if (!text && !visible.length && !pages.length && !failed && !showReasoning) return null;
+  const inside = midway || visible.length > 0;
   const md = streaming ? streamingMarkdown(text) : { content: text, inlineCaret: false };
   return (
     <div className="flex scroll-mt-24 gap-3" data-seq={ev.seq}>
-      <div className="w-8 shrink-0 pt-0.5">{agent && <AgentAvatar icon={agent.icon} color={agent.color} size={32} mood={streaming || showReasoning ? 'thinking' : 'idle'} still={!streaming && !showReasoning} seed={agent.name} />}</div>
+      <div className="-mt-1 w-8 shrink-0">{agent && <AgentAvatar icon={agent.icon} color={agent.color} size={32} mood={streaming || showReasoning ? 'thinking' : 'idle'} still={!streaming && !showReasoning} seed={agent.name} />}</div>
       <div className="min-w-0 flex-1 space-y-2.5">
         {showReasoning && (
           <div className="space-y-1">
@@ -600,7 +605,8 @@ function AssistantTurn({ ev, tools, agent, approvals, thinkingEv, onRegenerate }
             <Markdown>{md.content}</Markdown>
             {streaming && !md.inlineCaret && <span className="animate-wren-pulse mt-1 inline-block text-sm text-faint" aria-hidden>▍</span>}
             {!failed && (
-              <div className="mt-1.5 flex min-h-[26px] items-center gap-1.5">
+              // Under an answer the row keeps its place. In the middle of one it would only be a gap: with a mouse it lies over the text's top corner instead.
+              <div className={cx('flex items-center gap-1.5', inside ? '[@media(hover:none)]:mt-1.5 [@media(hover:hover)]:absolute [@media(hover:hover)]:-top-1 [@media(hover:hover)]:right-0 [@media(hover:hover)]:rounded-lg [@media(hover:hover)]:bg-bg [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:transition-opacity [@media(hover:hover)]:group-focus-within/answer:opacity-100 [@media(hover:hover)]:group-hover/answer:opacity-100' : 'mt-1.5 min-h-[26px]')}>
                 {!streaming && (
                   <>
                     <CopyButton text={text} />
@@ -626,7 +632,7 @@ function AssistantTurn({ ev, tools, agent, approvals, thinkingEv, onRegenerate }
                         <span>{regenerating ? 'Regenerating…' : 'Regenerate'}</span>
                       </button>
                     )}
-                    {ev.created_at && (
+                    {ev.created_at && !inside && (
                       <time dateTime={ev.created_at} title={formatFullTime(ev.created_at)} className="px-1 text-[11.5px] text-faint tabular-nums transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/answer:opacity-100 [@media(hover:hover)]:group-focus-within/answer:opacity-100">
                         {formatMessageTime(ev.created_at)}
                       </time>
@@ -677,23 +683,38 @@ function Steps({ tools, approvals }: { tools: EventRow[]; approvals: Approval[] 
   const attention = visible.filter((t) => t.status === 'awaiting_approval' || t.status === 'awaiting_input' || t.status === 'awaiting_secret');
   const collapsible = visible.length > 4 && !attention.length;
   const shown = collapsible && !open ? visible.slice(-3) : visible;
+  // A step that waits for an approval is that approval's card, between the boxes of the steps before and after it.
+  const blocks: (EventRow[] | Approval)[] = [];
+  for (const t of shown) {
+    const approval = t.status === 'awaiting_approval' ? approvals.find((a) => a.event_id === t.id) : undefined;
+    const last = blocks[blocks.length - 1];
+    if (approval) blocks.push(approval);
+    else if (Array.isArray(last)) last.push(t);
+    else blocks.push([t]);
+  }
   return (
-    <div className="space-y-1.5">
+    <div className="space-y-2">
       {collapsible && !open && (
         <button type="button" onClick={() => setOpen(true)} className="text-[12.5px] text-faint transition-colors hover:text-text">
           Show {visible.length - 3} earlier steps
         </button>
       )}
-      <div className="overflow-hidden rounded-xl border border-border bg-surface">
-        {shown.map((t) => (
-          <Step key={t.id} ev={t} approval={approvals.find((a) => a.event_id === t.id)} />
-        ))}
-      </div>
+      {blocks.map((b) =>
+        Array.isArray(b) ? (
+          <div key={b[0].id} className="overflow-hidden rounded-xl border border-border bg-surface">
+            {b.map((t) => (
+              <Step key={t.id} ev={t} />
+            ))}
+          </div>
+        ) : (
+          <ApprovalCard key={b.id} approval={b} showAgent={false} />
+        ),
+      )}
     </div>
   );
 }
 
-function Step({ ev, approval }: { ev: EventRow; approval?: Approval }) {
+function Step({ ev }: { ev: EventRow }) {
   const d = ev.data as unknown as ToolData;
   const openLightbox = useContext(OpenLightbox);
   const [open, setOpen] = useState(false);
@@ -709,6 +730,7 @@ function Step({ ev, approval }: { ev: EventRow; approval?: Approval }) {
   const dur = d.startedAt && d.endedAt ? Math.max(0, Math.round((d.endedAt - d.startedAt) / 100) / 10) : null;
   const images = d.result?.images?.filter((i) => isUuid(i.artifactId)) ?? [];
   const artifacts = (d.result?.artifacts ?? []).filter((a) => isUuid(a.id));
+  const given = open ? argsShown(d.args, Infinity) : null;
 
   if (status === 'awaiting_input') return <QuestionCard session={ev.session_id} question={String(d.args.question ?? '')} options={askOptions(d.args)} />;
 
@@ -734,12 +756,7 @@ function Step({ ev, approval }: { ev: EventRow; approval?: Approval }) {
         <StepStatus status={status} />
         <ChevronRight className={cx('h-3.5 w-3.5 text-faint transition-transform duration-200', open && 'rotate-90')} aria-hidden />
       </button>
-      {status === 'awaiting_approval' && approval && (
-        <div className="px-3 pb-3">
-          <ApprovalCard approval={approval} showAgent={false} />
-        </div>
-      )}
-      {status === 'awaiting_approval' && !approval && <p className="px-3.5 pb-2.5 text-[12.5px] text-warning">Waiting for approval…</p>}
+      {status === 'awaiting_approval' && <p className="px-3.5 pb-2.5 text-[12.5px] text-warning">Waiting for approval…</p>}
       {d.name === 'task.request_secret' && status === 'done' && <SavedSecret ev={ev} name={String(d.args.name ?? '')} />}
       {d.name === 'task.ask_agent' && d.ask && isSafeSegment(d.ask.sessionId) && (
         <p className="px-3.5 pb-2.5 pl-10 text-[12.5px] text-muted">
@@ -771,7 +788,7 @@ function Step({ ev, approval }: { ev: EventRow; approval?: Approval }) {
       )}
       {open && (
         <div id={detailsId} className="fade-in space-y-2 border-t border-border bg-bg-subtle/60 px-3.5 py-2.5">
-          <pre className="max-h-40 overflow-auto font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-muted">{JSON.stringify(d.args, null, 2)}</pre>
+          {given && ('rows' in given ? <ArgRows rows={given.rows} className="max-h-60 overflow-auto text-[12.5px] scrollbar-thin" /> : <pre className="max-h-40 overflow-auto font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-muted">{given.text}</pre>)}
           {d.result && <pre className={cx('max-h-72 overflow-auto rounded-lg border border-border bg-surface p-2.5 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap', d.result.isError ? 'text-danger' : 'text-text')}>{d.result.output}</pre>}
         </div>
       )}
@@ -965,17 +982,19 @@ export function whenLabel(ms: number, now = Date.now()): string {
   return `on ${new Date(ms).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })} at ${time}`;
 }
 
-function StatusLine({ ev }: { ev: EventRow }) {
+/** Something the app says in the chat. An error or a warning sits under the answers, an error with the way on. */
+export function StatusLine({ ev, onRetry, retrying }: { ev: Pick<EventRow, 'data'>; onRetry?: () => void; retrying?: boolean }) {
   const level = String(ev.data.level ?? 'info');
   const Icon = level === 'error' ? AlertTriangle : level === 'warn' ? AlertTriangle : Info;
   const code = String(ev.data.code ?? '');
   // A usage limit's line says when the limit resets; what the task does then is on the banner above the composer.
   const resetAt = code === 'usage_limit' ? Number(ev.data.resetAt) || 0 : 0;
   const chatgpt = /^subscription_sharing_|^usage_limit_reached$/.test(code === 'usage_limit' ? String(ev.data.cause ?? '') : code);
+  const boxed = level === 'error' || level === 'warn';
   return (
-    <div className={cx('mx-auto flex max-w-xl items-start justify-center gap-2 rounded-xl px-3 py-2 text-center text-[13px]', level === 'error' ? 'bg-danger-soft text-danger' : level === 'warn' ? 'bg-warning-soft text-warning' : 'text-muted')}>
-      <Icon className="mt-0.5 h-4 w-4 shrink-0" />
-      <span>
+    <div className={cx('flex items-start gap-2.5 text-[13px]', boxed ? cx('rounded-xl pl-3.5 sm:ml-11', onRetry ? 'py-1.5 pr-1.5' : 'py-2.5 pr-3.5') : 'mx-auto max-w-xl justify-center px-3 py-2 text-center text-muted', level === 'error' ? 'bg-danger-soft text-danger' : level === 'warn' && 'bg-warning-soft text-warning')}>
+      <Icon className={cx('h-4 w-4 shrink-0', onRetry ? 'mt-2' : 'mt-0.5')} aria-hidden />
+      <span className={cx('min-w-0 break-words', boxed && 'flex-1', onRetry && 'py-1.5')}>
         {String(ev.data.text ?? '')}
         {resetAt > 0 && `${/[.!?)]$/.test(String(ev.data.text ?? '').trim()) ? '' : '.'} It resets ${whenLabel(resetAt)}.`}
         {code === 'handed_off' && isSafeSegment(ev.data.sessionId) && (
@@ -995,6 +1014,11 @@ function StatusLine({ ev }: { ev: EventRow }) {
           </>
         )}
       </span>
+      {onRetry && (
+        <Button size="sm" variant="secondary" onClick={onRetry} loading={retrying} className="shrink-0">
+          {!retrying && <RotateCcw className="h-3.5 w-3.5" aria-hidden />} Retry
+        </Button>
+      )}
     </div>
   );
 }

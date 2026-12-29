@@ -1394,7 +1394,7 @@ function Appearance() {
             onClick={() => apply(o.id)}
             className={cx(
               'relative flex flex-col items-center gap-1.5 rounded-xl border py-3 text-sm transition-[border-color,box-shadow,color,background-color] duration-150',
-              theme === o.id ? 'border-brand bg-brand-soft/40 font-medium text-text ring-4 ring-[var(--ring)]' : 'border-border text-muted hover:border-border-strong hover:text-text',
+              theme === o.id ? 'border-brand bg-brand-soft/40 font-medium text-text' : 'border-border text-muted hover:border-border-strong hover:text-text',
             )}
           >
             <o.Icon className="h-5 w-5" aria-hidden /> {o.label}

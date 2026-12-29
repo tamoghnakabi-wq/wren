@@ -31,6 +31,8 @@ export interface Room {
   h: number;
   /** Kept free at the top (the desktop app's window buttons and drag strip). */
   top: number;
+  /** Where the page starts: a window placed for you goes no further left, off the sidebar. */
+  left?: number;
   /** Kept free at the right: the strip with the chats put away. */
   right?: number;
   /** Height of the page's own message box at the bottom, which a new window stays above. */
@@ -54,6 +56,8 @@ export const SIDE_FROM = 1180;
 /** Floating windows need a pointer and this much width; on a phone a chat opens as a page. */
 export const WINDOWS_FROM = 1024;
 const EDGE = 12;
+/** A window's header, which no other window is placed over: it has the chat's name and buttons. */
+const HEADER = 48;
 
 const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(n, Math.max(lo, hi)));
 
@@ -81,21 +85,43 @@ function within(s: WindowsState, room: Room): WindowsState {
   return moved ? { ...s, list } : s;
 }
 
+type Box = Pick<ChatWindow, 'x' | 'y' | 'w' | 'h'>;
+const coversHeader = (box: Box, of: Box) => box.x < of.x + of.w && of.x < box.x + box.w && box.y < of.y + HEADER && of.y < box.y + box.h;
+
 /**
- * Where a new window goes: bottom right (left of a chat at the side and of those put away, above the page's message
- * box), each a step up and left of the ones there, so all their headers show.
+ * Where a window goes that isn't put somewhere by hand: bottom right (left of a chat at the side and of those put away,
+ * above the page's message box), the next one beside it, and once the row is full on top of one, lower by its header.
+ * So every chat's name and buttons stay in sight.
  */
-function place(s: WindowsState, room: Room): Pick<ChatWindow, 'x' | 'y' | 'w' | 'h'> {
-  const w = 440;
+function place(s: WindowsState, room: Room, size: Pick<ChatWindow, 'w' | 'h'> = { w: 440, h: 640 }, but?: string): Box {
   const foot = room.foot ? room.foot + 12 : 28;
-  const h = clamp(room.h - room.top - foot - 40, MIN_H, 640);
-  const side = room.w >= SIDE_FROM && s.list.some((x) => x.mode === 'side') ? s.side + 8 : 0;
-  const at = (n: number) => ({ x: room.w - rail(s) - side - w - 28 - n * 36, y: Math.max(room.top + EDGE, room.h - h - foot - n * 32) });
-  const floating = s.list.filter((x) => x.mode === 'float');
-  // The first of those places with no window on it already (one closed in between leaves its place free).
-  let n = 0;
-  while (n < floating.length && floating.some((f) => Math.abs(f.x - at(n).x) < 24 && Math.abs(f.y - at(n).y) < 24)) n++;
-  return { w, h, ...at(n) };
+  const side = room.w >= SIDE_FROM && s.list.some((x) => x.mode === 'side' && x.id !== but) ? s.side + 8 : 0;
+  const right = room.w - rail(s) - side - (side ? EDGE : 28);
+  const left = (room.left ?? 0) + EDGE;
+  const w = clamp(size.w, MIN_W, right - left);
+  const h = clamp(size.h, MIN_H, room.h - room.top - foot - 40);
+  const y = Math.max(room.top + EDGE, room.h - h - foot);
+  const across = Math.max(1, Math.floor((right - left + EDGE) / (w + EDGE)));
+  const others = s.list.filter((x) => x.mode === 'float' && x.id !== but);
+  let at: Box = { x: right - w, y, w, h };
+  for (let n = 0; n < across * MAX_WINDOWS; n++) {
+    const down = Math.floor(n / across) * HEADER;
+    if (h - down < MIN_H) break;
+    at = { x: right - w - (n % across) * (w + EDGE), y: y + down, w, h: h - down };
+    if (!others.some((o) => coversHeader(at, o))) break;
+  }
+  return at;
+}
+
+/** A chat takes the page's side: the windows over that part of it, and the one that was there (`out`), move beside it. */
+function aside(s: WindowsState, room: Room, out?: string): WindowsState {
+  const from = room.w - rail(s) - s.side - 8;
+  let next = s;
+  for (const w of s.list.filter((x) => x.mode === 'float' && (x.id === out || x.x + x.w > from)).sort((a, b) => a.z - b.z)) {
+    const z = top(next) + 1;
+    next = { ...next, list: next.list.map((x) => (x.id === w.id ? { ...x, ...place(next, room, w, w.id), z } : x)) };
+  }
+  return next;
 }
 
 /** Room for one more: too many floating and the oldest is put away, too many away and the oldest is closed. */
@@ -115,14 +141,19 @@ export function open(s: WindowsState, id: string, mode: Exclude<WindowMode, 'awa
   // One chat at the side: opening another there puts that one in a window of its own.
   const others = s.list.filter((w) => w.id !== id).map((w) => (mode === 'side' && w.mode === 'side' ? { ...w, mode: 'float' as const } : w));
   const known = s.list.find((w) => w.id === id);
-  const next = known ? { ...known, mode, z } : { id, mode, z, ...place({ ...s, list: others }, room) };
-  return within(settle({ ...s, list: [...others, next] }), room);
+  const over = known && known.mode !== 'float' && others.some((w) => w.mode === 'float' && coversHeader(known, w));
+  const next = known && !(over && mode === 'float') ? { ...known, mode, z } : { id, mode, z, ...place({ ...s, list: others }, room, known) };
+  const all = settle({ ...s, list: [...others, next] });
+  return within(mode === 'side' && room.w >= SIDE_FROM ? aside(all, room, s.list.find((w) => w.mode === 'side' && w.id !== id)?.id) : all, room);
 }
 
 export const close = (s: WindowsState, id: string): WindowsState => (s.list.some((w) => w.id === id) ? { ...s, list: s.list.filter((w) => w.id !== id) } : s);
 
 export function change(s: WindowsState, id: string, patch: Partial<Omit<ChatWindow, 'id'>>, room?: Room): WindowsState {
-  if (!s.list.some((w) => w.id === id)) return s;
+  const was = s.list.find((w) => w.id === id);
+  if (!was) return s;
+  // From the side to a window of its own: where it was before, unless another one's name is there now.
+  if (patch.mode === 'float' && was.mode !== 'float' && patch.x === undefined && room) return open(s, id, 'float', room);
   const next = settle({ ...s, list: s.list.map((w) => (w.id === id ? { ...w, ...patch } : w)) });
   return room ? within(next, room) : next;
 }
@@ -184,7 +215,8 @@ function set(next: WindowsState) {
 export function room(): Room {
   const bar = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--wren-titlebar')) || 0;
   const box = document.querySelector('#main .chat-foot')?.getBoundingClientRect();
-  return { w: window.innerWidth, h: window.innerHeight, top: bar, right: rail(read()), foot: box?.height ? window.innerHeight - box.top : 0 };
+  const left = document.querySelector<HTMLElement>('.wren-sidebar')?.offsetWidth ?? 0;
+  return { w: window.innerWidth, h: window.innerHeight, top: bar, left, right: rail(read()), foot: box?.height ? window.innerHeight - box.top : 0 };
 }
 
 /** Whether chats can open over the page here (a phone opens them as pages). */

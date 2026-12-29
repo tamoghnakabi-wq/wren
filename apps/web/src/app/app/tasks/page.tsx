@@ -74,7 +74,7 @@ export default function TasksPage() {
           { value: 'archived', label: 'Archived' },
         ]}
       />
-      {(baseRows.length > 0 || hasFilters) && (
+      {(baseRows.length > 0 || hasFilters || sessions.loading) && (
         <div className="mt-4 flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center">
           <div className="relative flex-1 sm:max-w-xs">
             <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-faint" aria-hidden />

@@ -212,6 +212,19 @@
 :root {
   transition: --agent-light 0.7s ease;
 }
+/* It falls off along a curve: between two or three colours the eye sees a ring where the slope changes. */
+.wren-desk,
+.settings-window {
+  --agent-glow:
+    color-mix(in oklab, var(--agent-light) var(--desk-tint), transparent),
+    color-mix(in oklab, var(--agent-light) calc(var(--desk-tint) * 0.75), transparent) 14%,
+    color-mix(in oklab, var(--agent-light) calc(var(--desk-tint) * 0.53), transparent) 28%,
+    color-mix(in oklab, var(--agent-light) calc(var(--desk-tint) * 0.35), transparent) 42%,
+    color-mix(in oklab, var(--agent-light) calc(var(--desk-tint) * 0.2), transparent) 56%,
+    color-mix(in oklab, var(--agent-light) calc(var(--desk-tint) * 0.1), transparent) 70%,
+    color-mix(in oklab, var(--agent-light) calc(var(--desk-tint) * 0.03), transparent) 85%,
+    transparent;
+}
 .wren-desk {
   display: none;
 }
@@ -223,7 +236,7 @@
     pointer-events: none;
     background:
       radial-gradient(30rem 22rem at 1rem -4rem, var(--desk-light), transparent 72%),
-      radial-gradient(34rem 46rem at -6rem 108%, color-mix(in oklab, var(--agent-light) var(--desk-tint), transparent), color-mix(in oklab, var(--agent-light) calc(var(--desk-tint) * 0.38), transparent) 48%, transparent 82%),
+      radial-gradient(34rem 46rem at -6rem 108%, var(--agent-glow)),
       var(--desk);
   }
   .wren-sidebar {
@@ -444,7 +457,7 @@
      behind it is blurred already. */
   background:
     radial-gradient(22rem 15rem at 1rem -3rem, var(--desk-light), transparent 74%),
-    radial-gradient(22rem 26rem at -5rem 106%, color-mix(in oklab, var(--agent-light) var(--desk-tint), transparent), transparent 78%),
+    radial-gradient(22rem 26rem at -5rem 106%, var(--agent-glow)),
     var(--window-glass);
   box-shadow: inset 0 1px 0 var(--glass-edge), var(--window-shadow);
   animation: wren-window 0.3s cubic-bezier(0.2, 0.9, 0.25, 1) backwards;
@@ -464,7 +477,9 @@
 }
 .wren-app {
   --frost: rgb(226 226 222 / 0.5);
-  --window-glass: rgb(236 236 232 / 0.78);
+  /* Solid in light: next to nothing showed through, and a see-through colour is rounded so coarsely that the light on it
+     had rings. */
+  --window-glass: rgb(234 234 230);
 }
 .dark .wren-app {
   --frost: rgb(0 0 0 / 0.42);
@@ -489,7 +504,11 @@
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
-.wren-under[inert] :is(*, ::before, ::after) {
+/* Listed one by one: inside :is() a browser drops ::before and ::after, and one part still moving has the frosted glass
+   drawn again for every picture. */
+.wren-under[inert] *,
+.wren-under[inert] *::before,
+.wren-under[inert] *::after {
   animation-play-state: paused !important;
 }
 .settings-sheet {

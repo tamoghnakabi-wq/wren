@@ -1,5 +1,13 @@
 // Client-side helpers for schedules (friendly presets <-> cron).
 
+/** When something starts next, on this device's clock: "Wed 06:56" within the week, else with its date. */
+export function nextLabel(iso: string, now = Date.now()): string {
+  const d = new Date(iso);
+  const soon = d.getTime() - now < 6 * 86_400_000;
+  const year = d.getFullYear() !== new Date(now).getFullYear() && !soon;
+  return d.toLocaleString(undefined, { weekday: 'short', ...(!soon && { day: 'numeric', month: 'short' }), ...(year && { year: 'numeric' }), hour: 'numeric', minute: '2-digit' });
+}
+
 export function describeCronClient(cron: string): string {
   const [m, h, dom, mon, dow] = cron.split(/\s+/);
   const time = /^\d+$/.test(h) && /^\d+$/.test(m) ? fmtTime(Number(h), Number(m)) : null;

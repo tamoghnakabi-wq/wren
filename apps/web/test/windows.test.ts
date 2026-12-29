@@ -16,6 +16,51 @@ describe('floating chat windows', () => {
       expect(w.y + w.h).toBeLessThanOrEqual(room.h);
     }
   });
+  // A window covers another's name when it's in front of it and lies over its header.
+  const covered = (s: WindowsState) => {
+    const f = s.list.filter((w) => w.mode === 'float');
+    return f.filter((w) => f.some((o) => o.z > w.z && o.x < w.x + w.w && w.x < o.x + o.w && o.y < w.y + 48 && w.y < o.y + o.h)).map((w) => w.id);
+  };
+  for (const at of [{ w: 1440, h: 900, top: 0, left: 272 }, { w: 1200, h: 800, top: 38, left: 272, foot: 130 }, { w: 1920, h: 1080, top: 0, left: 68, foot: 130 }, { w: 1024, h: 700, top: 0, left: 272 }])
+    it(`never opens one over another’s name and buttons (${at.w} px)`, () => {
+      let s = empty;
+      const most = at.h > 750 ? 4 : 2;
+      for (let i = 0; i < most; i++) {
+        s = open(s, id(i), 'float', at);
+        expect(covered(s), `with ${i + 1}`).toEqual([]);
+      }
+      for (const w of s.list) expect(w.x).toBeGreaterThanOrEqual(at.left);
+    });
+  it('puts the second one beside the first while there is room', () => {
+    const s = open(open(empty, id(1), 'float', { ...room, left: 272 }), id(2), 'float', { ...room, left: 272 });
+    const [a, b] = s.list;
+    expect(b.x + b.w).toBeLessThan(a.x);
+    expect([b.y, b.h]).toEqual([a.y, a.h]);
+  });
+  it('moves the windows over the page’s side out of the way when a chat goes there', () => {
+    const at = { ...room, left: 272 };
+    let s = open(open(open(empty, id(1), 'float', at), id(2), 'float', at), id(3), 'side', at);
+    const edge = room.w - s.side - 8;
+    for (const w of s.list.filter((w) => w.mode === 'float')) expect(w.x + w.w).toBeLessThanOrEqual(edge);
+    expect(covered(s)).toEqual([]);
+    // Another chat at the side: the one there before is beside it, with its name in sight.
+    s = open(s, id(4), 'side', at);
+    for (const w of s.list.filter((w) => w.mode === 'float')) expect(w.x + w.w).toBeLessThanOrEqual(edge);
+    expect(covered(s)).toEqual([]);
+    // One that isn't in the way stays where it was put.
+    const far = change(open(empty, id(1), 'float', at), id(1), { x: 280, y: 100 }, at);
+    expect(open(far, id(2), 'side', at).list.find((w) => w.id === id(1))).toMatchObject({ x: 280, y: 100 });
+  });
+  it('brings one back where it was, unless another one’s name is there now', () => {
+    const at = { ...room, left: 272 };
+    let s = change(open(empty, id(1), 'float', at), id(1), { x: 500, y: 150, w: 500 }, at);
+    s = change(s, id(1), { mode: 'away' }, at);
+    expect(open(s, id(1), 'float', at).list[0]).toMatchObject({ x: 500, y: 150, w: 500 });
+    s = change(open(s, id(2), 'float', at), id(2), { x: 520, y: 160 }, at);
+    s = open(s, id(1), 'float', at);
+    expect(covered(s)).toEqual([]);
+    expect(s.list.find((w) => w.id === id(1))!.w).toBe(500);
+  });
   it('brings a chat that is already open to the front, where it was', () => {
     let s = open(open(empty, id(1), 'float', room), id(2), 'float', room);
     s = change(s, id(1), { x: 200, y: 100 }, room);

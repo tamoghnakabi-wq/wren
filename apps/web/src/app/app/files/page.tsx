@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { Download, ExternalLink, FileText, FolderOpen, Image as ImageIcon, LayoutTemplate, Search, Trash2, X } from 'lucide-react';
+import { Download, ExternalLink, FileText, FolderOpen, Image as ImageIcon, LayoutTemplate, MessageSquare, Search, Trash2, X } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { AgentAvatar } from '@/components/agent-avatar';
 import { useApp } from '@/components/app/provider';
@@ -49,7 +49,7 @@ export default function FilesPage() {
   return (
     <div>
       <PageHeader title="Files" subtitle="Reports, exports, pages and screenshots your agents produced, and files you uploaded." />
-      <div className="mb-4 flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+      <div className="mb-4 flex flex-col gap-2.5 wide:flex-row wide:items-center wide:justify-between">
         <div className="flex flex-wrap gap-1.5" role="group" aria-label="Show">
           {(['files', 'pages', 'screenshots', 'uploads', 'all'] as const).map((f) => (
             <button
@@ -57,13 +57,13 @@ export default function FilesPage() {
               type="button"
               aria-pressed={filter === f}
               onClick={() => (setFilter(f), setShown(PAGE))}
-              className={cx('rounded-full border px-3 py-1.5 text-[13px] font-medium capitalize transition-colors', filter === f ? 'border-primary bg-primary text-primary-fg' : 'border-border bg-surface text-muted hover:border-border-strong hover:text-text')}
+              className={cx('rounded-full border px-3 py-1.5 text-[13px] font-medium transition-colors first-letter:uppercase', filter === f ? 'border-primary bg-primary text-primary-fg' : 'border-border bg-surface text-muted hover:border-border-strong hover:text-text')}
             >
               {f === 'files' ? 'From agents' : f}
             </button>
           ))}
         </div>
-        <div className="relative w-full sm:w-56">
+        <div className="relative w-full wide:w-56 wide:shrink-0">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-faint" aria-hidden />
           <input
             type="search"
@@ -134,45 +134,57 @@ export default function FilesPage() {
                   ) : (
                     <p className="truncate text-sm font-medium">{f.name}</p>
                   )}
-                  <p className="flex min-w-0 items-center gap-1.5 text-[12.5px] whitespace-nowrap text-faint">
+                  <p className="flex min-w-0 items-center gap-1.5 overflow-hidden text-[12.5px] whitespace-nowrap text-faint">
                     {a && <AgentAvatar icon={a.icon} color={a.color} size={16} still />}
                     <span className="min-w-0 truncate">{a?.name ?? (f.source === 'user' ? 'You' : 'Agent')}</span>
-                    <span aria-hidden>·</span>
-                    <span className="shrink-0">{formatBytes(f.size)}</span>
+                    {/* On a narrow page, whose file it is comes before how big it is. */}
+                    <span aria-hidden className="hidden wide:inline">
+                      ·
+                    </span>
+                    <span className="hidden shrink-0 wide:inline">{formatBytes(f.size)}</span>
                     <span aria-hidden>·</span>
                     <span className="shrink-0">{timeAgo(f.created_at)}</span>
                     {f.session_id && (
                       <>
-                        <span aria-hidden>·</span>
-                        <Link href={`/app/s/${f.session_id}`} className="shrink-0 underline underline-offset-2 hover:text-text">
+                        <span aria-hidden className="hidden wide:inline">
+                          ·
+                        </span>
+                        <Link href={`/app/s/${f.session_id}`} className="hidden shrink-0 underline underline-offset-2 hover:text-text wide:inline">
                           Open task
                         </Link>
                       </>
                     )}
                   </p>
                 </div>
-                <a href={`/api/files/${f.id}?download`} className="rounded-lg p-2 text-muted transition-colors hover:bg-bg-subtle hover:text-text" aria-label={`Download ${f.name}`}>
-                  <Download className="h-4 w-4" />
-                </a>
-                <button
-                  type="button"
-                  className="rounded-lg p-2 text-faint transition-colors hover:bg-danger-soft hover:text-danger"
-                  aria-label={`Delete ${f.name}`}
-                  onClick={async () => {
-                    const ok = await confirm({ title: `Delete ${f.name}?`, body: 'It is removed from Files and from the task that shared it.', confirmLabel: 'Delete', danger: true });
-                    if (!ok) return;
-                    try {
-                      await api(`/api/files/${f.id}`, { method: 'DELETE' });
-                      if (preview?.id === f.id) setPreview(null);
-                      toast('File deleted', 'success');
-                      files.reload();
-                    } catch (e) {
-                      toast((e as Error).message, 'error');
-                    }
-                  }}
-                >
-                  <Trash2 className="h-4 w-4" />
-                </button>
+                <div className="-mr-1.5 flex shrink-0 items-center wide:gap-1.5">
+                  {f.session_id && (
+                    <Link href={`/app/s/${f.session_id}`} className="rounded-lg p-2 text-muted transition-colors hover:bg-bg-subtle hover:text-text wide:hidden" aria-label={`Open the task ${f.name} is from`} title="Open task">
+                      <MessageSquare className="h-4 w-4" />
+                    </Link>
+                  )}
+                  <a href={`/api/files/${f.id}?download`} className="rounded-lg p-2 text-muted transition-colors hover:bg-bg-subtle hover:text-text" aria-label={`Download ${f.name}`}>
+                    <Download className="h-4 w-4" />
+                  </a>
+                  <button
+                    type="button"
+                    className="rounded-lg p-2 text-faint transition-colors hover:bg-danger-soft hover:text-danger"
+                    aria-label={`Delete ${f.name}`}
+                    onClick={async () => {
+                      const ok = await confirm({ title: `Delete ${f.name}?`, body: 'It is removed from Files and from the task that shared it.', confirmLabel: 'Delete', danger: true });
+                      if (!ok) return;
+                      try {
+                        await api(`/api/files/${f.id}`, { method: 'DELETE' });
+                        if (preview?.id === f.id) setPreview(null);
+                        toast('File deleted', 'success');
+                        files.reload();
+                      } catch (e) {
+                        toast((e as Error).message, 'error');
+                      }
+                    }}
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
               </li>
             );
           })}

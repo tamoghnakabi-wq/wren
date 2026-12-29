@@ -25,10 +25,10 @@ export interface SettingsSearchItem {
 export const SETTINGS_TABS: SettingsTabMeta[] = [
   { id: 'general', label: 'General', subtitle: 'Profile details, time zone, appearance, and release notes.' },
   { id: 'models', label: 'Models & limits', subtitle: 'Model billing, plan usage limits, and local model servers.' },
-  { id: 'notifications', label: 'Notifications', subtitle: 'Desktop alerts, browser push notifications, and event preferences.' },
+  { id: 'notifications', label: 'Notifications', subtitle: 'Desktop alerts, browser push notifications, and what to be told about.' },
   { id: 'computer', label: 'This computer', subtitle: 'Local permissions, folders, startup behavior, and desktop updates.', desktopOnly: true },
   { id: 'permissions', label: 'Permissions', subtitle: 'Actions you chose to always allow from approval cards.' },
-  { id: 'security', label: 'Security & account', subtitle: 'Password, two-step sign-in, data export, and account lifecycle.' },
+  { id: 'security', label: 'Security & account', subtitle: 'Password, two-step sign-in, data export, and deleting your account.' },
 ];
 
 export const SETTINGS_INDEX: SettingsSearchItem[] = [

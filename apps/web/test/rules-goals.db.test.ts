@@ -111,6 +111,17 @@ describe.skipIf(!local)('always allow, playbook and goals (database)', () => {
     expect((await sql`select count(*)::int as n from public.approval_rules where user_id = ${userId}`)[0].n).toBe(1);
   });
 
+  it('marks an approval’s notification read once it is answered or its task is stopped, and no other', async () => {
+    const t = await working();
+    const unread = async (id: string) => (await sql`select count(*)::int as n from public.notifications where user_id = ${userId} and kind = 'approval' and read_at is null and url like ${`%approval=${id}%`}`)[0].n;
+    const [first, second] = [await approval(t.store, 'npm publish one'), await approval(t.store, 'npm publish two')];
+    expect([await unread(first), await unread(second)]).toEqual([1, 1]);
+    await runs.decideApproval(userId, first, false, 'web');
+    expect([await unread(first), await unread(second)]).toEqual([0, 1]);
+    await runs.cancelRun(userId, t.runId);
+    expect(await unread(second)).toBe(0);
+  });
+
   it('adds lessons to the playbook once, until it is full, and gives it to the next task', async () => {
     const t = await working();
     expect(await t.store.addLesson('Use pnpm, not npm')).toBe('added');
