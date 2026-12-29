@@ -9,7 +9,7 @@
 // No Electron here: this runs in a worker thread (worker.ts), so a large folder never holds up the window.
 
 import { randomUUID } from 'node:crypto';
-import { closeSync, constants, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync, type Stats } from 'node:fs';
+import { closeSync, constants, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, type Stats } from 'node:fs';
 import { dirname, join, sep } from 'node:path';
 import { diffText } from '@wren/core';
 
@@ -123,7 +123,7 @@ export const readRecord = (store: string, runId: string) => readJson<ChangeRecor
 export const writeRecord = (store: string, r: ChangeRecord) => writeJson(recordFile(store, r.runId), r);
 
 const kept = (st: Stats, blob: string): Kept => ({ size: st.size, mtime: st.mtimeMs, ctime: st.ctimeMs, ino: st.ino, mode: st.mode & 0o777, blob });
-const untouched = (a: Kept, st: Stats) => a.size === st.size && a.mtime === st.mtimeMs && a.ino === st.ino && a.ctime === st.ctimeMs;
+const untouched = (a: Kept, st: Stats) => a.size === st.size && a.mtime === st.mtimeMs && a.ino === st.ino && a.ctime === st.ctimeMs && a.mode === (st.mode & 0o777);
 
 export function lstatOrNull(p: string): Stats | null {
   try {
@@ -148,7 +148,7 @@ export function keepCopy(store: string, path: string, st: Stats, budget: { copie
     fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
     const f = fstatSync(fd);
     const dir = dirname(path);
-    if (!f.isFile() || f.ino !== st.ino || f.size !== st.size || fold(realpathSync(dir)) !== fold(dir)) return '';
+    if (!f.isFile() || f.dev !== st.dev || f.ino !== st.ino || f.size !== st.size || f.ctimeMs !== st.ctimeMs || fold(realpathSync(dir)) !== fold(dir)) return '';
     mkdirSync(dirname(to), { recursive: true, mode: 0o700 });
     try {
       copyFileSync(path, to, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE_FORCE);
@@ -163,10 +163,16 @@ export function keepCopy(store: string, path: string, st: Stats, budget: { copie
       const out = openSync(to, 'wx', 0o600);
       try {
         const buf = Buffer.alloc(Math.min(1 << 20, Math.max(1, f.size)));
-        for (let n = readSync(fd, buf, 0, buf.length, null); n > 0; n = readSync(fd, buf, 0, buf.length, null)) writeSync(out, buf, 0, n);
+        for (let n = readSync(fd, buf, 0, buf.length, null); n > 0; n = readSync(fd, buf, 0, buf.length, null)) writeFileSync(out, buf.subarray(0, n));
       } finally {
         closeSync(out);
       }
+    }
+    // Don't offer a partial copy if the file changed or a read ended early.
+    const end = fstatSync(fd);
+    if (end.ctimeMs !== f.ctimeMs || end.size !== f.size || statSync(to).size !== f.size) {
+      rmSync(to, { force: true });
+      return '';
     }
     return blob;
   } catch {
@@ -318,17 +324,18 @@ export function finish(job: ScanJob & { final: boolean }): ChangeRecord | null {
       now.files[path] = b;
       return;
     }
-    // A file the notes don't have, in folders too large to note whole: new only if it was made since.
+    // A missing entry in a partial scan doesn't establish that the task created it. Even birth time
+    // can look new after an editor saves via rename. Only a complete scan or a pre-write note can
+    // authorize removing it on Undo.
     const known = b !== undefined || path in noted || !base.partial;
-    if (!known && Math.max(st.birthtimeMs, st.mtimeMs) < base.at - 1000) return;
+    if (!known && Math.max(st.birthtimeMs, st.mtimeMs) <= base.at) return;
     const k = kept(st, keepCopy(job.store, path, st, budget, limits));
-    if (b && sameBytes(job.store, b, k)) {
+    if (b && b.mode === k.mode && sameBytes(job.store, b, k)) {
       now.files[path] = { ...k, blob: b.blob }; // touched, not changed
       return;
     }
     now.files[path] = k;
-    const older = !known && st.birthtimeMs < base.at - 1000;
-    changed.push({ path, before: b ?? (older ? { size: -1, mtime: 0, ctime: 0, ino: 0, mode: 0, blob: '' } : null), after: k });
+    changed.push({ path, before: b ?? (!known ? { size: -1, mtime: 0, ctime: 0, ino: 0, mode: 0, blob: '' } : null), after: k });
   };
   now.partial = !walk({ ...job, roots: base.roots }, limits, look, (dir) => now.dirs.push(dir));
   for (const p of Object.keys(noted)) {
@@ -387,6 +394,7 @@ export function finish(job: ScanJob & { final: boolean }): ChangeRecord | null {
     partial: base.partial || now.partial,
   };
   writeJson(latestFile(job.store), now);
+  const clearPrevious = !files.length && existsSync(recordFile(job.store, job.runId));
   if (files.length) writeRecord(job.store, record);
   else rmSync(recordFile(job.store, job.runId), { force: true });
   if (job.final) {
@@ -395,7 +403,8 @@ export function finish(job: ScanJob & { final: boolean }): ChangeRecord | null {
     if (!files.length) rmSync(runDir(job.store, job.runId), { recursive: true, force: true });
   }
   tidy(job.store, limits);
-  return files.length ? record : null;
+  // Send an empty report if the changes shown at a pause were all reversed on resume.
+  return files.length || clearPrevious ? record : null;
 }
 
 const blobsOf = (r: ChangeRecord) => r.files.flatMap((c) => c.sides.flatMap((s) => [s.before, s.after])).filter((k): k is Kept => !!k?.blob);

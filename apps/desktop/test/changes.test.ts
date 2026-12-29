@@ -115,6 +115,29 @@ describe('what a task changed', () => {
     expect(r.partial).toBe(true);
   });
 
+  it('does not offer to delete old files omitted from a partial scan even if they look new', () => {
+    for (const p of ['a.txt', 'b.txt']) {
+      put(p, 'already here');
+      const ahead = new Date(Date.now() + 5_000);
+      utimesSync(at(p), ahead, ahead);
+    }
+    expect(begin(job({ files: 1 })).partial).toBe(true);
+    // More time to read the folder at the end. Both files were here when the task started.
+    const result = finish({ ...job(), final: true });
+    expect(result?.files.filter((c) => c.undoable) ?? []).toEqual([]);
+  });
+
+  it('clears a previously reported change when a resumed run puts everything back', () => {
+    put('before.txt', 'original');
+    begin(job());
+    put('before.txt', 'changed');
+    expect(finish({ ...job(), final: false })?.total).toBe(1);
+    begin(job());
+    put('before.txt', 'original');
+    expect(finish({ ...job(), final: true })).toMatchObject({ total: 0, files: [] });
+    expect(taskChanges(RUN)).toBeNull();
+  });
+
   it('drops old records and the copies nothing needs any more', () => {
     put('a.txt', 'one');
     begin(job());
@@ -155,12 +178,50 @@ describe('putting files back', () => {
     expect(reported.at(-1)!.files.filter((f) => f.undone)).toHaveLength(1);
   });
 
+  it('keeps both results when two files are put back at the same time', async () => {
+    change();
+    const undo = (p: string) => putBack(RUN, [n(p)], 'before', false);
+    const [first, second] = await Promise.all([undo('a.txt'), undo('run.sh')]);
+    expect(first.done).toHaveLength(1);
+    expect(second.done).toHaveLength(1);
+    expect(taskChanges(RUN)!.files.filter((f) => f.undone)).toHaveLength(2);
+    expect(reported.at(-1)!.files.filter((f) => f.undone)).toHaveLength(2);
+  });
+
+  it('recognizes later edits even when a program preserved the modification time and size', async () => {
+    put('a.txt', 'first');
+    begin(job());
+    put('a.txt', 'two');
+    const time = new Date('2025-10-01T00:00:00.000Z');
+    utimesSync(at('a.txt'), time, time);
+    finish({ ...job(), final: true });
+    put('a.txt', 'new');
+    utimesSync(at('a.txt'), time, time);
+    expect(await putBack(RUN, null, 'before', false)).toMatchObject({ done: [], conflicts: [n('a.txt')] });
+    expect(get('a.txt')).toBe('new');
+  });
+
+  it.skipIf(process.platform === 'win32')('restores a permission-only change and protects a later permission edit', async () => {
+    put('script', 'run');
+    chmodSync(at('script'), 0o644);
+    begin(job());
+    chmodSync(at('script'), 0o755);
+    expect(kinds(finish({ ...job(), final: true }))).toEqual({ script: 'edited' });
+    chmodSync(at('script'), 0o700);
+    expect((await putBack(RUN, null, 'before', false)).conflicts).toEqual([n('script')]);
+    await putBack(RUN, null, 'before', true);
+    expect(statSync(at('script')).mode & 0o777).toBe(0o644);
+    await putBack(RUN, null, 'after', false);
+    expect(statSync(at('script')).mode & 0o777).toBe(0o700);
+  });
+
   it('puts everything back, folders and permissions too, and the changes in again', async () => {
     change();
     expect((await putBack(RUN, null, 'before', false)).done).toHaveLength(4);
     expect(get('a.txt')).toBe('one\n');
     expect(get('sub/c.txt')).toBe('moves\n');
     expect(existsSync(at('d.txt'))).toBe(false);
+    expect(changedPath(RUN, n('d.txt'))).toBe(at('sub/c.txt'));
     expect(existsSync(at('new'))).toBe(false);
     if (process.platform !== 'win32') expect(statSync(at('run.sh')).mode & 0o777).toBe(0o755);
     expect((await putBack(RUN, null, 'after', false)).done).toHaveLength(4);

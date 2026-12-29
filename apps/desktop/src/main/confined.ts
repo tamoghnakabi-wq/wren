@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { chmodSync, closeSync, constants, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, rmdirSync, statSync, unlinkSync, writeSync, type BigIntStats } from 'node:fs';
+import { chmodSync, closeSync, constants, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, rmdirSync, statSync, unlinkSync, writeFileSync, type BigIntStats } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { confinePath, reachesAny } from './paths';
@@ -216,7 +216,7 @@ export async function writeConfined(path: string, content: Buffer, roots: string
       throw e;
     }
     ftruncateSync(fd, 0);
-    writeSync(fd, content);
+    writeFileSync(fd, content); // completes short writes before closing the verified descriptor
   } finally {
     closeSync(fd);
   }

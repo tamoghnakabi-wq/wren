@@ -112,6 +112,53 @@ describe('a watched folder', () => {
     expect(ignoredName('report.pdf')).toBe(false);
   });
 
+  it('drops a pending file if a folder takes its place while it settles', async () => {
+    const w = watcher();
+    w.add(dir, 'agent', 'Read it');
+    put('report');
+    await w.scan();
+    rmSync(join(dir, 'report'));
+    mkdirSync(join(dir, 'report'));
+    now += 5000;
+    await w.scan();
+    expect(started).toEqual([]);
+  });
+
+  it('treats ordinary object property names as real file names', async () => {
+    const w = watcher();
+    w.add(dir, 'agent', 'Read these');
+    for (const n of ['constructor', 'toString', '__proto__']) put(n);
+    await settle(w);
+    expect(started).toHaveLength(1);
+    expect(started[0].files.sort()).toEqual(['__proto__', 'constructor', 'toString']);
+  });
+
+  it('checks the next watch is still active after awaiting an earlier start', async () => {
+    const w = watcher();
+    w.add(dir, 'agent', 'First');
+    w.add(dir, 'other', 'Second');
+    put('new');
+    await w.scan();
+    now += 5000;
+    const scanning = w.scan();
+    w.remove(saved[1].id);
+    await scanning;
+    expect(started.map((s) => s.instructions)).toEqual(['First']);
+  });
+
+  it('does not send a second watch to a different account linked while the first was starting', async () => {
+    const w = watcher();
+    w.add(dir, 'agent', 'First');
+    w.add(dir, 'other', 'Second');
+    put('new');
+    await w.scan();
+    now += 5000;
+    const scanning = w.scan();
+    device = 'd2';
+    await scanning;
+    expect(started.map((s) => s.instructions)).toEqual(['First']);
+  });
+
   it('doesn’t take a renamed or rewritten file for a new one, but does take the same name after it was gone', async () => {
     put('notes.txt');
     put('scan.pdf');
