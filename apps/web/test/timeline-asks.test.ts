@@ -65,7 +65,7 @@ describe('a timeline with an ask in it', () => {
 
   it('shows the answers of agents asked in the background, and whom it waits for', () => {
     const wait = row('r1', 'tool', 'awaiting_agent', { name: 'task.agent_answers', title: 'Get the other agents’ answers', args: {}, waitsFor: ['a', 'b'], waitsOn: ['Claude', 'Scout'] });
-    expect(renderToString(createElement(Timeline, { events: [said('r1', 'Ask both'), wait], approvals: [], working: true })).replace(/<!-- -->/g, '')).toContain('Waiting for Claude and Scout’s answer…');
+    expect(renderToString(createElement(Timeline, { events: [said('r1', 'Ask both'), wait], approvals: [], working: true })).replace(/<!-- -->/g, '')).toContain('Waiting for Claude and Scout…');
   });
 
   it('marks the agents a message names, and shows another agent’s question as that agent’s', () => {

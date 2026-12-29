@@ -69,8 +69,17 @@ export const firstWords = (text: string) =>
     .trim()
     .slice(0, 300);
 
-function Said({ agent, id, text, open }: { agent: string; id?: string; text: string; open: boolean }) {
-  const face = useFace(agent, id);
+/** What one agent answered. `plain`: right under the question to it, which has its face and name already. */
+function Said({ agent, text, open, plain }: { agent: string; text: string; open: boolean; plain?: boolean }) {
+  const face = useFace(agent);
+  if (plain)
+    return open ? (
+      <div className="[&_.prose-wren]:text-[13.5px]!">
+        <Markdown>{text}</Markdown>
+      </div>
+    ) : (
+      <p className="line-clamp-2 text-[13px] leading-[1.55] text-text">{firstWords(text)}</p>
+    );
   return (
     <div className="flex items-start gap-2.5">
       <AgentAvatar icon={face?.icon} color={face?.color} size={22} still seed={face?.id ?? agent} className="mt-px shrink-0" />
@@ -78,7 +87,7 @@ function Said({ agent, id, text, open }: { agent: string; id?: string; text: str
         {open ? (
           <>
             <p className="text-[12.5px] font-medium text-text">{agent}</p>
-            <div className="mt-0.5 text-[13.5px] [&_.prose-wren]:text-[13.5px]">
+            <div className="mt-0.5 text-[13.5px] [&_.prose-wren]:text-[13.5px]!">
               <Markdown>{text}</Markdown>
             </div>
           </>
@@ -103,7 +112,7 @@ export interface AskStepData {
  * A question to another agent, or the answers to the ones asked in the background: who it went to, what was asked, and
  * the first words of what came back; opened, all of it.
  */
-export function AskStep({ name, d, status, statusMark }: { name: string; d: AskStepData; status: string; statusMark: ReactNode }) {
+export function AskStep({ name, d, status, statusMark, waitMark, live }: { name: string; d: AskStepData; status: string; statusMark: ReactNode; /** The mark of a step still waiting. */ waitMark: ReactNode; /** Its run is still going. */ live: boolean }) {
   const [open, setOpen] = useState(false);
   const detailsId = useId();
   const asking = name === 'task.ask_agent';
@@ -114,6 +123,8 @@ export function AskStep({ name, d, status, statusMark }: { name: string; d: AskS
   const { answers, rest } = answersIn(status === 'done' || status === 'error' ? d.result?.output ?? '' : '');
   const waiting = status === 'awaiting_agent';
   const background = asking && !!d.ask?.background;
+  // The step is done once the question is on its way; its answer isn't in until the agent that asked has it.
+  const underway = background && live && !d.ask?.collected;
   // Asked in the background, its result is only a note to the agent that asked.
   const note = background ? '' : rest;
   const child = d.ask && isSafeSegment(d.ask.sessionId) ? d.ask.sessionId : undefined;
@@ -122,9 +133,9 @@ export function AskStep({ name, d, status, statusMark }: { name: string; d: AskS
       <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} aria-controls={detailsId} className="block w-full px-3.5 py-2 text-left transition-colors hover:bg-surface-2 focus-visible:bg-surface-2">
         <span className="flex items-center gap-2.5">
           {asking ? (
-            <AgentAvatar icon={face?.icon} color={face?.color} size={22} mood={waiting ? 'working' : 'idle'} still={!waiting} seed={face?.id ?? who} className="-ml-[3px] shrink-0" />
+            <AgentAvatar icon={face?.icon} color={face?.color} size={22} mood={waiting || underway ? 'working' : 'idle'} still={!waiting && !underway} seed={face?.id ?? who} className="-ml-[3px] shrink-0" />
           ) : (
-            <MessagesSquare className="h-4 w-4 shrink-0 text-faint" aria-hidden />
+            <MessagesSquare className="mr-[3px] h-4 w-4 shrink-0 text-faint" aria-hidden />
           )}
           <span className="min-w-0 flex-1 truncate text-[13.5px] text-muted">
             {asking ? (
@@ -138,31 +149,31 @@ export function AskStep({ name, d, status, statusMark }: { name: string; d: AskS
               d.title
             )}
           </span>
-          {background && <span className="shrink-0 text-[11.5px] text-faint">In the background</span>}
-          {statusMark}
+          {background && !underway && <span className="hidden shrink-0 text-[11.5px] text-faint sm:inline">In the background</span>}
+          {underway ? waitMark : (!background || !!d.ask?.collected || status !== 'done') && statusMark}
           <ChevronRight className={cx('h-3.5 w-3.5 text-faint transition-transform duration-200', open && 'rotate-90')} aria-hidden />
         </span>
       </button>
       {!open && answers.length > 0 && (
-        <div className="space-y-1 pr-3.5 pb-2.5 pl-10">
+        <div className="space-y-1 pr-3.5 pb-2.5 pl-[43px]">
           {answers.map((a, i) => (
-            <Said key={i} agent={a.agent} text={a.text} open={false} />
+            <Said key={i} agent={a.agent} text={a.text} open={false} plain={asking} />
           ))}
         </div>
       )}
-      {!open && !answers.length && status === 'error' && note && <p className="line-clamp-2 pr-3.5 pb-2.5 pl-10 text-[13px] text-danger">{note}</p>}
+      {!open && !answers.length && status === 'error' && note && <p className="line-clamp-2 pr-3.5 pb-2.5 pl-[43px] text-[13px] text-danger">{note}</p>}
       {open && (
-        <div id={detailsId} className="fade-in space-y-3 border-t border-border bg-bg-subtle/60 py-3 pr-3.5 pl-10">
-          {asking && question && <p className="max-h-72 overflow-auto text-[13.5px] leading-relaxed [overflow-wrap:anywhere] whitespace-pre-wrap text-muted scrollbar-thin">{question}</p>}
+        <div id={detailsId} className="fade-in space-y-3 border-t border-border bg-bg-subtle/60 py-3 pr-3.5 pl-[43px]">
+          {asking && question && <p className="max-h-72 overflow-auto border-l-2 border-border-strong pl-3 text-[13px] leading-relaxed [overflow-wrap:anywhere] whitespace-pre-wrap text-muted scrollbar-thin">{question}</p>}
           {answers.map((a, i) => (
-            <Said key={i} agent={a.agent} text={a.text} open />
+            <Said key={i} agent={a.agent} text={a.text} open plain={asking} />
           ))}
           {note && <p className={cx('text-[13px] whitespace-pre-wrap', status === 'error' ? 'text-danger' : 'text-muted')}>{note}</p>}
         </div>
       )}
-      {asking && child && (waiting || open || status === 'unfinished') && (
-        <p className={cx('pr-3.5 pb-2.5 pl-10 text-[12.5px] text-muted', open && 'border-t border-border bg-bg-subtle/60 pt-2.5')}>
-          {waiting ? `${who} is working on the answer. ` : ''}
+      {asking && child && (waiting || underway || open || status === 'unfinished') && (
+        <p className={cx('pr-3.5 pb-2.5 pl-[43px] text-[12.5px] text-muted', open && 'border-t border-border bg-bg-subtle/60 pt-2.5')}>
+          {waiting || underway ? `${who} is working on the answer. ` : ''}
           <ChatLink id={child} className="font-medium text-text underline decoration-border-strong underline-offset-2 hover:decoration-text">
             Open {who}’s task
           </ChatLink>

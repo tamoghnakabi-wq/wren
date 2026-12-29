@@ -8,8 +8,8 @@ import { cx, OverPage } from '../ui';
 
 /**
  * The agents to name, while an @ is typed in a message box. The box keeps the focus and the keys (↑ ↓ choose, Enter
- * or Tab takes the marked one, Escape closes); this only shows them, above the text or, with no room there, under
- * the box `by`. `id` ties it to the box for screen readers: each choice is `<id>-<n>`.
+ * or Tab takes the marked one, Escape closes); this only shows them, above the box `by` or, with no
+ * room there, under it. `id` ties it to the box for screen readers: each choice is `<id>-<n>`.
  */
 export function MentionList({ id, agents, marked, offline, by, onMark, onPick }: { id: string; agents: Agent[]; marked: number; offline: (a: Agent) => string | undefined; by: RefObject<HTMLElement | null>; onMark: (n: number) => void; onPick: (a: Agent) => void }) {
   const box = useRef<HTMLDivElement>(null);
@@ -18,12 +18,12 @@ export function MentionList({ id, agents, marked, offline, by, onMark, onPick }:
     const at = by.current?.getBoundingClientRect();
     if (!el || !at) return;
     const gap = 8;
-    el.style.width = `${Math.min(320, at.width)}px`;
+    el.style.width = `${Math.min(320, at.width - gap * 2)}px`;
     const above = at.top - gap * 2;
     const under = window.innerHeight - at.bottom - gap * 2;
     const up = above >= Math.min(el.scrollHeight + 2, 200) || above >= under;
     el.style.maxHeight = `${Math.max(96, Math.min(304, up ? above : under))}px`;
-    el.style.left = `${Math.max(gap, Math.min(at.left, window.innerWidth - el.offsetWidth - gap))}px`;
+    el.style.left = `${Math.max(gap, Math.min(at.left + gap, window.innerWidth - el.offsetWidth - gap))}px`;
     el.style.top = `${up ? at.top - 6 - el.offsetHeight : at.bottom + 6}px`;
     el.style.transformOrigin = `24px ${up ? '100%' : '0%'}`;
   };

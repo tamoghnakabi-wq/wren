@@ -185,6 +185,7 @@ export function Composer({
   // Bringing in another agent with @: the ones that can be named here, what's typed after an @, and who was named.
   const others = agents.filter((a) => a.id !== agent?.id);
   const listId = useId();
+  const frame = useRef<HTMLDivElement>(null);
   const [caret, setCaret] = useState<number | null>(null);
   const [marked, setMarked] = useState({ query: '', n: 0 });
   const [closedAt, setClosedAt] = useState<number | null>(null);
@@ -428,6 +429,7 @@ export function Composer({
 
   return (
     <div
+      ref={frame}
       className={cx(
         // What its buttons say goes by the box's own width: a chat window on a big screen is as narrow as a phone.
         '@container/box rounded-[22px] border bg-surface shadow-card transition-[border-color,box-shadow] duration-200 focus-within:border-border-strong focus-within:shadow-pop',
@@ -535,7 +537,7 @@ export function Composer({
         readOnly={holding}
         aria-busy={holding || undefined}
       />
-      {choices.length > 0 && <MentionList id={listId} agents={choices} marked={at} offline={away} by={ta} onMark={mark} onPick={nameAgent} />}
+      {choices.length > 0 && <MentionList id={listId} agents={choices} marked={at} offline={away} by={frame} onMark={mark} onPick={nameAgent} />}
       {agent && named.length > 0 && <NamedAgents agent={agent} named={named} away={away} />}
       <div className="mt-1 flex items-center gap-1.5">
         {!sessionId && onAgentChange && (
@@ -553,7 +555,7 @@ export function Composer({
               <>
                 {agent ? <AgentAvatar icon={agent.icon} color={agent.color} size={22} seed={agent.id} /> : null}
                 <span className={cx('max-w-[140px] truncate', agent && (also ? 'hidden @xl/box:inline' : 'hidden @md/box:inline'))}>{agent?.name ?? 'Choose agent'}</span>
-                <ChevronDown className={cx('h-3.5 w-3.5 text-faint transition-transform', open && 'rotate-180')} aria-hidden />
+                <ChevronDown className={cx('h-3.5 w-3.5 text-faint transition-transform', agent && 'hidden @md/box:block', open && 'rotate-180')} aria-hidden />
               </>
             )}
           </AgentPicker>

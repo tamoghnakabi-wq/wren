@@ -176,13 +176,14 @@ function findRegenerateTarget(items: Item[]): { assistantId: string; seq: number
   return null;
 }
 
-/** The agents whose answers the task waits for, over all its steps. */
+/** What the task waits for from other agents, over all its steps: "Scout’s answer", "Scout and Penny". */
 export function waitedFor(steps: EventRow[]): string {
   const names = steps.flatMap((e) => {
     const d = e.data as unknown as ToolData;
     return d.waitsOn?.length ? d.waitsOn : [String(d.ask?.agent || d.args?.agent || 'another agent')];
   });
-  return nameList([...new Set(names)]);
+  const all = [...new Set(names)];
+  return all.length === 1 ? `${all[0]}’s answer` : nameList(all);
 }
 
 export function Timeline({ agents, onOpenChat, events, agent, engineLabel, approvals, changes, devices, working, waitingFor, stoppedRuns, endedRuns, cleaningRuns, onEditMessage, onRegenerate, retryId, onRetry, retrying }: { events: EventRow[]; agent?: { name: string; icon: string; color: string }; engineLabel?: string; approvals: Approval[]; working: boolean; /** The (offline) computer a queued task waits for. */ waitingFor?: string; stoppedRuns?: string[]; endedRuns?: string[]; /** Ended runs whose commands aren't confirmed stopped yet. */ cleaningRuns?: string[]; /** What ended runs changed on a computer. */ changes?: RunChanges[]; devices?: Device[]; onEditMessage?: (seq: number, text: string) => Promise<void>; onRegenerate?: (seq: number, text: string) => Promise<void>; /** The error that has the Retry button. */ retryId?: string; onRetry?: () => void; retrying?: boolean; /** The user's agents: the faces of those this one talks to. */ agents?: Agent[]; /** Opens another chat beside this one. */ onOpenChat?: (id: string) => void }) {
@@ -354,7 +355,7 @@ const elapsed = (s: number) =>
  * "Thinking…" with how long it has been since the agent's last step. Some models think for minutes between
  * steps without showing any of it (Grok Build at its default effort), which otherwise looks frozen.
  */
-function QuietFor({ at, thinking, asking }: { at?: string; thinking: boolean; /** The agents whose answers this one waits for. */ asking?: string }) {
+function QuietFor({ at, thinking, asking }: { at?: string; thinking: boolean; /** What it waits for from other agents. */ asking?: string }) {
   // The step's server time, or when this page saw it if that's earlier: a clock here running behind the
   // server's would otherwise show nothing. After a reload the server time still counts the whole wait.
   const [since] = useState(() => Math.min(Date.now(), Date.parse(at ?? '') || Date.now()));
@@ -367,7 +368,7 @@ function QuietFor({ at, thinking, asking }: { at?: string; thinking: boolean; /*
   return (
     <span className="flex min-w-0 flex-col gap-0.5">
       <span className="flex items-baseline gap-2">
-        <Shimmer className="text-sm">{thinking ? 'Thinking…' : asking ? `Waiting for ${asking}’s answer…` : 'Working…'}</Shimmer>
+        <Shimmer className="text-sm">{thinking ? 'Thinking…' : asking ? `Waiting for ${asking}…` : 'Working…'}</Shimmer>
         {secs >= 10 && (
           <span className="text-[12.5px] text-faint tabular-nums" aria-hidden>
             {elapsed(secs)}
@@ -766,7 +767,7 @@ function Step({ ev }: { ev: EventRow }) {
 
   if (status === 'awaiting_secret') return <SecretCard ev={ev} d={d} />;
 
-  if (d.name === 'task.ask_agent' || d.name === 'task.agent_answers') return <AskStep name={d.name} d={d} status={status} statusMark={<StepStatus status={status} />} />;
+  if (d.name === 'task.ask_agent' || d.name === 'task.agent_answers') return <AskStep name={d.name} d={d} status={status} statusMark={<StepStatus status={status} />} waitMark={<StepStatus status="awaiting_agent" />} live={!runEnded} />;
 
   return (
     <div className="border-b border-border last:border-0">
