@@ -32,6 +32,8 @@ interface TurnOutcome {
 
 const CODEX_EFFORTS = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh']);
 const SETUP_MS = 60_000;
+/** How long putting the conversation away may hold up the end of a turn (it takes well under a second). */
+const ARCHIVE_MS = 5_000;
 
 const IMAGE_EXT: Record<string, string> = {
   'image/png': '.png',
@@ -628,6 +630,11 @@ export async function runCodex(run: EngineRun, inFolders: (p: string) => boolean
 
     if (run.resumeId) {
       try {
+        // Codex refuses to go on with a conversation that is in its archive, where Wren puts it after each turn (below)
+        // and the user may have put it too. An error means it isn't there (or this Codex has no archive).
+        await request('thread/unarchive', { threadId: run.resumeId }, SETUP_MS).catch((e) => {
+          if (gone) throw e;
+        });
         const resumed = await request(
           'thread/resume',
           {
@@ -722,6 +729,8 @@ export async function runCodex(run: EngineRun, inFolders: (p: string) => boolean
     for (const ac of openRequests.values()) attempt(() => ac.abort());
     openRequests.clear();
     run.signal.removeEventListener('abort', onAbort);
+    // Codex's own apps list every conversation saved on this computer, Wren's too: keep Wren's out of their way.
+    if (threadId && !gone) await request('thread/archive', { threadId }, ARCHIVE_MS).catch(() => {});
     attempt(() => rl.close());
     attempt(() => proc.stdin.end());
     wrenMcp?.close();

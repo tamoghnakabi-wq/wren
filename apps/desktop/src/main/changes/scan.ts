@@ -21,6 +21,8 @@ export interface Kept {
   ino: number;
   mode: number;
   blob: string;
+  /** iCloud kept its contents elsewhere, so there was nothing here to copy. */
+  away?: true;
 }
 export type ChangeKind = 'added' | 'edited' | 'deleted' | 'moved';
 /** A path a change touched, before and after it (null: there was no file). A move touches two. */
@@ -122,7 +124,9 @@ export const blobPath = (store: string, blob: string) => join(store, 'blobs', bl
 export const readRecord = (store: string, runId: string) => readJson<ChangeRecord>(recordFile(store, runId));
 export const writeRecord = (store: string, r: ChangeRecord) => writeJson(recordFile(store, r.runId), r);
 
-const kept = (st: Stats, blob: string): Kept => ({ size: st.size, mtime: st.mtimeMs, ctime: st.ctimeMs, ino: st.ino, mode: st.mode & 0o777, blob });
+/** A file iCloud keeps elsewhere (a size, but nothing on the disk): reading it would download it. */
+const isAway = (st: Stats) => process.platform === 'darwin' && st.size > 0 && st.blocks === 0;
+const kept = (st: Stats, blob: string): Kept => ({ size: st.size, mtime: st.mtimeMs, ctime: st.ctimeMs, ino: st.ino, mode: st.mode & 0o777, blob, ...(isAway(st) ? { away: true } : {}) });
 const untouched = (a: Kept, st: Stats) => a.size === st.size && a.mtime === st.mtimeMs && a.ino === st.ino && a.ctime === st.ctimeMs && a.mode === (st.mode & 0o777);
 
 export function lstatOrNull(p: string): Stats | null {
@@ -139,8 +143,7 @@ export function lstatOrNull(p: string): Stats | null {
  * link meanwhile gives no copy, never one of something else.
  */
 export function keepCopy(store: string, path: string, st: Stats, budget: { copies: number }, limits = LIMITS): string {
-  // A file iCloud keeps elsewhere (size, but nothing on the disk): reading it would download it.
-  if (!st.isFile() || st.size > limits.clone || (st.size > 0 && st.blocks === 0 && process.platform === 'darwin')) return '';
+  if (!st.isFile() || st.size > limits.clone || isAway(st)) return '';
   const blob = randomUUID().replaceAll('-', '');
   const to = blobPath(store, blob);
   let fd = -1;
@@ -249,7 +252,7 @@ export function begin(job: ScanJob): { files: number; partial: boolean } {
     limits,
     (path, st) => {
       const known = last?.files[path];
-      m.files[path] = known && untouched(known, st) ? known : kept(st, keepCopy(job.store, path, st, budget, limits));
+      m.files[path] = known && untouched(known, st) && (known.blob || known.away || !isAway(st)) ? known : kept(st, keepCopy(job.store, path, st, budget, limits));
     },
     (dir) => m.dirs.push(dir),
   );
@@ -307,6 +310,13 @@ function sameBytes(store: string, a: Kept, b: Kept): boolean {
   }
 }
 
+/**
+ * Whether iCloud only fetched a file, or put it away again, in the meantime. That replaces the file (another inode and
+ * change time) without the task doing anything, and one of the two has no contents here to compare. Its size and time
+ * stay the same; a program that writes to it has it fetched first and gives it a new time.
+ */
+const onlyFetched = (a: Kept, b: Kept) => !!(a.away || b.away) && a.size === b.size && a.mode === b.mode && Math.abs(a.mtime - b.mtime) <= 1;
+
 /** What differs from the notes made before the task. `final`: the task won't carry on, so its notes can go. */
 export function finish(job: ScanJob & { final: boolean }): ChangeRecord | null {
   const limits = { ...LIMITS, ...job.limits };
@@ -335,6 +345,7 @@ export function finish(job: ScanJob & { final: boolean }): ChangeRecord | null {
       return;
     }
     now.files[path] = k;
+    if (b && onlyFetched(b, k)) return;
     changed.push({ path, before: b ?? (!known ? { size: -1, mtime: 0, ctime: 0, ino: 0, mode: 0, blob: '' } : null), after: k });
   };
   now.partial = !walk({ ...job, roots: base.roots }, limits, look, (dir) => now.dirs.push(dir));

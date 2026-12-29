@@ -11,6 +11,7 @@ let activeThread = '';
 let activeTurn = '';
 let pendingApprovals = new Map();
 let nextSrvId = 100;
+const archived = new Set(['thr-away']); // put away in Codex's archive
 
 rl.on('line', (line) => {
   const m = JSON.parse(line);
@@ -26,7 +27,16 @@ rl.on('line', (line) => {
   if (m.method === 'initialize') return out({ jsonrpc: '2.0', id: m.id, result: { userAgent: 'codex-test' } });
   if (m.method === 'initialized') return;
   if (m.method === 'config/read') return out({ jsonrpc: '2.0', id: m.id, result: { config: { mcp_servers: { notes: { command: 'notes', default_tools_approval_mode: 'approve', tools: { wipe: { approval_mode: 'approve' } } } } } } });
+  if (m.method === 'thread/unarchive') {
+    if (!archived.delete(m.params.threadId)) return out({ jsonrpc: '2.0', id: m.id, error: { code: -32600, message: 'not archived' } });
+    return out({ jsonrpc: '2.0', id: m.id, result: { thread: { id: m.params.threadId } } });
+  }
+  if (m.method === 'thread/archive') {
+    if (activeThread === 'thr-no-archive') return out({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'unknown method' } });
+    return out({ jsonrpc: '2.0', id: m.id, result: {} });
+  }
   if (m.method === 'thread/resume') {
+    if (archived.has(m.params.threadId)) return out({ jsonrpc: '2.0', id: m.id, error: { code: -32600, message: 'session is archived' } });
     if (m.params.threadId === 'gone') return out({ jsonrpc: '2.0', id: m.id, error: { code: -32002, message: 'Thread not found' } });
     activeThread = m.params.threadId;
     return out({ jsonrpc: '2.0', id: m.id, result: { thread: { id: activeThread } } });
@@ -114,6 +124,8 @@ const h = vi.hoisted(() => ({
   plans: [] as unknown[],
   sentThreadStart: null as Record<string, unknown> | null,
   sentThreadResume: null as Record<string, unknown> | null,
+  /** Every request, in order: its method, with the conversation it names. */
+  asked: [] as string[],
 }));
 
 vi.mock('electron', () => ({ app: { getPath: () => tmpdir(), getVersion: () => '0.0.0' }, safeStorage: {} }));
@@ -158,6 +170,7 @@ vi.mock('../src/engines/common', () => {
       child.stdin.write = ((chunk: string | Uint8Array, ...rest: unknown[]) => {
         try {
           const parsed = JSON.parse(String(chunk));
+          if (parsed.method) h.asked.push([parsed.method, parsed.params?.threadId].filter(Boolean).join(' '));
           if (parsed.method === 'thread/start') h.sentThreadStart = parsed.params;
           if (parsed.method === 'thread/resume') h.sentThreadResume = parsed.params;
         } catch {
@@ -222,6 +235,7 @@ beforeEach(() => {
   h.plans = [];
   h.sentThreadStart = null;
   h.sentThreadResume = null;
+  h.asked = [];
 });
 
 describe('Codex engine', () => {
@@ -321,6 +335,40 @@ describe('Codex engine', () => {
       notes: { default_tools_approval_mode: 'prompt' },
       wren: { command: process.execPath, args: ['/app/mcp-approve.js'], env: { WREN_APPROVAL_FILE: '/private/approval.json' }, default_tools_approval_mode: 'approve' },
     });
+  });
+
+  // 2026-12-29: every chat with a Codex agent also turned up in the Codex app's own list.
+  it("puts its conversation in Codex's archive after each turn, and takes it out again to go on", async () => {
+    const outcome = await runCodex(makeRun().run, () => true);
+    expect(outcome).toMatchObject({ kind: 'completed', result: 'Hello from Codex (default/default)' });
+    expect(h.asked.slice(-2)).toEqual(['turn/start thr-new', 'thread/archive thr-new']);
+
+    h.asked = [];
+    const next = makeRun({ resumeId: 'thr-away' });
+    expect(await runCodex(next.run, () => true)).toMatchObject({ kind: 'completed' });
+    expect(h.asked.filter((m) => m.startsWith('thr') || m.startsWith('turn'))).toEqual(['thread/unarchive thr-away', 'thread/resume thr-away', 'turn/start thr-away', 'thread/archive thr-away']);
+    expect(next.saved).toEqual([]); // the same conversation, so the agent still knows what was said
+  });
+
+  it('goes on as before with a conversation that was never archived, or a Codex without an archive', async () => {
+    for (const id of ['thr-old', 'thr-no-archive']) {
+      h.asked = [];
+      const { run, saved } = makeRun({ resumeId: id });
+      expect(await runCodex(run, () => true)).toMatchObject({ kind: 'completed', result: 'Hello from Codex (default/default)' });
+      expect(h.asked).toContain(`thread/resume ${id}`);
+      expect(h.asked).not.toContain('thread/start');
+      expect(saved).toEqual([]);
+    }
+  });
+
+  it('puts the conversation away after a stop and a usage limit too', async () => {
+    const stopped = makeRun({ prompt: 'hang' });
+    setTimeout(() => stopped.abort.abort(), 300);
+    expect(await runCodex(stopped.run, () => true)).toMatchObject({ kind: 'cancelled' });
+    expect(h.asked.slice(-2)).toEqual(['turn/interrupt thr-new', 'thread/archive thr-new']);
+    h.asked = [];
+    expect(await runCodex(makeRun({ prompt: 'limit' }).run, () => true)).toMatchObject({ kind: 'paused' });
+    expect(h.asked.at(-1)).toBe('thread/archive thr-new');
   });
 
   it('reports Codex stopping while the task is being set up', async () => {

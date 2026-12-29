@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -65,6 +65,61 @@ describe('what a task changed', () => {
     writeFileSync(at('a.txt'), 'two');
     utimesSync(at('a.txt'), atime, mtime);
     expect(kinds(finish({ ...job(), final: true }))).toEqual({ 'a.txt': 'edited' });
+  });
+
+  // 2026-12-29: a chat that only said "hi" showed "Changed 1 file" for a file iCloud had swapped for a new copy.
+  // A file with a size but nothing on the disk stands in for one iCloud keeps elsewhere.
+  describe.skipIf(process.platform !== 'darwin')('with a file iCloud keeps elsewhere', () => {
+    const time = new Date('2026-12-19T00:44:15Z');
+    const away = (p: string, size: number, when = time) => {
+      rmSync(at(p), { force: true });
+      writeFileSync(at(p), '');
+      truncateSync(at(p), size);
+      utimesSync(at(p), when, when);
+      expect(statSync(at(p))).toMatchObject({ size, blocks: 0 });
+    };
+    const here = (p: string, s: string, when = time) => {
+      put(`${p}.new`, s);
+      utimesSync(at(`${p}.new`), when, when);
+      renameSync(at(`${p}.new`), at(p)); // another inode, as iCloud does it
+    };
+
+    it('says nothing when iCloud only fetched it, swapped it or put it away', () => {
+      away('fetched', 183);
+      away('swapped', 183);
+      here('put-away', 'x'.repeat(183));
+      begin(job());
+      here('fetched', 'x'.repeat(183));
+      away('swapped', 183);
+      away('put-away', 183);
+      expect(finish({ ...job(), final: true })).toBeNull();
+    });
+
+    it('still lists it when it was written to, made or deleted', () => {
+      away('same-size', 183);
+      away('longer', 183);
+      away('gone', 183);
+      begin(job());
+      here('same-size', 'y'.repeat(183), new Date(time.getTime() + 60_000));
+      here('longer', 'y'.repeat(184));
+      rmSync(at('gone'));
+      here('made', 'new');
+      expect(kinds(finish({ ...job(), final: true }))).toEqual({ 'same-size': 'edited', longer: 'edited', gone: 'deleted', made: 'added' });
+    });
+
+    it('knows it from notes an older Wren made', () => {
+      away('a', 183);
+      begin(job());
+      const latest = join(store, 'latest.json');
+      const notes = JSON.parse(readFileSync(latest, 'utf8'));
+      delete notes.files[at('a')].away;
+      writeFileSync(latest, JSON.stringify(notes));
+      rmSync(join(store, 'runs', RUN), { recursive: true });
+      mkdirSync(join(store, 'blobs'), { recursive: true });
+      begin(job());
+      here('a', 'x'.repeat(183));
+      expect(finish({ ...job(), final: true })).toBeNull();
+    });
   });
 
   it('leaves out made-again folders, links, private places and a change of capitals', () => {
