@@ -3,6 +3,7 @@
 import { Check, FileText, MessagesSquare, RotateCcw, SquareTerminal } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { AgentCharacter } from '@/components/agent-character';
+import { Shimmer } from '@/components/shimmer';
 import { cx } from '@/lib/cx';
 import type { Mood } from '@/lib/characters';
 
@@ -100,7 +101,7 @@ export function AskExchange() {
             {reached('forge4') && <Row key={`${run}d`} icon={SquareTerminal} text="Added the expiry check and a 4th test" />}
             {waiting && (
               <li className="py-1.5 pl-[38px] text-[13px]">
-                <span className="text-shimmer font-medium">Waiting for Quill’s answer…</span>
+                <Shimmer>Waiting for Quill’s answer…</Shimmer>
               </li>
             )}
           </ol>

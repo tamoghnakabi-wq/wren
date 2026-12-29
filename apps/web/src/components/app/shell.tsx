@@ -10,7 +10,6 @@ import { useApp } from './provider';
 import { safeNext } from '@/lib/next-path';
 import { groupChats } from '@/lib/client/chat-groups';
 import { paneShortcut, togglePane, usePaneCollapsed } from '@/lib/client/layout';
-import { useOneClock } from '@/lib/client/one-clock';
 import { useInApp, useIsMac } from '@/lib/client/platform';
 import { ChatWindows, PutAway, SideChat } from './chat-windows';
 import { badge, NAV, SidebarContent, useInboxCount } from './sidebar';
@@ -170,7 +169,6 @@ export function Shell({ children }: { children: ReactNode }) {
   const inbox = useInboxCount();
   useSheetScroll(pathname);
   useScrollKeys();
-  useOneClock();
   const settings = useSettingsWindow();
   // ⌘1–⌘9: the chats as the sidebar lists them.
   const listed = useMemo(() => groupChats(active, recent, approvals).flatMap((g) => g.rows.map((x) => x.s.id)).slice(0, 9), [active, recent, approvals]);

@@ -9,6 +9,7 @@ import { AgentAvatar } from '../agent-avatar';
 import { Markdown } from '../markdown';
 import { api } from '@/lib/client/api';
 import { Button, cx, formatBytes, keepTabIn, OverPage, useToast } from '../ui';
+import { Shimmer } from '../shimmer';
 import { ApprovalCard } from './approval-card';
 import { ChangesCard } from './changes-card';
 import { PageCard } from './page-frame';
@@ -348,7 +349,7 @@ function QuietFor({ at, thinking, asking }: { at?: string; thinking: boolean; /*
   return (
     <span className="flex min-w-0 flex-col gap-0.5">
       <span className="flex items-baseline gap-2">
-        <span className="text-shimmer text-sm font-medium">{thinking ? 'Thinking…' : asking ? `Waiting for ${asking}’s answer…` : 'Working…'}</span>
+        <Shimmer className="text-sm">{thinking ? 'Thinking…' : asking ? `Waiting for ${asking}’s answer…` : 'Working…'}</Shimmer>
         {secs >= 10 && (
           <span className="text-[12.5px] text-faint tabular-nums" aria-hidden>
             {elapsed(secs)}
@@ -590,7 +591,7 @@ function AssistantTurn({ ev, tools, agent, approvals, thinkingEv, onRegenerate }
       <div className="min-w-0 flex-1 space-y-2.5">
         {showReasoning && (
           <div className="space-y-1">
-            {!text && <span className="text-shimmer block text-sm font-medium">Thinking…</span>}
+            {!text && <Shimmer className="text-sm">Thinking…</Shimmer>}
             <p className="line-clamp-2 text-[13px] text-faint italic">{thinking.slice(-220)}</p>
           </div>
         )}

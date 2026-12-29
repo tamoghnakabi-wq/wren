@@ -590,7 +590,7 @@
 }
 
 @theme inline {
-  --animate-spin: spin 0.96s steps(12) infinite;
+  --animate-spin: spin 0.9s linear infinite;
   --color-bubble: var(--bubble, var(--bg-subtle));
   --color-bg: var(--bg);
   --color-bg-subtle: var(--bg-subtle);
@@ -818,10 +818,10 @@
   border-top: 1px solid var(--border);
 }
 
-/* Whatever moves for as long as something runs (a spinner, a dot, "Working…", a placeholder, a character at work) moves in
-   steps, about ten a second, as the Mac's own spinner does. Smooth ones redraw the page 60 times a second: a few of them
-   kept most of a processor core busy for as long as the app was open. Every step lasts 80 ms or a multiple of it, so
-   that they fall together (lib/client/one-clock.ts). */
+/* Whatever moves for as long as something runs (a spinner, a dot, "Working…", a placeholder, a character at work) moves
+   by transform and opacity alone, on a layer of its own: the graphics chip slides a finished picture, smoothly, and the
+   page itself does nothing. Anything else (background-position, colours, sizes, a part of a drawing without will-change)
+   is drawn anew 60 times a second, and a few of those kept most of a processor core busy for as long as the app was open. */
 @keyframes wren-pulse {
   0%,
   100% {
@@ -834,26 +834,52 @@
   }
 }
 .animate-wren-pulse {
-  animation: wren-pulse 1.6s steps(5, jump-none) infinite;
+  animation: wren-pulse 1.6s ease-in-out infinite;
+  will-change: transform, opacity;
 }
 
-/* The highlight sweeps left to right (reading direction). The gradient is twice the text's width,
-   so a falling background-position moves it rightward. */
-@keyframes wren-shimmer {
-  0% {
-    background-position: 200% 0;
+/* A light sweeps over the words, left to right (components/shimmer.tsx). It's a window with soft edges that slides
+   over the text, holding the same words in a brighter colour, which slide back by as much: so the words stand still. */
+@keyframes wren-sweep {
+  from {
+    transform: translateX(-100%);
   }
-  100% {
-    background-position: -200% 0;
+  80%,
+  to {
+    transform: translateX(100%);
+  }
+}
+@keyframes wren-sweep-back {
+  from {
+    transform: translateX(100%);
+  }
+  80%,
+  to {
+    transform: translateX(-100%);
   }
 }
 .text-shimmer {
-  background: linear-gradient(90deg, var(--text-muted) 0%, var(--text-faint) 40%, var(--text) 50%, var(--text-faint) 60%, var(--text-muted) 100%);
-  background-size: 200% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation: wren-shimmer 2.4s steps(30) infinite;
+  position: relative;
+  display: inline-block;
+  color: var(--text-faint);
+}
+.text-shimmer > [data-text] {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  color: var(--text);
+  pointer-events: none;
+  -webkit-mask-image: linear-gradient(90deg, transparent 10%, #000 50%, transparent 90%);
+  mask-image: linear-gradient(90deg, transparent 10%, #000 50%, transparent 90%);
+  animation: wren-sweep 2.2s linear infinite;
+  will-change: transform;
+}
+.text-shimmer > [data-text]::after {
+  content: attr(data-text);
+  position: absolute;
+  inset: 0;
+  animation: wren-sweep-back 2.2s linear infinite;
+  will-change: transform;
 }
 
 @keyframes wren-in {
@@ -872,9 +898,12 @@
 
 @media (prefers-reduced-motion: reduce) {
   .animate-wren-pulse,
-  .text-shimmer,
   .animate-in {
     animation: none;
+  }
+  .text-shimmer > [data-text],
+  .skeleton::after {
+    display: none;
   }
 }
 
@@ -886,9 +915,17 @@
 
 /* Loading placeholders */
 .skeleton {
-  background: linear-gradient(90deg, var(--bg-subtle) 0%, var(--border) 50%, var(--bg-subtle) 100%);
-  background-size: 200% 100%;
-  animation: wren-shimmer 1.6s steps(10) infinite;
+  position: relative;
+  overflow: hidden;
+  background: var(--bg-subtle);
+}
+.skeleton::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, var(--border), transparent);
+  animation: wren-sweep 1.6s ease-in-out infinite;
+  will-change: transform;
 }
 
 /* Small entrances: menus/popovers, dialogs, toasts, the mobile drawer */
@@ -1157,7 +1194,7 @@ dialog[open].dialog-in::backdrop {
 }
 
 /* A character at rest holds its pose: it looks up when its row or button is pointed at (.wc-rest), and a big one breathes
-   and blinks every few seconds (.wc-live). One at work types in steps (.wc-busy). */
+   and blinks every few seconds (.wc-live). One at work types (.wc-busy). */
 @media (hover: hover) {
   :is(a, button, .wc-host):hover .wc-rest .wc-body {
     animation: wc-perk 0.7s ease-in-out 1;
@@ -1176,13 +1213,17 @@ dialog[open].dialog-in::backdrop {
   animation: wc-flick 0.9s 0.5s ease-in-out 1;
 }
 .wc-busy .wc-body {
-  animation: wc-bob 0.64s steps(2, jump-none) infinite;
+  animation: wc-bob 0.64s var(--wc-d, 0s) ease-in-out infinite;
 }
 .wc-busy .wc-limb-l {
-  animation: wc-type-l 0.64s steps(2, jump-none) infinite;
+  animation: wc-type-l 0.64s var(--wc-d, 0s) ease-in-out infinite;
 }
 .wc-busy .wc-limb-r {
-  animation: wc-type-r 0.64s -0.32s steps(2, jump-none) infinite;
+  animation: wc-type-r 0.64s ease-in-out infinite;
+  animation-delay: calc(var(--wc-d, 0s) - 0.32s);
+}
+.wc-busy :is(.wc-body, .wc-limb) {
+  will-change: transform;
 }
 
 /* ambient motions share a per-character offset (--wc-d) so lists don't move in sync */

@@ -94,10 +94,9 @@ function setMore(open: boolean) {
 function StateDot({ state }: { state: ActiveState }) {
   const label = { needs: 'Needs you', working: 'Working', queued: 'Waiting to start', paused: 'Paused' }[state];
   return (
-    <span className="relative flex h-2 w-2 shrink-0" title={label}>
+    <span className="flex h-2 w-2 shrink-0" title={label}>
       <span className="sr-only">{label}</span>
-      {state === 'working' && <span aria-hidden className="absolute inset-0 animate-wren-pulse rounded-full bg-success" />}
-      <span aria-hidden className={cx('relative h-2 w-2 rounded-full', state === 'needs' ? 'bg-lamp' : state === 'working' ? 'bg-success' : 'border-[1.5px] border-faint')} />
+      <span aria-hidden className={cx('h-2 w-2 rounded-full', state === 'needs' ? 'bg-lamp' : state === 'working' ? 'animate-wren-pulse bg-success' : 'border-[1.5px] border-faint')} />
     </span>
   );
 }
