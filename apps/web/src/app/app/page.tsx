@@ -199,7 +199,7 @@ function Suggestions({ agent, github }: { agent: Agent; github: boolean }) {
   }, []);
   const hidden = useSyncExternalStore(subscribeHide, readHidden, () => true);
   const mounted = useSyncExternalStore(subscribeHide, () => true, () => false);
-  const memories = useLive<{ id: string }>({ table: 'agent_memories', select: 'id', eq: { agent_id: agent.id, user_id: userId }, limit: 1, enabled: !hidden });
+  const memories = useLive<{ id: string }>({ table: 'agent_memories', select: 'id', eq: { agent_id: agent.id, user_id: userId }, limit: 1, realtimeFilter: { column: 'agent_id', value: agent.id }, enabled: !hidden });
   const goals = useLive<{ id: string }>({ table: 'goals', select: 'id', eq: { user_id: userId }, limit: 1, enabled: !hidden });
   if (!mounted) return null;
   if (hidden) {

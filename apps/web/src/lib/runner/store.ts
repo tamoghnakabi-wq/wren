@@ -253,7 +253,11 @@ export class DbRunStore implements RunStore {
         // The Memory tab locks this same row. Count only after a concurrent saver has committed.
         const [agent] = await tx`select id from public.agents where id = ${this.r.agentId} and user_id = ${this.r.userId}
           and archived_at is null and ${this.holds(sql)} for no key update`;
-        if (!agent) throw new LeaseLostError();
+        if (!agent) {
+          // Removed while this task still holds its lease: said as it is, so the run can end instead of being left leased.
+          const [held] = await tx`select 1 where ${this.holds(sql)}`;
+          throw held ? new HttpError(404, 'This agent was removed.', 'not_found') : new LeaseLostError();
+        }
         const memories = await tx`select id, content from public.agent_memories where agent_id = ${this.r.agentId}`;
         const existing = memories.find((m) => m.content.replace(/\s+/g, ' ').trim().toLowerCase() === key);
         if (!existing && memories.length >= 200) throw new Error('This agent already has 200 memories (the limit). Ask the user to remove some first.');

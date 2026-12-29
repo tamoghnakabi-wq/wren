@@ -22,8 +22,11 @@ export interface LiveOptions {
   order?: { column: string; ascending?: boolean };
   limit?: number;
   pk?: string;
-  /** Realtime filter column (one equality, Supabase limitation). */
-  realtimeFilter?: { column: string; value: string };
+  /**
+   * Realtime filter column (one equality, Supabase limitation); 'mine' is the owner's rows. Deletions come only
+   * through a filter on a column of the table's replica identity (migration 0020), never one that can be null.
+   */
+  realtimeFilter?: { column: string; value: string } | 'mine';
   enabled?: boolean;
   /**
    * Rows stay until they are deleted (the limit applies to each load, not to what is kept), and a reload
@@ -274,11 +277,12 @@ export function useLive<T extends object = any>(o: LiveOptions, onDelete?: (id: 
       const { data } = await sb.auth.getSession();
       if (data.session) await sb.realtime.setAuth(data.session.access_token);
       if (stale()) return;
+      const only = opts.realtimeFilter === 'mine' ? data.session && { column: 'user_id', value: data.session.user.id } : opts.realtimeFilter;
       channel = sb
         .channel(`live:${opts.table}:${Math.random().toString(36).slice(2)}`)
         .on(
           'postgres_changes',
-          { event: '*', schema: 'public', table: opts.table, ...(opts.realtimeFilter ? { filter: `${opts.realtimeFilter.column}=eq.${opts.realtimeFilter.value}` } : {}) },
+          { event: '*', schema: 'public', table: opts.table, ...(only ? { filter: `${only.column}=eq.${only.value}` } : {}) },
           (payload) => {
             if (stale()) return;
             const gone = payload.eventType === 'DELETE';

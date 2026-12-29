@@ -46,6 +46,8 @@ const state = {
   queries: [] as string[],
   finished: [] as { kind: string }[],
   kicked: 0,
+  /** Hand-overs the database refuses (a Pause was asked for). */
+  refused: 0,
 };
 const runRow = { id: RUN, agent_id: AGENT, user_id: 'user-1', session_id: 'session-1', model: { source: 'openai', model: 'test' }, step: 0, max_steps: 50, crash_count: 0, retry_count: 0 };
 const agentRow = { id: AGENT, name: 'Agent', instructions: '', tools: {}, autonomy: 'autonomous', archived_at: null };
@@ -55,6 +57,7 @@ vi.mock('../src/lib/db', () => ({
     state.queries.push(text);
     if (text.startsWith('select s.id') && text.includes('from public.sessions')) return Promise.resolve([{ id: runRow.session_id, agent_id: AGENT }]);
     if (text.startsWith('update public.runs set lease_id') && text.includes('returning *')) return Promise.resolve([runRow]);
+    if (text.startsWith('update public.runs set step = greatest')) return Promise.resolve(state.refused-- > 0 ? [] : [{ id: RUN }]);
     if (text.includes('from public.agents')) return Promise.resolve([agentRow]);
     if (text.includes('from public.profiles')) return Promise.resolve([{ email: 'user@example.test' }]);
     if (text.includes('from public.runs where id = ? and lease_id = ?')) return Promise.resolve(state.leaseHeld ? [{ x: 1 }] : []);
@@ -143,7 +146,7 @@ vi.mock('../src/lib/env', () => ({ env: {} }));
 vi.mock('../src/lib/mcp', () => ({ callMcp: async () => ({ output: '' }), mcpNamespace: (id: string) => `mcp_${id}`, mcpToolSpecs: () => [] }));
 vi.mock('@wren/core/net', () => ({ fetchReadable: async () => ({ output: '', status: 200 }) }));
 
-const { runTick } = await import('../src/lib/runner/tick');
+const { deferCloudRun, runTick } = await import('../src/lib/runner/tick');
 
 const readCall = async (): Promise<ModelTurn> => ({
   text: '',
@@ -170,7 +173,7 @@ const within = <T>(p: Promise<T>, ms = 2000) => Promise.race([p, new Promise<'st
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   box.opened = [];
-  Object.assign(state, { leaseHeld: true, cancel: false, queries: [], finished: [], kicked: 0 });
+  Object.assign(state, { leaseHeld: true, cancel: false, queries: [], finished: [], kicked: 0, refused: 0 });
   state.events = [{ id: 'e0', seq: 0, runId: RUN, type: 'message', status: 'done', data: { role: 'user', text: 'Read slow.log' } }];
   model.signals = [];
 });
@@ -253,5 +256,24 @@ describe("a cloud tick's signal (W-191)", () => {
     await vi.advanceTimersByTimeAsync(10_000);
     expect(state.queries.length).toBe(looks);
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('handing a cloud run on', () => {
+  const next = { steps: 1, retries: 0, crashes: 0, wakeMs: 0 };
+
+  it('tries again when the Pause that refused it was taken back meanwhile, instead of keeping the lease', async () => {
+    state.refused = 1;
+    expect(await deferCloudRun(RUN, 'lease', next)).toBe('yield');
+    expect(state.refused).toBe(-1); // the refused one and the one that went through
+  });
+
+  it('gives up after that, and at once when the lease is gone', async () => {
+    state.refused = 5;
+    expect(await deferCloudRun(RUN, 'lease', next)).toBe('lease-lost');
+    expect(state.refused).toBe(3);
+    state.leaseHeld = false;
+    expect(await deferCloudRun(RUN, 'lease', next)).toBe('lease-lost');
+    expect(state.refused).toBe(2);
   });
 });

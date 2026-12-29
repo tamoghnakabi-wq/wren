@@ -55,7 +55,7 @@ export async function claimCloudRun(runId: string, lease: string) {
 
 /** Hand a tick off only while we still own it and no one has pressed Stop or Pause.
  * On a late request we keep the lease and finish it now, before a potentially long retry. */
-export async function deferCloudRun(runId: string, lease: string, next: { steps: number; crashes: number; retries: number; wakeMs: number }) {
+export async function deferCloudRun(runId: string, lease: string, next: { steps: number; crashes: number; retries: number; wakeMs: number }, again = false): Promise<'yield' | 'cancelled' | 'paused' | 'lease-lost'> {
   const sql = db();
   const [handed] = await sql`update public.runs
     set step = greatest(step, ${next.steps}), lease_id = null, lease_until = null,
@@ -65,7 +65,8 @@ export async function deferCloudRun(runId: string, lease: string, next: { steps:
   const [pending] = await sql`select cancel_requested, pause_requested from public.runs where id = ${runId} and lease_id = ${lease}`;
   if (pending?.cancel_requested) return 'cancelled';
   if (pending?.pause_requested) return 'paused';
-  return 'lease-lost';
+  // Still this worker's: the Pause that refused the hand-over was taken back in between, so hand it over now.
+  return pending && !again ? deferCloudRun(runId, lease, next, true) : 'lease-lost';
 }
 
 export async function runTick(runId: string): Promise<string> {

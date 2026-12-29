@@ -3,7 +3,7 @@ import { signOutHere, watchAccount } from '../src/components/app/sign-out';
 
 type AuthChange = (event: string, session: { user: { id: string } } | null) => void;
 const { auth, forget, replace, unsubscribe } = vi.hoisted(() => ({
-  auth: { onAuthStateChange: vi.fn(), signOut: vi.fn() },
+  auth: { onAuthStateChange: vi.fn(), signOut: vi.fn(), getSession: vi.fn() },
   forget: vi.fn(),
   replace: vi.fn(),
   unsubscribe: vi.fn(),
@@ -38,6 +38,29 @@ describe('sign out of this browser', () => {
     expect(leave).toHaveBeenCalledTimes(2);
     stop();
     expect(unsubscribe).toHaveBeenCalledOnce();
+  });
+
+  it('stays when the sign-in only couldn’t be renewed just now, and leaves when there is none', async () => {
+    const later = () => new Promise((r) => setTimeout(r, 5));
+    const leave = vi.fn();
+    auth.getSession.mockResolvedValue({ data: { session: null }, error: { name: 'AuthRetryableFetchError' } });
+    watchAccount('me', leave);
+    change('INITIAL_SESSION', null);
+    await later();
+    expect(leave).not.toHaveBeenCalled();
+    expect(replace).not.toHaveBeenCalled();
+
+    auth.getSession.mockResolvedValue({ data: { session: null }, error: null });
+    const stop = watchAccount('me', leave);
+    change('INITIAL_SESSION', null);
+    await later();
+    expect(replace.mock.calls).toEqual([['/login']]);
+
+    // Nor once the page has gone.
+    change('INITIAL_SESSION', null);
+    stop();
+    await later();
+    expect(leave).toHaveBeenCalledOnce();
   });
 
   it('ends only the current session and honors the initiating tab’s redirect', async () => {

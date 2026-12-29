@@ -2,9 +2,11 @@
 
 Wren is a personal AI agent platform (Dots / Grok-Bot style). Agents do real work on their own cloud computer (a Vercel Sandbox VM) or on the user's Mac/PC (desktop app). The user starts tasks from any device, watches each step live, approves sensitive actions and gets the results.
 
-**Newest: Settings floats over the frosted app and the left bar glides, live on the web 2026-12-27 (the commit after `68c6db3`; no migration, no desktop release).** The user: "make the settings window floating too so it feels premium", "the left bar should glide smoothly instead of at once", "when the settings window is open the background should have that glassy look" (their reference: T3 Code), then "Put it live". What it is and its rules: “Settings window and gliding bar” under Architecture.
+**Newest: Codex's reliability pull request (tamoghnakabi-wq/wren#3, branch `codex/wren-reliability-audit`), reviewed and corrected by Claude on 2026-12-29.** What it does and what the review changed: “Reliability pull request of 2026-12-29” under Audit history. **It has a migration, 0020 = `wren_0022_realtime_deletions` in production: apply that first, then merge** (the code on `main` before it works with the migration too; the new code without it only misses deletions made elsewhere, and a one-off schedule that has started stays in an open list until the page is opened again). Its desktop fixes reach users only with a desktop release (0.1.70), which nobody has asked for yet.
 
-**Everything is live. Newest desktop: 0.1.69, published 2026-12-27 20:50 Melbourne (tag `v0.1.69`, web on `ac0435a`, no migration): the new look and a speed pass.** Next desktop version: 0.1.70; next migration: 0020 = `wren_0022_…`. The user: "make a big upgrade of wren's ui… chats will be sides, floating windows… premium and polished… the left side… a bit of transparent feel", then "also find ways to make the app overall faster". What it is and its rules: “Glass look and speed pass” under Architecture.
+**Before it: Settings floats over the frosted app and the left bar glides, live on the web 2026-12-27 (the commit after `68c6db3`; no migration, no desktop release).** The user: "make the settings window floating too so it feels premium", "the left bar should glide smoothly instead of at once", "when the settings window is open the background should have that glassy look" (their reference: T3 Code), then "Put it live". What it is and its rules: “Settings window and gliding bar” under Architecture.
+
+**Everything is live. Newest desktop: 0.1.69, published 2026-12-27 20:50 Melbourne (tag `v0.1.69`, web on `ac0435a`, no migration): the new look and a speed pass.** Next desktop version: 0.1.70; next migration: 0021 = `wren_0023_…`. The user: "make a big upgrade of wren's ui… chats will be sides, floating windows… premium and polished… the left side… a bit of transparent feel", then "also find ways to make the app overall faster". What it is and its rules: “Glass look and speed pass” under Architecture.
 - The Mac files were built on this Mac (“Releasing from this Mac”). Run 52089652516 built the Windows installer and was then cancelled (a Mac runner had just picked the job up); don't re-run it, it would upload over the published files.
 - The user said “Put it all live” on 2026-12-27. Web first, then the app: the see-through Mac window needs both, and either one alone looks right too.
 - **Reviewed 2026-12-27 by an independent Opus 5.6 agent** (the user asked for one), in three rounds: 12 findings, then 9, then 5 small ones, all fixed (the last 5 after its final round, checked here only). Its verdict: fit to go live. No leak between users found.
@@ -64,7 +66,7 @@ apps/desktop      wren-desktop 0.1.67: Electron 44 (44.12.2)
   src/engines/        claude-code.ts, grok-build.ts, common.ts (spawn, TimelineWriter, approval bridge), grok-hook.ts, mcp-approve.ts,
                       bridge-client.ts (how those two helpers reach the bridge, and every wait's length)
   scripts/            build.mjs (esbuild -> dist-electron), package.mjs (electron-builder), ui-smoke.mjs
-supabase/migrations   0000…0019 (production names: see Deploy and release)
+supabase/migrations   0000…0020 (production names: see Deploy and release)
 releases/vX.Y.Z.md    release notes used by the release workflow
 scripts/              gen-icons.mjs, release-manifest.mjs (signs wren-update.json)
 .github/workflows/desktop.yml   desktop build + release on `v*` tags
@@ -448,6 +450,21 @@ How each part works:
 
 ## Audit history (all fixed; details in commit messages)
 
+### Reliability pull request of 2026-12-29 (web + core + desktop, migration 0020)
+By Codex (`b41502b`), reviewed by Claude. What it is:
+- **A follow-up is never lost.** Every answer records the newest message it had read (`consumedSeq`); a run that would finish with a newer one unread goes back to the queue instead. A message to a run that is stopping gets 409 `task_stopping` and stays in the box.
+- **A one-off schedule starts once.** `startTask` claims it in the task's own transaction by its `updated_at` (`scheduleRevision`), so the cron and “Run now” can't both start it, and an edit made meanwhile wins (409 `schedule_changed`).
+- **Open pages stay right:** changes that arrive during a load are replayed on its answer (`lib/client/live-rows.ts`), a limited list refills after a removal, deletions arrive (migration 0020), and drafts remember their agent.
+- Signing out ends this browser's session only and its other tabs follow (`components/app/sign-out.ts`). Undo restores a file's permissions. Memories: one 200 limit across parallel runs, no doubles.
+
+What the review changed:
+- **Security: migration 0020 used `replica identity full`.** Realtime doesn't apply row level security to deletions and matches a listener's filter against the old row, so any signed-in account could ask, with filters such as `prompt=match.…`, what another account's deleted rows said (shown with two local accounts). It also logged a message's whole old text for every update while it streams. Now the identity is a unique index on `id` plus the one or two NOT NULL columns that lists filter on; `test/live-deletions.db.test.ts` checks that no published table goes back to whole rows and that every list filters on a column of its table's identity. **A new live list: filter on such a column** (or `realtimeFilter: 'mine'`), never one that can be null.
+- `memory.add` for an agent removed meanwhile reported a lost lease, which left the run held for minutes: now 404 `not_found`.
+- `deferCloudRun` could say `lease-lost` while holding the lease, when the Pause that refused it was taken back at once: it tries once more.
+- `watchAccount` sent a signed-in user to the sign-in page when their sign-in couldn't be renewed as the page loaded (no network just then). It leaves only when there is no session and no error.
+
+Checked 2026-12-29: types, lint, core 202, desktop 405, web 437 with the database; a production build with headless Chrome (deletions on eight pages, follow-ups, edit, compare, one-off schedule, drafts, Settings at phone width, sign-out across tabs and browsers); `qa/mfa-ui.mjs` 29/29, `qa/mfa-e2e.mjs` 83/83; the dev desktop app (task, Undo, Redo, late follow-up). Not checked: Windows, a real phone.
+
 ### Bug hunt of 2026-12-25 (web + core, and two desktop files that need a desktop release after 0.1.66)
 The user asked for good feature ideas and "fix any bugs u find". Found by reading, then by using the app on localhost. No migration.
 - **Hand-offs** (`handoff.ts` `continuedTranscript`, core `handoffInContext`): editing a message in a carried-on task, or carrying it on again, dropped the conversation it had been given.
@@ -802,7 +819,7 @@ Other shipped work:
 ```bash
 npm install
 npm run typecheck                      # core + web + desktop
-npm test                               # core 176 (+10 real-Chrome skipped), desktop 361 (+1 real-Chrome skipped), web 296 (+32 skipped: the database tests need WREN_TEST_DB)
+npm test                               # core 192 (+10 real-Chrome skipped), desktop 405 (+1 real-Chrome skipped), web 437 with WREN_TEST_DB (without it the database tests are skipped)
 node qa/mfa-e2e.mjs                    # MFA bypass checks against the local stack (83; needs `npm run dev`; pauses the local mail container briefly)
 node qa/mfa-ui.mjs                     # MFA in the real UI, headless Chrome (28)
 node qa/upload-e2e.mjs                 # large uploads against the local stack and the real file store (19; makes and removes two throwaway accounts)

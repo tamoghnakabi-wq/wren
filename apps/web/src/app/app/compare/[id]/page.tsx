@@ -30,7 +30,7 @@ export default function ComparePage() {
   const toast = useToast();
   const confirm = useConfirm();
   const { agentById } = useApp();
-  const tasks = useLive<Session>({ table: 'sessions', eq: { compare_id: id }, order: { column: 'created_at', ascending: true }, realtimeFilter: { column: 'compare_id', value: id } });
+  const tasks = useLive<Session>({ table: 'sessions', eq: { compare_id: id }, order: { column: 'created_at', ascending: true }, realtimeFilter: 'mine' });
   const [shown, setShown] = useState(0);
   const [keeping, setKeeping] = useState<string | null>(null);
   const both = tasks.rows;

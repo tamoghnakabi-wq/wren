@@ -130,6 +130,13 @@ describe.skipIf(!local)('secrets, hand-offs and tasks for later (database)', () 
     expect((await sql`select count(*)::int as n from public.agent_memories where agent_id = ${claude}`)[0].n).toBe(200);
     await sql`update public.runs set lease_id = null where id = ${a.runId}`;
     await expect(a.store.memory.add('C')).rejects.toMatchObject({ code: 'lease_lost' });
+    // An agent removed meanwhile isn't a lost lease: the task still has to end itself.
+    await sql`update public.agents set archived_at = now() where id = ${claude}`;
+    try {
+      await expect(b.store.memory.add('C')).rejects.toMatchObject({ status: 404 });
+    } finally {
+      await sql`update public.agents set archived_at = null where id = ${claude}`;
+    }
   });
 
   it('a saved secret wakes the run, stays encrypted and is blanked out of what the task saves', async () => {
