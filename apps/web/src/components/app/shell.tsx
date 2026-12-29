@@ -24,6 +24,7 @@ import { usePageName } from '@/lib/client/page-name';
 import { notifySettingsLocation } from '@/lib/client/settings-sections';
 import { useBarColour } from '@/lib/client/look';
 import { closeSettings, openSettings } from '@/lib/client/settings-window';
+import { keepTitle } from '@/lib/client/title';
 
 /**
  * On the desktop layout the sheet scrolls, not the window, so what the browser does for a window is done here: a new
@@ -221,15 +222,7 @@ export function Shell({ children }: { children: ReactNode }) {
       const nav = NAV.find((n) => (n.exact ? pathname === n.href : pathname.startsWith(n.href)));
       label = nav && nav.href !== '/app' ? nav.label : '';
     }
-    const title = label ? `${prefix}${label} · Wren` : `${prefix}Wren`;
-    const apply = () => {
-      if (document.title !== title) document.title = title;
-    };
-    apply();
-    // Next puts the layout's own title ("App · Wren") in a moment after a page opens: ours goes back over it.
-    const watch = new MutationObserver(apply);
-    watch.observe(document.head, { childList: true, subtree: true, characterData: true });
-    return () => watch.disconnect();
+    return keepTitle(label ? `${prefix}${label} · Wren` : `${prefix}Wren`);
   }, [pathname, named, inbox, active, recent, agents]);
 
   // A file dropped beside a message box would open in this tab, in place of Wren: nothing happens instead.
