@@ -2,14 +2,19 @@ import { z } from 'zod';
 import { requireUser } from '@/lib/auth';
 import { db } from '@/lib/db';
 import { body, json, notFound, route, uuid } from '@/lib/http';
-import { taskTx } from '@/lib/runs';
+import { setTaskModel, taskTx } from '@/lib/runs';
+import { TaskModelSchema } from '@/lib/agents';
 
 type Ctx = { params: Promise<{ id: string }> };
 
 export const PATCH = route<Ctx>(async (req, ctx) => {
   const user = await requireUser(req);
   const id = uuid.parse((await ctx.params).id);
-  const b = await body(req, z.object({ title: z.string().trim().min(1).max(120).optional(), archived: z.boolean().optional() }));
+  const b = await body(req, z.object({ title: z.string().trim().min(1).max(120).optional(), archived: z.boolean().optional(), model: TaskModelSchema.nullable().optional() }));
+  if (b.model !== undefined) {
+    const model = await setTaskModel(user.id, id, b.model);
+    if (b.title === undefined && b.archived === undefined) return json({ id, model });
+  }
   const sql = db();
   const [s] = await sql`
     update public.sessions set

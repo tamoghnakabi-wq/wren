@@ -1,4 +1,5 @@
 import type { AgentTools, ModelRef, PlanItem, Risk } from '@wren/core/types';
+import type { TaskModel } from '../task-model';
 
 export interface Profile {
   id: string;
@@ -64,6 +65,8 @@ export interface Session {
   handed_from?: string | null;
   /** The same task given to two agents: both have this id, and /app/compare/<id> shows them side by side. */
   compare_id?: string | null;
+  /** The model this task uses instead of its agent's (lib/task-model.ts). */
+  model?: TaskModel | null;
 }
 
 /** One file a task changed on a computer: no contents, which only that computer has. */

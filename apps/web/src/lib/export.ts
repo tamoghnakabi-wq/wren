@@ -25,7 +25,7 @@ export async function* exportJson(userId: string): AsyncGenerator<string> {
   yield field('morningSummaries', await sql`select day, since, data, created_at from public.digests where user_id = ${userId} order by day`);
   yield field('connections', await sql`select id, kind, provider, label, status, created_at from public.connections where user_id = ${userId} order by created_at`);
   yield field('computers', await sql`select id, name, platform, arch, app_version, last_seen_at, created_at, revoked_at from public.devices where user_id = ${userId} order by created_at`);
-  yield field('tasks', await sql`select id, agent_id, title, status, runtime, archived_at, parent_session_id, handed_from, compare_id, created_at, last_event_at from public.sessions where user_id = ${userId} order by created_at`);
+  yield field('tasks', await sql`select id, agent_id, title, status, runtime, archived_at, parent_session_id, handed_from, compare_id, model, created_at, last_event_at from public.sessions where user_id = ${userId} order by created_at`);
   yield field('approvals', await sql`select id, agent_id, session_id, tool, title, detail, risk, status, decided_at, decided_via, note, created_at from public.approvals where user_id = ${userId} order by created_at`);
   yield field('files', await sql`select id, agent_id, session_id, name, mime, size, kind, source, created_at from public.artifacts where user_id = ${userId} order by created_at`);
   yield field('fileChanges', await sql`select * from public.run_changes where user_id = ${userId} order by created_at`);

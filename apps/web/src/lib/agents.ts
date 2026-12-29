@@ -3,6 +3,9 @@ import { DESKTOP_ONLY_SOURCES, EFFORTS, type ModelRef } from '@wren/core';
 
 export const SOURCES = ['openai', 'chatgpt', 'anthropic', 'xai', 'gateway', 'platform', 'local', 'claude-code', 'codex', 'grok-build', 'opencode', 'test'] as const;
 
+/** A model chosen for one task (lib/task-model.ts). */
+export const TaskModelSchema = z.object({ source: z.enum(SOURCES), model: z.string().min(1).max(200), effort: z.enum(EFFORTS).optional() });
+
 export const AgentSchema = z.object({
   name: z.string().trim().min(1).max(60).optional(),
   icon: z.string().max(40).optional(),

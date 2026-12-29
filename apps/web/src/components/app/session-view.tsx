@@ -1005,6 +1005,7 @@ export function SessionView({ id, at = null, frame }: { id: string; /** A messag
                   agent={agent}
                   sessionId={id}
                   recall={lastAsked}
+                  taskModel={s.model}
                   compact
                   autoFocus={frame ? frame.takesCursor : 'desktop'}
                   working={working}

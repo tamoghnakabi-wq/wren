@@ -26,6 +26,7 @@ import { notifyUser, nudgeDevice } from './notify';
 import { SandboxHost } from './runner/sandbox-host';
 import { sourceInfo } from './client/sources';
 import { filesNote, messageText } from './files-note';
+import { choiceFor, sameModel, taskModel, type TaskModel } from './task-model';
 import { comparisonContext, pinnedAttachments, putBackSince, withPinned, type TaskAttachment } from './task-context';
 import { continuedTranscript, handoffTranscript } from './handoff';
 import { scrubForSession } from './task-secrets';
@@ -65,6 +66,8 @@ export interface StartTaskInput {
   compare?: { id: string; withAgent: string };
   /** The task's name, when its first words don't make a good one. */
   title?: string;
+  /** A new task's own model, chosen in the message box (lib/task-model.ts). */
+  model?: TaskModel;
 }
 
 /**
@@ -138,7 +141,7 @@ async function wakeQueued(runId: string) {
   await kickRun(runId).catch((e) => console.warn('Task queued, wake-up failed', (e as Error).message));
 }
 
-type ComparisonSide = Pick<StartTaskInput, 'userId' | 'agentId' | 'text' | 'attachments' | 'runtime' | 'deviceId'> & {
+type ComparisonSide = Pick<StartTaskInput, 'userId' | 'agentId' | 'text' | 'attachments' | 'runtime' | 'deviceId' | 'model'> & {
   compare: NonNullable<StartTaskInput['compare']>;
 };
 
@@ -192,12 +195,39 @@ async function runTarget(i: TaskLocation & { userId: string; parent?: AskParent 
   return { modelRef, runtime, device, deviceId };
 }
 
+/** What to keep as a task's own choice: nothing when it's what the agent uses anyway, so the task goes on following the agent. */
+function ownChoice(agent: ModelRef, wanted: unknown): TaskModel | null {
+  const c = choiceFor(agent, wanted);
+  return c && !sameModel(c, agent) ? c : null;
+}
+
+/**
+ * Choose the model and effort a task uses from its next message on (the message box); null follows the agent again.
+ * A run nothing is working on yet (queued, or paused at a usage limit) changes at once: switching to a model with
+ * room left and pressing Resume is the way out of a limit.
+ */
+export async function setTaskModel(userId: string, sessionId: string, wanted: TaskModel | null): Promise<TaskModel | null> {
+  return taskTx(async (tx) => {
+    const [s] = await tx`select s.id, a.model from public.sessions s join public.agents a on a.id = s.agent_id
+      where s.id = ${sessionId} and s.user_id = ${userId} and a.archived_at is null for no key update of s`;
+    if (!s) throw new HttpError(404, 'Task not found.', 'not_found');
+    const agent = s.model as ModelRef;
+    if (wanted && !choiceFor(agent, wanted)) throw new HttpError(409, 'This agent uses another provider now. Open the list again to see its models.', 'model_changed');
+    const own = ownChoice(agent, wanted);
+    await tx`update public.sessions set model = ${own ? tx.json(own as unknown as Json) : null} where id = ${sessionId}`;
+    await tx`update public.runs set model = ${tx.json(taskModel(agent, own) as unknown as Json)}
+      where session_id = ${sessionId} and status in ('queued', 'paused') and (lease_until is null or lease_until < now()) and model->>'source' = ${agent.source}`;
+    return own;
+  });
+}
+
 /** Prepare context outside the transaction. Only the returned insert takes locks. */
 async function prepareRun(i: StartTaskInput, { text, own, messageWith }: ReturnType<typeof taskMessage>) {
   const sql = db();
   const [agent] = await sql<RunAgent[]>`select id, model, runtime, device_id, name, memory_enabled, playbook from public.agents where id = ${i.agentId} and user_id = ${i.userId} and archived_at is null`;
   if (!agent) throw new HttpError(404, 'Agent not found.', 'not_found');
-  const { modelRef, runtime, device, deviceId } = await runTarget(i, agent);
+  const { modelRef: usual, runtime, device, deviceId } = await runTarget(i, agent);
+  const picked = i.sessionId ? undefined : ownChoice(usual, i.model);
   const [profile] = await sql`select timezone from public.profiles where id = ${i.userId}`;
   const memories = agent.memory_enabled ? await sql`select id, content from public.agent_memories where agent_id = ${agent.id} order by created_at` : [];
   // The goal this task is for: the new goal's (goalId), or the one whose task this message continues.
@@ -259,16 +289,18 @@ async function prepareRun(i: StartTaskInput, { text, own, messageWith }: ReturnT
       if (m >= MAX_ACTIVE_ASKS) throw new HttpError(429, `${m} agents are already answering other agents' questions. Wait for an answer, then ask again.`, 'ask_busy');
     }
     let sessionId = i.sessionId;
+    let modelRef = taskModel(usual, picked);
     if (sessionId) {
-      const [session] = await tx`select id from public.sessions where id = ${sessionId} and user_id = ${i.userId} and agent_id = ${agent.id} for no key update`;
+      const [session] = await tx`select id, model from public.sessions where id = ${sessionId} and user_id = ${i.userId} and agent_id = ${agent.id} for no key update`;
       if (!session) throw new HttpError(404, 'Task not found.', 'not_found');
+      modelRef = taskModel(usual, session.model);
       // Someone else started a run while we were preparing: join it instead.
       const [active] = await tx`select id from public.runs where session_id = ${sessionId} and status in ('queued', 'running', 'waiting', 'paused') limit 1`;
       if (active) return { sessionId, runId: null as string | null };
     } else {
       const title = (i.title?.trim() || text.split('\n')[0] || 'New task').slice(0, 80);
-      const [s] = await tx`insert into public.sessions (user_id, agent_id, title, status, runtime, device_id, parent_session_id, parent_run_id, parent_ask_key, handed_from, compare_id, created_at)
-        values (${i.userId}, ${agent.id}, ${title}, 'queued', ${runtime}, ${deviceId}, ${i.parent?.sessionId ?? null}, ${i.parent?.runId ?? null}, ${i.parent?.key ?? null}, ${i.handoff?.fromSessionId ?? null}, ${i.compare?.id ?? null}, clock_timestamp()) returning id`;
+      const [s] = await tx`insert into public.sessions (user_id, agent_id, title, status, runtime, device_id, parent_session_id, parent_run_id, parent_ask_key, handed_from, compare_id, model, created_at)
+        values (${i.userId}, ${agent.id}, ${title}, 'queued', ${runtime}, ${deviceId}, ${i.parent?.sessionId ?? null}, ${i.parent?.runId ?? null}, ${i.parent?.key ?? null}, ${i.handoff?.fromSessionId ?? null}, ${i.compare?.id ?? null}, ${picked ? tx.json(picked as unknown as Json) : null}, clock_timestamp()) returning id`;
       sessionId = s.id as string;
       if (i.goalId) await tx`update public.goals set session_id = ${sessionId} where id = ${i.goalId} and user_id = ${i.userId} and session_id is null`;
     }
@@ -312,13 +344,14 @@ export async function editSessionMessage(i: {
   regenerate?: boolean;
 }): Promise<{ sessionId: string; runId: string }> {
   const sql = db();
-  const [session] = await sql`select id, agent_id, title, runtime, device_id from public.sessions where id = ${i.sessionId} and user_id = ${i.userId}`;
+  const [session] = await sql`select id, agent_id, title, runtime, device_id, model from public.sessions where id = ${i.sessionId} and user_id = ${i.userId}`;
   if (!session) throw new HttpError(404, 'Task not found.', 'not_found');
   const [agent] = await sql<RunAgent[]>`select id, model, runtime, device_id, name, memory_enabled, playbook from public.agents where id = ${session.agent_id} and user_id = ${i.userId} and archived_at is null`;
   if (!agent) throw new HttpError(404, 'Agent not found.', 'not_found');
   const text = i.text.trim().slice(0, 20000);
 
-  const { modelRef, runtime, device, deviceId } = await runTarget({ userId: i.userId, runtime: session.runtime, deviceId: session.device_id }, agent);
+  const { modelRef: usual, runtime, device, deviceId } = await runTarget({ userId: i.userId, runtime: session.runtime, deviceId: session.device_id }, agent);
+  const modelRef = taskModel(usual, session.model);
 
   const [profile] = await sql`select timezone from public.profiles where id = ${i.userId}`;
   const memories = agent.memory_enabled ? await sql`select id, content from public.agent_memories where agent_id = ${agent.id} order by created_at` : [];
@@ -424,8 +457,8 @@ async function continueOrRestart(sessionId: string, userId: string, agentId: str
 /** Add a user message to the session's active run, resuming it if it was paused or waiting for this answer. */
 async function continueActiveRun(sessionId: string, userId: string, agentId: string, message: Record<string, unknown>, checkIn: boolean): Promise<JoinedRun | { orphan: string } | TaskLocation> {
   return taskTx(async (tx) => {
-    const [session] = await tx`select s.runtime, s.device_id, d.revoked_at from public.sessions s
-      left join public.devices d on d.id = s.device_id
+    const [session] = await tx`select s.runtime, s.device_id, s.model, a.model as agent_model, d.revoked_at from public.sessions s
+      join public.agents a on a.id = s.agent_id left join public.devices d on d.id = s.device_id
       where s.id = ${sessionId} and s.user_id = ${userId} and s.agent_id = ${agentId} for no key update of s`;
     if (!session) throw new HttpError(404, 'Task not found.', 'not_found');
     const [removed] = await tx`select 1 from public.sessions s join public.agents a on a.id = s.agent_id where s.id = ${sessionId} and a.archived_at is not null`;
@@ -452,6 +485,8 @@ async function continueActiveRun(sessionId: string, userId: string, agentId: str
     await tx`insert into public.events (user_id, session_id, run_id, type, status, data)
       values (${userId}, ${sessionId}, ${active.id}, 'message', 'done', ${tx.json(message as unknown as Json)})`;
     await tx`update public.sessions set last_event_at = now() where id = ${sessionId}`;
+    // A model chosen since this run began is used from this message on: the next turn reads the run again.
+    if (choiceFor(session.agent_model, session.model)) await tx`update public.runs set model = ${tx.json(taskModel(session.agent_model, session.model) as unknown as Json)} where id = ${active.id} and model->>'source' = ${session.agent_model.source}`;
     // Waiting out a plan's usage limit: sending now would only hit it again, so the message goes when the
     // task carries on (at the reset, or when the user presses Resume now).
     if (active.limited) return { runId: active.id as string, kick: false };

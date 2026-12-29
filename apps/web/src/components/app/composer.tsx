@@ -10,10 +10,13 @@ import { sourceInfo } from '@/lib/client/sources';
 import { putAside, readDrafts, STASH_EVENT, takeBack } from '@/lib/client/stash';
 import { giveBack, keepUnsent, MAX_FILES, mergeUnsent, onGiveBack, unsentAccount, unsentFor, type Unsent } from '@/lib/client/unsent';
 import { isLiveDevice, type Agent } from '@/lib/client/types';
+import { useNewTaskModel } from '@/lib/client/model-choices';
+import { choiceFor, sameModel, type TaskModel } from '@/lib/task-model';
 import { AgentAvatar } from '../agent-avatar';
 import { cx, formatBytes, MenuPanel, useToast } from '../ui';
 import { useApp } from './provider';
 import { ChatGPTPlanBadge, useUsesChatGPTPlan } from './chatgpt-ui';
+import { ModelMenu } from './model-menu';
 import { ANSWER_EVENT, DROP_FILES_EVENT, FILL_EVENT, HOME_BOX, onBox, QUOTE_EVENT } from './composer-events';
 
 const subscribeStash = (cb: () => void) => {
@@ -51,6 +54,7 @@ export function Composer({
   compact,
   initialText,
   recall,
+  taskModel,
   box = 'new',
 }: {
   agent?: Agent;
@@ -75,6 +79,8 @@ export function Composer({
   initialText?: string;
   /** What ↑ in an empty box brings back: the user's last message in this task. */
   recall?: string;
+  /** The model this task uses instead of its agent's (sessions.model). */
+  taskModel?: TaskModel | null;
   /** Where a new task is written, for its unsent draft: Home's box ('new'), or the floating window's own. */
   box?: string;
 }) {
@@ -150,6 +156,29 @@ export function Composer({
   const device = devices.find((d) => d.id === agent?.device_id) ?? devices[0];
   const deviceOnline = device ? isLiveDevice(device) : false;
   const usesPlan = useUsesChatGPTPlan(agent, effectiveRuntime);
+
+  // The model this goes to: for a new task the one last chosen here for the agent, in a task that task's own. A choice
+  // shows at once and holds until the task's row says the same, so a slow answer can't flick it back.
+  const [newModel, chooseNewModel] = useNewTaskModel(sessionId ? undefined : agent);
+  const [pickedModel, setPickedModel] = useState<{ choice: TaskModel | null }>();
+  const savedModel = sessionId ? choiceFor(agent?.model, taskModel) : undefined;
+  if (pickedModel && (pickedModel.choice && savedModel ? sameModel(pickedModel.choice, savedModel) : !pickedModel.choice && !savedModel)) setPickedModel(undefined);
+  const ownModel = sessionId ? (pickedModel ? (pickedModel.choice ?? undefined) : savedModel) : newModel;
+  // A message sent right after choosing waits for the choice to be saved, so it goes to that model.
+  const modelSaved = useRef<Promise<void>>(Promise.resolve());
+  function chooseModel(choice: TaskModel | null) {
+    if (!sessionId) return chooseNewModel(choice);
+    setPickedModel({ choice });
+    modelSaved.current = modelSaved.current.then(() =>
+      api(`/api/sessions/${sessionId}`, { method: 'PATCH', body: { model: choice } }).then(
+        () => {},
+        (e) => {
+          setPickedModel((cur) => (cur?.choice === choice ? undefined : cur));
+          toast((e as Error).message, 'error');
+        },
+      ),
+    );
+  }
 
   const updateFiles = (next: Attachment[] | ((cur: Attachment[]) => Attachment[])) => {
     setFiles((cur) => {
@@ -336,8 +365,9 @@ export function Composer({
     }
     if (localId) onSending?.({ localId, text: sentText.trim(), attachments: sentFiles });
     try {
+      await modelSaved.current;
       const r = await api<{ sessionId: string; runId: string; compareId?: string }>('/api/tasks', {
-        body: { agentId: agent.id, sessionId, text: sentText, attachments: sentFiles, runtime: sessionId ? undefined : runtime, compareWith: sessionId ? undefined : also?.id },
+        body: { agentId: agent.id, sessionId, text: sentText, attachments: sentFiles, runtime: sessionId ? undefined : runtime, compareWith: sessionId ? undefined : also?.id, model: sessionId ? undefined : ownModel },
       });
       if (!isUuid(r.sessionId) || !isUuid(r.runId) || (also && !isUuid(r.compareId))) {
         throw new Error('Wren didn’t confirm the task. Check your tasks before sending again.');
@@ -371,7 +401,8 @@ export function Composer({
   return (
     <div
       className={cx(
-        'rounded-[22px] border bg-surface shadow-card transition-[border-color,box-shadow] duration-200 focus-within:border-border-strong focus-within:shadow-pop',
+        // What its buttons say goes by the box's own width: a chat window on a big screen is as narrow as a phone.
+        '@container/box rounded-[22px] border bg-surface shadow-card transition-[border-color,box-shadow] duration-200 focus-within:border-border-strong focus-within:shadow-pop',
         dragging ? 'border-brand ring-4 ring-[var(--ring)]' : 'border-border',
         compact ? 'p-2' : 'p-3',
       )}
@@ -460,19 +491,19 @@ export function Composer({
               onAgentChange(a.id);
             }}
             label={agent ? `Agent: ${agent.name}. Change agent` : 'Choose agent'}
-            className="flex h-8 items-center gap-1.5 rounded-full border border-border px-1.5 pr-2.5 text-[13px] font-medium whitespace-nowrap transition-colors hover:bg-bg-subtle"
+            className="flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-border px-1.5 pr-2 text-[13px] font-medium whitespace-nowrap transition-colors hover:bg-bg-subtle"
           >
             {(open) => (
               <>
                 {agent ? <AgentAvatar icon={agent.icon} color={agent.color} size={22} seed={agent.id} /> : null}
-                <span className={cx('max-w-[90px] truncate sm:max-w-[140px]', also && 'hidden sm:inline')}>{agent?.name ?? 'Choose agent'}</span>
+                <span className={cx('max-w-[140px] truncate', agent && (also ? 'hidden @xl/box:inline' : 'hidden @md/box:inline'))}>{agent?.name ?? 'Choose agent'}</span>
                 <ChevronDown className={cx('h-3.5 w-3.5 text-faint transition-transform', open && 'rotate-180')} aria-hidden />
               </>
             )}
           </AgentPicker>
         )}
         {!sessionId && onAgentChange && agent && agents.length > 1 && (
-          <span className={cx('flex h-8 items-center', also && 'pop-in rounded-full border border-border')}>
+          <span className={cx('flex h-8 shrink-0 items-center', also && 'pop-in rounded-full border border-border')}>
             <AgentPicker
               agents={agents.filter((a) => a.id !== agent.id)}
               value={also?.id}
@@ -488,7 +519,7 @@ export function Composer({
                 also ? (
                   <>
                     <AgentAvatar icon={also.icon} color={also.color} size={22} seed={also.id} />
-                    <span className="hidden max-w-[90px] truncate sm:inline sm:max-w-[140px]">{also.name}</span>
+                    <span className="hidden max-w-[140px] truncate @xl/box:inline">{also.name}</span>
                   </>
                 ) : (
                   <UsersRound className="h-4 w-4" aria-hidden />
@@ -506,16 +537,16 @@ export function Composer({
           <button
             type="button"
             onClick={() => !desktopOnly && setRuns({ agent: agent.id, on: effectiveRuntime === 'cloud' ? 'desktop' : 'cloud' })}
-            title={desktopOnly ? 'This model only runs on your computer' : 'Where this task runs'}
+            title={`Runs on ${effectiveRuntime === 'cloud' ? 'the cloud computer' : device?.name ?? 'your computer'}${desktopOnly ? ' (this model only runs there)' : ''}`}
             aria-label={desktopOnly ? `Runs on ${device?.name ?? 'your computer'} (this model only runs there)` : `Runs on ${effectiveRuntime === 'cloud' ? 'the cloud computer' : device?.name ?? 'your computer'}. Switch to ${effectiveRuntime === 'cloud' ? 'your computer' : 'the cloud'}`}
-            className="flex h-8 min-w-0 items-center gap-1.5 rounded-full border border-border px-2.5 text-[13px] whitespace-nowrap text-muted transition-colors hover:bg-bg-subtle hover:text-text"
+            className="flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-border px-2.5 text-[13px] whitespace-nowrap text-muted transition-colors hover:bg-bg-subtle hover:text-text"
           >
             {effectiveRuntime === 'cloud' ? <Cloud className="h-3.5 w-3.5 shrink-0" /> : <Laptop className="h-3.5 w-3.5 shrink-0" />}
-            <span className="max-w-[110px] truncate sm:max-w-[180px]">{effectiveRuntime === 'cloud' ? 'Cloud' : device?.name ?? 'Computer'}</span>
+            <span className="hidden max-w-[130px] truncate @md/box:inline @xl/box:max-w-[180px]">{effectiveRuntime === 'cloud' ? 'Cloud' : device?.name ?? 'Computer'}</span>
             {effectiveRuntime === 'desktop' && <span className={cx('h-1.5 w-1.5 shrink-0 rounded-full', deviceOnline ? 'bg-success' : 'bg-border-strong')} />}
           </button>
         )}
-        <button type="button" onClick={() => fileInput.current?.click()} disabled={holding} className="flex h-8 w-8 items-center justify-center rounded-full text-faint transition-colors hover:bg-bg-subtle hover:text-text disabled:opacity-50" aria-label={uploading ? 'Uploading files' : 'Attach files'} title="Attach files">
+        <button type="button" onClick={() => fileInput.current?.click()} disabled={holding} className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-faint transition-colors hover:bg-bg-subtle hover:text-text disabled:opacity-50" aria-label={uploading ? 'Uploading files' : 'Attach files'} title="Attach files">
           {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Paperclip className="h-4 w-4" />}
         </button>
         {drafts > 0 && !text && !files.length && (
@@ -523,7 +554,7 @@ export function Composer({
             type="button"
             onClick={stash}
             disabled={holding || !agent}
-            className="flex h-8 items-center gap-1 rounded-full px-2 text-[12.5px] text-faint transition-colors hover:bg-bg-subtle hover:text-text disabled:opacity-50"
+            className="flex h-8 shrink-0 items-center gap-1 rounded-full px-2 text-[12.5px] text-faint transition-colors hover:bg-bg-subtle hover:text-text disabled:opacity-50"
             aria-label={`Bring back a draft you put aside (${drafts} put aside)`}
             title={`Bring back a draft you put aside (${stashKeys()})`}
           >
@@ -544,12 +575,24 @@ export function Composer({
           }}
         />
         <div className="flex-1" />
+        {agent && (
+          <ModelMenu
+            key={agent.id}
+            agent={agent}
+            own={ownModel}
+            onPick={chooseModel}
+            onDone={() => window.matchMedia('(pointer: fine)').matches && caretToEnd(ta)}
+            inTask={!!sessionId}
+            working={working}
+            disabled={holding}
+          />
+        )}
         {sessionId && working && onStop && !text.trim() && !files.length && !busy && !uploading ? (
           <button
             type="button"
             onClick={onStop}
             disabled={stopping}
-            className="flex h-9 w-9 items-center justify-center rounded-full bg-primary text-primary-fg transition-[opacity,transform] duration-150 hover:opacity-90 enabled:active:scale-90 disabled:opacity-50"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary text-primary-fg transition-[opacity,transform] duration-150 hover:opacity-90 enabled:active:scale-90 disabled:opacity-50"
             aria-label={stopping ? 'Stopping' : 'Stop'}
             title="Stop"
           >
@@ -560,7 +603,7 @@ export function Composer({
             type="button"
             onClick={send}
             disabled={!agent || busy || (!text.trim() && !files.length) || !!uploading}
-            className="flex h-9 w-9 items-center justify-center rounded-full bg-primary text-primary-fg transition-[opacity,transform] duration-150 hover:opacity-90 enabled:active:scale-90 disabled:opacity-30"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary text-primary-fg transition-[opacity,transform] duration-150 hover:opacity-90 enabled:active:scale-90 disabled:opacity-30"
             aria-label={busy ? 'Sending' : 'Send'}
           >
             {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowUp className="h-4.5 w-4.5" strokeWidth={2.4} />}
@@ -569,7 +612,7 @@ export function Composer({
       </div>
       {also && agent && (
         <p className="mt-2 px-2 text-[12.5px] text-muted">
-          {agent.name} and {also.name} both answer, and you keep the better one. Neither changes your files or sends anything while you compare.
+          {agent.name} and {also.name} both answer, and you keep the better one. Neither changes your files or sends anything while you compare. The model shown is {agent.name}’s.
         </p>
       )}
       {usesPlan && <ChatGPTPlanBadge />}
@@ -585,7 +628,7 @@ function AgentPicker({ agents, value, onPick, label, title, className, children 
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   return (
-    <div className="relative" ref={box}>
+    <div className="relative shrink-0" ref={box}>
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}

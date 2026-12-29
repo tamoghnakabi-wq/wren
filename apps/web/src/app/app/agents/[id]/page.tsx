@@ -18,7 +18,8 @@ import { SessionList } from '@/components/app/session-list';
 import { Button, ButtonLink, Dialog, Dot, EmptyState, Input, Label, Select, Skeleton, SkeletonList, Tabs, timeAgo, useConfirm, useToast, LoadFailed } from '@/components/ui';
 import { api } from '@/lib/client/api';
 import { useLive } from '@/lib/client/live';
-import { EFFORT_LABEL, effortChoices, engineModels, mergeOpenAIModels, modelLabel, type ModelChoice } from '@/lib/client/sources';
+import { isEngine, useModelChoices } from '@/lib/client/model-choices';
+import { EFFORT_LABEL, effortChoices, modelLabel } from '@/lib/client/sources';
 import type { Agent, Session } from '@/lib/client/types';
 import type { Effort } from '@wren/core/types';
 import { rebaseDraft } from '@/lib/client/rebase';
@@ -184,52 +185,8 @@ function QuickModelDialog({ agent, onClose }: { agent: Agent; onClose: () => voi
   const source = agent.model?.source ?? '';
   const [model, setModel] = useState(agent.model?.model ?? '');
   const [effort, setEffort] = useState<Effort | undefined>(agent.model?.effort);
-  const [remoteModels, setRemoteModels] = useState<ModelChoice[] | null>(null);
-  const [openAIFallback, setOpenAIFallback] = useState(false);
   const [saving, setSaving] = useState(false);
-
-  const isEngine = source === 'claude-code' || source === 'codex' || source === 'grok-build' || source === 'opencode';
-  const localList = useMemo(() => {
-    if (isEngine) {
-      return engineModels(
-        source,
-        devices.map((d) => (source === 'claude-code' ? d.capabilities?.claudeCode : source === 'codex' ? d.capabilities?.codex : source === 'grok-build' ? d.capabilities?.grokBuild : d.capabilities?.opencode)?.models),
-        model || undefined,
-      );
-    }
-    if (source === 'local') {
-      const seen = new Set<string>();
-      return devices.flatMap((d) => d.capabilities?.local?.models ?? []).filter((m) => (seen.has(m.id) ? false : (seen.add(m.id), true)));
-    }
-    return null;
-  }, [isEngine, source, devices, model]);
-
-  useEffect(() => {
-    if (localList !== null || !source) return;
-    let cancel = false;
-    const params = new URLSearchParams({ source });
-    if (agent.model?.connectionId) params.set('connectionId', agent.model.connectionId);
-    api<{ models: ModelChoice[] }>(`/api/models?${params}`)
-      .then((r) => {
-        if (cancel) return;
-        let list = r.models ?? [];
-        if (source === 'openai') {
-          const chatgpt = devices.flatMap((d) => d.capabilities?.chatgpt?.models ?? []);
-          const merged = mergeOpenAIModels({ apiModels: list, chatgptModels: chatgpt, current: agent.model?.model || undefined });
-          list = merged.models;
-          setOpenAIFallback(merged.isFallback);
-        } else {
-          setOpenAIFallback(false);
-        }
-        setRemoteModels(list);
-      })
-      .catch(() => !cancel && setRemoteModels([]));
-    return () => {
-      cancel = true;
-    };
-  }, [localList, source, agent.model?.connectionId, agent.model?.model, devices]);
-
-  const models = localList ?? remoteModels ?? [];
+  const { models, starter: openAIFallback } = useModelChoices(agent, true, model);
   const chosen = models.find((m) => m.id === model);
   const efforts = effortChoices(source, chosen, effort);
 
@@ -277,7 +234,7 @@ function QuickModelDialog({ agent, onClose }: { agent: Agent; onClose: () => voi
               {!models.some((m) => m.id === model) && model && <option value={model}>{model}</option>}
               {models.map((m) => (
                 <option key={m.id} value={m.id}>
-                  {isEngine || m.name === m.id ? m.name : `${m.name} (${m.id})`}
+                  {isEngine(source) || m.name === m.id ? m.name : `${m.name} (${m.id})`}
                 </option>
               ))}
             </Select>

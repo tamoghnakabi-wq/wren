@@ -406,8 +406,8 @@ function MenuItems({ items, onPick }: { items: MenuItem[]; onPick: () => void })
 
 /**
  * A menu's own box, over the page and inside the window: at a point, or by the `opener` around its button (under it,
- * above where there's no room, or `beside` it). Its items are whatever has role="menuitem" in it (role="option" in a
- * `list` to choose from): the first, or the chosen one, gets the focus, ↑ and ↓ move between them, and Escape or Tab
+ * above where there's no room, or `beside` it). Its items are whatever has role="menuitem" or "menuitemradio" in it (role="option"
+ * in a `list` to choose from): the first, or the chosen one, gets the focus, ↑ and ↓ move between them, and Escape or Tab
  * goes back to the button.
  */
 export function MenuPanel({ id, label, at, opener, align = 'left', beside, list, className, onClose, children }: { id?: string; label?: string; at?: { x: number; y: number }; opener?: RefObject<HTMLElement | null>; align?: 'left' | 'right'; beside?: boolean; list?: boolean; className?: string; onClose: () => void; children: ReactNode }) {
@@ -417,7 +417,7 @@ export function MenuPanel({ id, label, at, opener, align = 'left', beside, list,
   useEffect(() => {
     done.current = onClose;
   });
-  const item = list ? '[role="option"]' : '[role="menuitem"]';
+  const item = list ? '[role="option"]' : '[role^="menuitem"]';
   // Another page came (Back, a shortcut): what it belonged to may have gone.
   const path = usePathname();
   const opened = useRef(path);
@@ -446,7 +446,7 @@ export function MenuPanel({ id, label, at, opener, align = 'left', beside, list,
     const from = place();
     const under = opener?.current ?? document.elementsFromPoint(from[0], from[1]).find((n) => !el.contains(n));
     back.current = opener?.current?.querySelector<HTMLElement>('[aria-haspopup]') ?? (document.activeElement as HTMLElement | null);
-    (el.querySelector<HTMLElement>(`${item}[aria-selected="true"]`) ?? el.querySelector<HTMLElement>(item))?.focus({ preventScroll: !list });
+    (el.querySelector<HTMLElement>(`${item}:is([aria-selected="true"], [aria-checked="true"])`) ?? el.querySelector<HTMLElement>(item))?.focus({ preventScroll: !list });
     const away = (e: Event) => {
       const t = e.target as Node;
       if (!el.contains(t) && !opener?.current?.contains(t)) done.current();
@@ -468,7 +468,11 @@ export function MenuPanel({ id, label, at, opener, align = 'left', beside, list,
     document.addEventListener('scroll', scrolled, true);
     window.addEventListener('keydown', esc, true);
     window.addEventListener('resize', resized);
+    // Its list arrived, or got shorter: it stays by its button.
+    const grew = new ResizeObserver(() => void place());
+    grew.observe(el);
     return () => {
+      grew.disconnect();
       document.removeEventListener('pointerdown', away);
       document.removeEventListener('focusin', away);
       document.removeEventListener('scroll', scrolled, true);
@@ -485,9 +489,9 @@ export function MenuPanel({ id, label, at, opener, align = 'left', beside, list,
     }
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
     e.preventDefault();
- const items = Array.from(e.currentTarget.querySelectorAll<HTMLElement>(item));
+    const items = Array.from(e.currentTarget.querySelectorAll<HTMLElement>(item));
     const i = items.indexOf(document.activeElement as HTMLElement);
-    items[(i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus();
+    items[i < 0 ? (e.key === 'ArrowDown' ? 0 : items.length - 1) : (i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus();
   };
   return (
     <OverPage>

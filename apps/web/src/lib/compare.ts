@@ -8,17 +8,17 @@ import { cancelRun, startTaskPair, type StartTaskInput } from './runs';
 // still working, and archived, so nothing is lost and it can be brought back.
 
 /** Start the same task with both agents. Both start, or neither does and the reason is thrown. */
-export async function startCompare(i: Pick<StartTaskInput, 'userId' | 'agentId' | 'text' | 'attachments' | 'runtime' | 'deviceId'>, withAgentId: string): Promise<{ sessionId: string; runId: string; compareId: string }> {
+export async function startCompare(i: Pick<StartTaskInput, 'userId' | 'agentId' | 'text' | 'attachments' | 'runtime' | 'deviceId' | 'model'>, withAgentId: string): Promise<{ sessionId: string; runId: string; compareId: string }> {
   if (withAgentId === i.agentId) throw new HttpError(400, 'Choose two different agents to compare.', 'invalid');
   const names = await db()`select id, name from public.agents where user_id = ${i.userId} and archived_at is null and id = any(${[i.agentId, withAgentId]}::uuid[])`;
   const nameOf = (id: string) => names.find((a) => a.id === id)?.name as string | undefined;
   const [one, two] = [nameOf(i.agentId), nameOf(withAgentId)];
   if (!one || !two) throw new HttpError(404, 'Agent not found.', 'not_found');
   const compareId = crypto.randomUUID();
-  // The user's computer choice is for the first agent only.
+  // The user's choices of computer and model are for the first agent only.
   const shared = { userId: i.userId, text: i.text, attachments: i.attachments };
   const first = await startTaskPair(
-    { ...shared, agentId: i.agentId, runtime: i.runtime, deviceId: i.deviceId, compare: { id: compareId, withAgent: two } },
+    { ...shared, agentId: i.agentId, runtime: i.runtime, deviceId: i.deviceId, model: i.model, compare: { id: compareId, withAgent: two } },
     { ...shared, agentId: withAgentId, compare: { id: compareId, withAgent: one } },
   );
   return { ...first, compareId };
