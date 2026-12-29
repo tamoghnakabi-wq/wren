@@ -307,6 +307,34 @@ describe.skipIf(!local)('agents asking agents (database)', () => {
     expect(await named(l.sessionId)).toEqual([]);
   });
 
+  it('another agent’s question can’t be sent again as the user’s own words', async () => {
+    const t = await askingTask();
+    const r = (await ask(t.runId, await t.step(), 'Claude', 'Ask @Scout to look too')) as { sessionId: string };
+    const child = await childRun(r.sessionId);
+    await runs.finishRun(child.id, { kind: 'completed', result: 'Yes', steps: 1 });
+    const [m] = await sql`select seq from public.events where session_id = ${r.sessionId} and type = 'message' and data->>'role' = 'user'`;
+    for (const regenerate of [true, false]) await expect(runs.editSessionMessage({ userId, sessionId: r.sessionId, seq: Number(m.seq), text: 'Ask @Scout to look too', regenerate })).rejects.toMatchObject({ status: 400, message: expect.stringMatching(/Another agent asked this/) });
+    expect((await sql`select mentioned_agents from public.sessions where id = ${r.sessionId}`)[0].mentioned_agents).toEqual([]);
+  });
+
+  it('finds a question a server from before this version asked', async () => {
+    const t = await askingTask();
+    const key = await t.step();
+    // It noted the question on the asked agent's task only.
+    const [s] = await sql`insert into public.sessions (user_id, agent_id, title, status, runtime, device_id, parent_session_id, parent_run_id, parent_ask_key)
+      values (${userId}, ${agent.Claude}, 'Is it sound?', 'queued', 'desktop', ${deviceId}, ${t.sessionId}, ${t.runId}, ${key}) returning id`;
+    const add = async (trigger: string) => {
+      await sql`update public.runs set status = 'completed' where session_id = ${s.id}`; // one at a time in a task
+      return (await sql`insert into public.runs (user_id, agent_id, session_id, status, runtime, device_id, trigger, model) values (${userId}, ${agent.Claude}, ${s.id}, 'queued', 'desktop', ${deviceId}, ${trigger}, '{}') returning id, ask_run_id, ask_key`)[0];
+    };
+    const asked = await add('agent');
+    expect(asked).toMatchObject({ ask_run_id: t.runId, ask_key: key });
+    expect(await runs.agentAnswer(userId, t.runId, key)).toMatchObject({ state: 'pending', agent: 'Claude' });
+    // Only that one: what comes after it in the same task has its own link, or none.
+    expect(await add('user')).toMatchObject({ ask_run_id: null });
+    expect(await add('agent')).toMatchObject({ ask_run_id: null });
+  });
+
   it('forgets an agent named only in a message the user edited away', async () => {
     const t = await runs.startTask({ userId, agentId: agent.Scout, text: 'Start with @Claude' });
     await runs.finishRun(t.runId, { kind: 'completed', result: 'ok', steps: 1 });

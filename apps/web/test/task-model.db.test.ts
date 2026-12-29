@@ -91,6 +91,18 @@ describe.skipIf(!local)('the model of a task (database)', () => {
     expect(await model(last.runId)).toEqual(usual);
   });
 
+  it('a message to a turn already running takes the choice with it, and the agent’s own model back again', async () => {
+    const t = await start();
+    await set(t.runId, 'running');
+    const say = (text: string) => runs.startTask({ userId, agentId, sessionId: t.sessionId, text });
+    await runs.setTaskModel(userId, t.sessionId, sonnet);
+    expect((await say('Use the other one')).runId).toBe(t.runId);
+    expect(await model(t.runId)).toEqual(sonnet);
+    await runs.setTaskModel(userId, t.sessionId, null);
+    await say('And back');
+    expect(await model(t.runId)).toEqual(usual);
+  });
+
   it('a turn still waiting to start, or paused, takes the new model', async () => {
     for (const status of ['queued', 'paused']) {
       const t = await start();

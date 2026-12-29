@@ -9,7 +9,7 @@ import { sendDigests } from '@/lib/digest';
 import { endOrphanedRuns, revokeUnclaimedDevices } from '@/lib/devices';
 import { checkInGoals } from '@/lib/goals';
 import { cleanUpCloudRun, endRemovedAgentRuns, kickRun, kickTick, resumeLimitedRuns, startTask, taskTx, tidyAsks } from '@/lib/runs';
-import { nextRunAfter } from '@/lib/schedules';
+import { dueSchedules, nextRunAfter } from '@/lib/schedules';
 
 // Called every minute by pg_cron (Supabase) with the cron secret:
 //  1. re-kick cloud runs whose tick died (lease expired) or whose retry is due, and carry on tasks that
@@ -81,7 +81,7 @@ export const POST = route(async (req) => {
     // Repeating schedules advance before starting. A one-off is claimed atomically with its run.
     const broken: { userId: string; name: string; reason: string }[] = [];
     const due = await sql.begin(async (tx) => {
-      const rows = await tx`select *, updated_at::text as revision from public.schedules where enabled and next_run_at <= now() order by next_run_at limit 10 for update skip locked`;
+      const rows = await dueSchedules(tx, 10);
       const ready: typeof rows = [] as unknown as typeof rows;
       for (const s of rows) {
         // A schedule whose next time can't be worked out (its time zone or expression is no longer
@@ -209,8 +209,17 @@ export const POST = route(async (req) => {
     if (open()) await sql`select public.wren_mfa_cleanup()`;
     // Profiles without an account that nobody has opened for months (once an hour is plenty).
     if (open() && new Date().getMinutes() === 23) {
-      const [g] = await sql`select public.wren_delete_idle_guests(50) as n`;
-      report.guests = Number(g?.n ?? 0);
+      const idle = await sql`select public.wren_idle_guests(50) as id`;
+      for (const { id } of idle) {
+        if (!open()) break;
+        // Each on its own: one that can't be deleted is reported and holds nobody else up.
+        try {
+          const [d] = await sql`select public.wren_delete_idle_guest(${id}) as gone`;
+          if (d?.gone) report.guests++;
+        } catch (e) {
+          report.errors.push(`guest ${id}: ${(e as Error).message}`);
+        }
+      }
     }
   });
   return json(report);

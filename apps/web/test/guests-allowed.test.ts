@@ -35,7 +35,9 @@ describe('starting without an account', () => {
   it('goes on to creating an account when it doesn’t, can’t say, or sign-ups are closed', async () => {
     settings({ external: { anonymous_users: false } });
     expect(await open()).toBe('→ /signup');
-    expect(await open('/app/s/1')).toBe('→ /signup?next=%2Fapp%2Fs%2F1');
+    // Sent here from a page of the app: signed out, and most likely with an account (nobody's browser is marked yet).
+    expect(await open('/app/s/1')).toBe('→ /login?next=%2Fapp%2Fs%2F1');
+    expect(await open('/app')).toBe('→ /login');
     settings({ external: { anonymous_users: true }, disable_signup: true });
     expect(await open()).toBe('→ /signup');
     settings({}, false);

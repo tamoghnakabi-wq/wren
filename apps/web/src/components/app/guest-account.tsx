@@ -48,10 +48,12 @@ export function GuestAccount({ section: Section }: { section: React.ComponentTyp
     setBusy(true);
     setError(null);
     try {
-      const { data, error } = await supabase().auth.updateUser(
-        { email: email.trim(), password },
-        { emailRedirectTo: `${window.location.origin}/auth/callback?keep=1&next=${encodeURIComponent('/app/settings?tab=security')}` },
-      );
+      const sb = supabase();
+      const back = { emailRedirectTo: `${window.location.origin}/auth/callback?keep=1&next=${encodeURIComponent('/app/settings?tab=security')}` };
+      let { data, error } = await sb.auth.updateUser({ email: email.trim(), password }, back);
+      // Asked for before with the same password (the address had a typo, say): that one is kept, so only the address
+      // changes. The link sent to the earlier address stops working with it.
+      if (error?.code === 'same_password') ({ data, error } = await sb.auth.updateUser({ email: email.trim() }, back));
       if (error) return setError(problem(error));
       setPassword('');
       // Where addresses count without being confirmed, it is an account already: the profile's row says so in a moment.

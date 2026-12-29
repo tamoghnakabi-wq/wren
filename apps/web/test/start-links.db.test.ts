@@ -10,6 +10,7 @@ const local = /@(127\.0\.0\.1|localhost)[:/]/.test(URL_);
 const h = vi.hoisted(() => ({ user: '', stored: new Map<string, Buffer>(), failStart: false }));
 vi.stubGlobal('fetch', async () => new Response('{}'));
 vi.mock('@vercel/blob', async (orig) => ({ ...(await orig<typeof import('@vercel/blob')>()), put: async (p: string, d: Buffer) => void h.stored.set(p, d), del: async (p: string) => void h.stored.delete(p) }));
+vi.mock('@/lib/guest', () => import('../src/lib/guest'));
 vi.mock('@/lib/auth', async () => ({ ...(await import('../src/lib/auth')), requireUser: async () => ({ id: h.user, email: 'x@example.test' }) }));
 for (const m of ['db', 'http', 'blob', 'env', 'runs', 'start-links', 'task-context'] as const) vi.doMock(`@/lib/${m}`, () => import(`../src/lib/${m}.ts`));
 const userId = randomUUID();

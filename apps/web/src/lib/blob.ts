@@ -4,7 +4,7 @@ import { generateClientTokenFromReadWriteToken } from '@vercel/blob/client';
 import { randomUUID } from 'node:crypto';
 import { HttpError } from './auth';
 import { db } from './db';
-import { assertRoom } from './guest';
+import { assertGuestRoom, assertRoom, GUEST_PENDING_UPLOADS, isGuest } from './guest';
 
 // Private artifact storage (Vercel Blob, private store). Files are only ever
 // served through /api/files/[id], which checks ownership.
@@ -29,10 +29,12 @@ const safeName = (n: string) => {
 };
 
 export async function saveArtifact(a: ArtifactInput): Promise<{ id: string; name: string; size: number; mime: string }> {
-  await assertRoom(a.userId, a.data.byteLength);
   const id = randomUUID();
   const name = safeName(a.name);
   const path = `u/${a.userId}/${id}/${name}`;
+  // A guest's room is taken before the bytes go out, so many at once can't pass it together.
+  const reserved = await isGuest(a.userId);
+  if (reserved) await reserve(a.userId, path, a.data.byteLength, true);
   await put(path, Buffer.isBuffer(a.data) ? a.data : Buffer.from(a.data), { access: 'private', contentType: a.mime, addRandomSuffix: false, allowOverwrite: false });
   const size = a.data.byteLength;
   const sql = db();
@@ -52,6 +54,8 @@ export async function saveArtifact(a: ArtifactInput): Promise<{ id: string; name
     await deleteArtifactBlob(path);
     throw new HttpError(409, 'This worker no longer holds this run.', 'lease_lost');
   }
+  // Recorded: its place is no longer one to clear.
+  if (reserved) await sql`delete from public.external_cleanups where kind = 'blob' and ref = ${path} and last_error = ${PENDING_UPLOAD}`;
   return { id, name, size, mime: a.mime };
 }
 
@@ -80,21 +84,26 @@ const PENDING_UPLOAD = 'upload not finished';
 
 const uploadPath = (userId: string, id: string, name: string) => `u/${userId}/${id}/${safeName(name)}`;
 
+/** Writes down the place (and size) of a file on its way, while there is room for it and the account has few under way. */
+async function reserve(userId: string, path: string, size: number, guest: boolean): Promise<void> {
+  await db().begin(async (tx) => {
+    await tx`select pg_advisory_xact_lock(hashtext(${guest ? 'wren-guest-files' : `wren-uploads:${userId}`}))`;
+    if (guest) await assertGuestRoom(tx, userId, size);
+    const [{ n }] = await tx`select count(*)::int as n from public.external_cleanups where kind = 'blob' and last_error = ${PENDING_UPLOAD} and starts_with(ref, ${`u/${userId}/`})`;
+    if (n >= (guest ? GUEST_PENDING_UPLOADS : PENDING_UPLOADS)) throw new HttpError(429, 'Too many uploads at once. Wait for some to finish and try again.', 'too_many');
+    await tx`insert into public.external_cleanups (kind, ref, last_error, next_at, size) values ('blob', ${path}, ${PENDING_UPLOAD}, now() + make_interval(mins => ${UPLOAD_MINUTES}), ${size})`;
+  });
+}
+
 export async function startUpload(u: { userId: string; name: string; size: number; maxBytes: number }): Promise<{ id: string; pathname: string; token: string }> {
   if (!Number.isSafeInteger(u.size) || u.size < 1) throw new HttpError(400, 'Attach a file.', 'invalid');
   if (u.size > u.maxBytes) throw new HttpError(413, `Files can be up to ${Math.round(u.maxBytes / (1024 * 1024))} MB.`, 'too_large');
-  await assertRoom(u.userId, u.size);
   const id = randomUUID();
   const pathname = uploadPath(u.userId, id, u.name);
-  // Written down only while the account has few under way, in one statement (no count-then-insert race worth a lock).
-  const noted = await db()`
-    insert into public.external_cleanups (kind, ref, last_error, next_at)
-    select 'blob', ${pathname}, ${PENDING_UPLOAD}, now() + make_interval(mins => ${UPLOAD_MINUTES})
-    where (select count(*) from public.external_cleanups where kind = 'blob' and last_error = ${PENDING_UPLOAD} and starts_with(ref, ${`u/${u.userId}/`})) < ${PENDING_UPLOADS}
-    returning id`;
-  if (!noted.length) throw new HttpError(429, 'Too many uploads at once. Wait for some to finish and try again.', 'too_many');
-  // Good for this one place, once (no overwrite), up to the size limit, for half an hour to begin.
-  const token = await generateClientTokenFromReadWriteToken({ pathname, maximumSizeInBytes: u.maxBytes, validUntil: Date.now() + 30 * 60_000, addRandomSuffix: false, allowOverwrite: false });
+  const guest = await isGuest(u.userId);
+  await reserve(u.userId, pathname, u.size, guest);
+  // Good for this one place, once (no overwrite), for half an hour to begin, up to the size limit (a guest's: the size counted).
+  const token = await generateClientTokenFromReadWriteToken({ pathname, maximumSizeInBytes: guest ? u.size : u.maxBytes, validUntil: Date.now() + 30 * 60_000, addRandomSuffix: false, allowOverwrite: false });
   return { id, pathname, token };
 }
 
@@ -114,7 +123,7 @@ export async function finishUpload(a: Omit<ArtifactInput, 'data' | 'mime'> & { i
     throw new HttpError(413, `Files can be up to ${Math.round(a.maxBytes / (1024 * 1024))} MB.`, 'too_large');
   }
   // Looked at again: several uploads can have been under way at once. Not recorded, the cron clears its place.
-  await assertRoom(a.userId, stored.size);
+  await assertRoom(a.userId, stored.size, { arrived: path });
   const mime = stored.contentType && stored.contentType !== 'application/octet-stream' ? stored.contentType : guessMime(name);
   const out = await sql.begin(async (tx) => {
     // Only a place Wren handed out, and not one the cron is about to clear (it takes those that are due).

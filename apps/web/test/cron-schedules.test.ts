@@ -17,7 +17,6 @@ const h = vi.hoisted(() => ({
 vi.mock('@/lib/db', () => {
   const tag = (strings: TemplateStringsArray, ...values: unknown[]) => {
     const text = strings.join('?').replace(/\s+/g, ' ').trim();
-    if (text.startsWith('select *, updated_at::text as revision from public.schedules where enabled')) return Promise.resolve(h.due);
     if (text.startsWith('update public.schedules set')) h.updates.push({ id: String(values[values.length - 1]), text });
     if (text.startsWith('delete from public.schedules')) h.deleted.push(String(values[0]));
     return Promise.resolve([]);
@@ -30,6 +29,7 @@ vi.mock('@/lib/env', () => ({ env: { cronSecret: 'test-cron-secret' } }));
 vi.mock('@/lib/http', () => ({ json: (b: unknown, status = 200) => new Response(JSON.stringify(b), { status }), route: (fn: unknown) => fn }));
 vi.mock('@/lib/notify', () => ({ notifyUser: async (n: { userId: string; title: string }) => void h.notified.push({ userId: n.userId, title: n.title }) }));
 vi.mock('@/lib/schedules', () => ({
+  dueSchedules: async () => h.due,
   nextRunAfter: (cron: string) => {
     if (cron === 'broken') throw new Error('Invalid schedule: unhandled timestamp');
     return new Date('2027-01-01T00:00:00Z');

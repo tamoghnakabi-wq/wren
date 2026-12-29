@@ -18,12 +18,22 @@ export default function UpdatePasswordPage() {
   );
 }
 
+/** "2 computers were unlinked and a start link was paused. Link yours again from the Wren app." */
+function endedText({ unlinked, paused }: { unlinked: number; paused: number }): string {
+  const done = [
+    unlinked && (unlinked === 1 ? 'the linked computer was unlinked' : `${unlinked} linked computers were unlinked`),
+    paused && (paused === 1 ? 'its start link was paused' : `${paused} start links were paused`),
+  ].filter(Boolean);
+  return `${done.join(' and ')}.${unlinked ? ' Link yours again from the Wren app.' : ''}`;
+}
+
 function UpdatePassword() {
   const router = useRouter();
   const [ready, setReady] = useState(false);
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [ended, setEnded] = useState<{ unlinked: number; paused: number } | null>(null);
   // The reset link alone isn't enough with two-step sign-in on: finish the second step first. The
   // server enforces this (POST /api/account/password, and for email codes Supabase's endpoint is
   // closed to anything else); the form just doesn't show until it's done.
@@ -40,6 +50,18 @@ function UpdatePassword() {
         <Spinner />
       </div>
     );
+  if (ended)
+    return (
+      <div className="animate-in space-y-4" role="status">
+        <h1 className="text-xl font-semibold">Your password is changed</h1>
+        <p className="text-sm leading-relaxed text-muted">
+          This account was first used without an email address, so nobody had shown it was yours. To be safe, {endedText(ended)} Agents and tasks are still there: if some aren’t yours, delete them.
+        </p>
+        <Button className="w-full" onClick={() => router.replace('/app')}>
+          Open Wren
+        </Button>
+      </div>
+    );
   return (
     <form
       className="space-y-4"
@@ -49,8 +71,9 @@ function UpdatePassword() {
         setError(null);
         try {
           // Asks to confirm with the second step first if it wasn't just done.
-          await api('/api/account/password', { body: { password } });
-          router.replace('/app');
+          const r = await api<{ unlinked: number; paused: number }>('/api/account/password', { body: { password } });
+          if (r.unlinked || r.paused) setEnded(r);
+          else router.replace('/app');
         } catch (err) {
           setError((err as ApiError).message);
         } finally {

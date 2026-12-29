@@ -137,7 +137,7 @@ export async function checkInGoals(until: number, limit = 20): Promise<{ started
       and not exists (
         select 1 from public.runs r where r.session_id = goals.session_id and r.status in ('queued', 'running', 'paused', 'waiting')
       )
-    order by next_check_in limit ${limit}`;
+    order by exists (select 1 from public.guest_usage g where g.user_id = goals.user_id), next_check_in limit ${limit}`;
   for (const g of due) {
     if (Date.now() >= until) break;
     try {

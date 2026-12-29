@@ -39,6 +39,19 @@ const OutcomeSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('failed'), error: z.string().max(10_000), code: z.string().max(100).optional(), steps: z.number().int().min(0).max(10_000) }),
 ]);
 
+/** The most one step may be. What tools say is cut long before this (30,000 characters), so only something broken is bigger. */
+const STEP_CHARS = 2 * 1024 * 1024;
+
+async function readStep(req: Request): Promise<unknown> {
+  const text = await req.text().catch(() => '');
+  if (text.length > STEP_CHARS) throw new HttpError(413, 'That step is too big for Wren to keep.', 'too_large');
+  try {
+    return JSON.parse(text);
+  } catch {
+    return {};
+  }
+}
+
 /** Reads at most `limit` bytes of a fetch response so a huge payload can't OOM the function. */
 async function readResponseCapped(res: Response, limit: number): Promise<string> {
   if (!res.body) return '';
@@ -97,7 +110,7 @@ export const POST = route<Ctx>(async (req, ctx) => {
   const run = await loadRun(device, runId);
   const sql = db();
   const lease = req.headers.get('x-wren-lease');
-  const raw = p.action === 'model' || p.action === 'claim' ? undefined : await req.json().catch(() => ({}));
+  const raw = p.action === 'model' || p.action === 'claim' ? undefined : await readStep(req);
   if (p.action !== 'claim' && p.action !== 'decide' && p.action !== 'approval-info') requireLease(run, lease);
 
   switch (p.action) {

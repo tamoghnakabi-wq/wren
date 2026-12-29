@@ -199,7 +199,7 @@ export function AuthForm({ mode, start = false }: { mode: 'login' | 'signup'; st
           </p>
         )}
       </div>
-      {guest && !notice && (
+      {guest && (
         <p className="animate-in rounded-xl bg-warning-soft px-3 py-2 text-[13px] leading-relaxed text-warning">
           What you made here without an account stays behind and can’t be opened again. To keep it,{' '}
           <Link href={GUEST_SIGNUP} className="font-medium underline underline-offset-2">

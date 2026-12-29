@@ -169,7 +169,8 @@ function findRegenerateTarget(items: Item[]): { assistantId: string; seq: number
   for (let i = lastAssistantIndex - 1; i >= 0; i--) {
     const it = items[i];
     if (it.kind !== 'user') continue;
-    if (it.ev.data.answersCallId || it.ev.status === 'sending' || it.ev.data.pending) return null;
+    // Another agent's question isn't the user's to ask again.
+    if (it.ev.data.answersCallId || it.ev.data.from || it.ev.status === 'sending' || it.ev.data.pending) return null;
     const cleanText = messageText(it.ev.data);
     return { assistantId: lastAssistant.ev.id, seq: it.ev.seq, text: cleanText };
   }

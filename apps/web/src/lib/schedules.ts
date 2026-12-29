@@ -1,8 +1,10 @@
 import { CronExpressionParser } from 'cron-parser';
 import type { ScheduleRequest, ScheduleResult } from '@wren/core';
+import type { TransactionSql } from 'postgres';
 import { z } from 'zod';
 import { HttpError } from './auth';
 import { db } from './db';
+import { GUEST_SCHEDULE_GAP_MS, GUEST_SCHEDULES, isGuest } from './guest';
 
 // Schedules use standard 5-field cron expressions evaluated in the user's
 // timezone. The UI offers friendly presets that compile to cron. A schedule can
@@ -58,8 +60,24 @@ export interface NewSchedule {
   lease?: { runId: string; leaseId: string };
 }
 
+/**
+ * The schedules whose time has come, locked for this caller. Accounts before guests (who can be made by the dozen), and
+ * in turns: everyone's first due one before anyone's second, so nobody's pile of schedules holds up the others'.
+ */
+export const dueSchedules = (tx: TransactionSql, limit: number) => tx`
+  select s.*, s.updated_at::text as revision from public.schedules s
+  join (
+    select d.id, row_number() over (partition by d.user_id order by d.next_run_at) as turn,
+      exists (select 1 from public.guest_usage g where g.user_id = d.user_id) as guest
+    from public.schedules d where d.enabled and d.next_run_at <= now()
+  ) q on q.id = s.id
+  where s.enabled and s.next_run_at <= now()
+  order by q.guest, q.turn, s.next_run_at limit ${limit} for update of s skip locked`;
+
 /** Adds a schedule, counted under the account's lock so creating several at once can't pass the limit. */
 export async function insertSchedule(n: NewSchedule) {
+  const guest = await isGuest(n.userId);
+  const most = guest ? GUEST_SCHEDULES : MAX_SCHEDULES;
   const next = !n.enabled ? null : n.runAt ?? nextRun(n.cron!, n.timezone);
   const row = await db().begin(async (tx) => {
     await tx`select pg_advisory_xact_lock(hashtext(${'wren-schedules:' + n.userId}))`;
@@ -73,14 +91,14 @@ export async function insertSchedule(n: NewSchedule) {
       if (same) return same;
     }
     const [c] = await tx`select count(*)::int as n from public.schedules where user_id = ${n.userId}`;
-    if (c.n >= MAX_SCHEDULES) return null;
+    if (c.n >= most) return null;
     const [r] = await tx`
       insert into public.schedules (user_id, agent_id, name, prompt, cron, run_at, timezone, enabled, next_run_at, source_session_id)
       values (${n.userId}, ${n.agentId}, ${n.name}, ${n.prompt}, ${n.cron}, ${n.runAt}, ${n.timezone}, ${n.enabled}, ${next}, ${n.sourceSessionId ?? null})
       returning *`;
     return r;
   });
-  if (!row) throw new HttpError(400, `You can have up to ${MAX_SCHEDULES} schedules.`, 'limit');
+  if (!row) throw new HttpError(400, guest ? `You can have up to ${most} schedules without an account. Delete one, or create an account in Settings.` : `You can have up to ${most} schedules.`, 'limit');
   return row;
 }
 
@@ -156,7 +174,8 @@ export function knownTimeZone(timezone: string): boolean {
  * they don't follow the wall clock there: "5,55 1,3 * * *" runs at 1:55 and then 3:05 the night
  * Melbourne's clocks go forward.
  */
-export function validateCron(cron: string, timezone: string, from = new Date()) {
+export function validateCron(cron: string, timezone: string, from = new Date(), user?: { guest?: boolean }) {
+  const gap = user?.guest ? GUEST_SCHEDULE_GAP_MS : MIN_GAP_MS;
   if (!knownTimeZone(timezone)) throw new HttpError(400, 'Unknown time zone.', 'invalid');
   const fields = cron.trim().split(/\s+/);
   if (fields.length !== 5) throw new HttpError(400, 'Use a 5-field cron expression (minute hour day month weekday).', 'invalid');
@@ -164,13 +183,13 @@ export function validateCron(cron: string, timezone: string, from = new Date()) 
   if (/(?:^|[^a-zA-Z])H(?:[^a-zA-Z]|$)/i.test(cron)) throw new HttpError(400, 'Use fixed numbers or steps (not H) in cron schedules.', 'invalid');
   const first = nextRun(cron, timezone, from).getTime(); // reports an invalid expression
   const end = first + CHECK_DAYS * DAY_MS;
-  const tooOften = () => new HttpError(400, 'Schedules can run at most every 15 minutes.', 'invalid');
+  const tooOften = () => new HttpError(400, user?.guest ? 'Without an account, schedules can run at most once an hour.' : 'Schedules can run at most every 15 minutes.', 'invalid');
   const { minute, hour } = CronExpressionParser.parse(cron, { tz: timezone }).fields;
   const minutes = minute.values; // in order, no repeats (cron-parser refuses them)
   const hours = new Set<number>(hour.values);
-  for (let i = 1; i < minutes.length; i++) if ((minutes[i] - minutes[i - 1]) * MINUTE_MS < MIN_GAP_MS) throw tooOften();
+  for (let i = 1; i < minutes.length; i++) if ((minutes[i] - minutes[i - 1]) * MINUTE_MS < gap) throw tooOften();
   const offset = offsetIn(timezone);
-  if ((60 - minutes[minutes.length - 1] + minutes[0]) * MINUTE_MS < MIN_GAP_MS) {
+  if ((60 - minutes[minutes.length - 1] + minutes[0]) * MINUTE_MS < gap) {
     // An hour's last run is too close to the next hour's first.
     for (let h = 0; h < 23; h++) if (hours.has(h) && hours.has(h + 1)) throw tooOften();
     if (hours.has(23) && hours.has(0)) {
@@ -193,7 +212,7 @@ export function validateCron(cron: string, timezone: string, from = new Date()) 
     let prev = it.next().getTime();
     while (prev < at + reach) {
       const next = it.next().getTime();
-      if (next - prev < MIN_GAP_MS) throw tooOften();
+      if (next - prev < gap) throw tooOften();
       prev = next;
     }
   }

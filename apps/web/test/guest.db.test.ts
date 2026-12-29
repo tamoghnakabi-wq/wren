@@ -76,10 +76,122 @@ describe.skipIf(!local)('without an account (database)', () => {
     await expect(guest.assertRoom(a, 1000)).resolves.toBeUndefined();
     await expect(guest.assertRoom(a, 1001)).rejects.toMatchObject({ status: 413, code: 'account_needed' });
     await expect(guest.assertRoom(b, 1001)).resolves.toBeUndefined();
-    await file(a, guest.ALL_GUESTS_BYTES);
-    await expect(guest.assertRoom(b, 1001)).rejects.toMatchObject({ status: 413, code: 'account_needed' });
+    // The others left 100 MB: a quarter of that is this one's, so there is still room for whoever comes next.
+    await file(a, guest.ALL_GUESTS_BYTES - 2 * guest.GUEST_BYTES + 1000);
+    await expect(guest.assertRoom(b, guest.GUEST_BYTES / 4 - 100_000)).resolves.toBeUndefined();
+    await expect(guest.assertRoom(b, guest.GUEST_BYTES / 4 + 1)).rejects.toMatchObject({ status: 413, code: 'account_needed' });
     await expect(guest.assertRoom(c, guest.ALL_GUESTS_BYTES * 2)).resolves.toBeUndefined();
     await sql`delete from public.artifacts where user_id = ${a}`;
+  });
+
+  it('counts files on their way, and hands out a guest’s upload for the size it was said to have', async () => {
+    process.env.BLOB_READ_WRITE_TOKEN = 'vercel_blob_rw_test_secret';
+    const blob = await import('../src/lib/blob');
+    const mb = 1024 * 1024;
+    const a = await person();
+    const start = (size: number) => blob.startUpload({ userId: a, name: 'a.txt', size, maxBytes: 50 * mb });
+    // Five at once: only those that fit together are let through.
+    const got = await Promise.allSettled([start(40 * mb), start(40 * mb), start(40 * mb), start(40 * mb)]);
+    expect(got.filter((r) => r.status === 'fulfilled')).toHaveLength(2);
+    const one = got.find((r) => r.status === 'fulfilled') as PromiseFulfilledResult<{ token: string }>;
+    const signed = Buffer.from(one.value.token.split('_').pop()!, 'base64').toString();
+    expect(JSON.parse(Buffer.from(signed.slice(signed.indexOf('.') + 1), 'base64').toString()).maximumSizeInBytes).toBe(40 * mb);
+    for (let i = 0; i < guest.GUEST_PENDING_UPLOADS - 2; i++) await start(10);
+    await expect(start(10)).rejects.toMatchObject({ status: 429 });
+  });
+
+  it('counts what a guest keeps in the database, whichever way it gets there, and stops at the limit', async () => {
+    const [a, c] = [await person(), await person(0, false)];
+    const usage = async (id: string) => (await sql`select bytes::int, written::int, tasks from public.guest_usage where user_id = ${id}`)[0];
+    expect(await usage(c)).toBeUndefined();
+    const start = await usage(a);
+    const mac = await device(a);
+    const id = await agent(a, 'desktop');
+    const run = await runs.startTask({ userId: a, agentId: id, text: 'Hi' });
+    const one = await usage(a);
+    expect(one.tasks).toBe(1);
+    expect(one.bytes).toBeGreaterThan(start.bytes + 1000);
+
+    // A computer checking in changes nothing worth counting.
+    await sql`update public.devices set last_seen_at = now() where id = ${mac}`;
+    expect(await usage(a)).toEqual(one);
+
+    // Steps as a computer sends them. Text that doesn't compress, so it takes the room it says.
+    const { randomBytes } = await import('node:crypto');
+    const { DbRunStore } = await import('../src/lib/runner/store');
+    const store = new DbRunStore({ runId: run.runId, sessionId: run.sessionId, userId: a, agentId: id, agentName: 'Pip' } as ConstructorParameters<typeof DbRunStore>[0]);
+    const big = () => randomBytes(1.5 * 1024 * 1024).toString('base64'); // 2 MB of text
+    const step = await store.append('tool', { output: big() });
+    expect((await usage(a)).bytes).toBeGreaterThan(one.bytes + 1024 * 1024);
+    // Made small again: the room comes back, but it was written.
+    await store.update(step.id, { data: { output: '' } });
+    expect((await usage(a)).bytes).toBeLessThan(one.bytes + 5000);
+    expect((await usage(a)).written).toBeGreaterThan(1024 * 1024);
+
+    let refused: Error | undefined;
+    for (let i = 0; i < 40 && !refused; i++) await store.append('tool', { output: big() }).catch((e: Error) => (refused = e));
+    expect(refused).toMatchObject({ code: 'WRG01', message: expect.stringMatching(/keeps up to 25 MB/) });
+    expect((await usage(a)).bytes).toBeLessThanOrEqual(25 * 1024 * 1024);
+    // Whoever asked for it reads those words, not "something went wrong".
+    const { route } = await import('../src/lib/http');
+    const res = await route(() => Promise.reject(refused))(new Request('http://x'), undefined);
+    expect([res.status, await res.json()]).toEqual([403, { error: refused!.message, code: 'account_needed' }]);
+    // The task can still end and say why; a new one can't start.
+    await expect(store.append('status', { text: 'Stopped: no more room.' })).resolves.toBeTruthy();
+    await sql`update public.guest_usage set bytes = ${25 * 1024 * 1024 + 1} where user_id = ${a}`;
+    await expect(runs.startTask({ userId: a, agentId: id, text: 'More' })).rejects.toMatchObject({ code: 'WRG01' });
+
+    // Deleting the task gives the room back, in one go.
+    await sql`delete from public.sessions where id = ${run.sessionId}`;
+    expect((await usage(a)).bytes).toBeLessThan(10 * 1024 * 1024);
+    await expect(runs.startTask({ userId: a, agentId: id, text: 'Again' })).resolves.toBeTruthy();
+
+    // So many tasks a day, and none of it for someone with an account.
+    await sql`update public.guest_usage set tasks = 300 where user_id = ${a}`;
+    await expect(runs.startTask({ userId: a, agentId: id, text: 'One more' })).rejects.toMatchObject({ code: 'WRG01', message: expect.stringMatching(/300 tasks a day/) });
+    await sql`update public.guest_usage set day = current_date - 1 where user_id = ${a}`;
+    await expect(runs.startTask({ userId: a, agentId: id, text: 'Tomorrow' })).resolves.toBeTruthy();
+    await sql`update auth.users set email = ${`p-${a.slice(0, 8)}@example.test`}, is_anonymous = false where id = ${a}`;
+    expect(await usage(a)).toBeUndefined();
+  });
+
+  it('watches every table that keeps someone’s rows', async () => {
+    const missing = await sql`
+      select c.relname from pg_class c join pg_attribute a on a.attrelid = c.oid and a.attname = 'user_id' and not a.attisdropped
+      where c.relnamespace = 'public'::regnamespace and c.relkind = 'r' and c.relname <> 'guest_usage'
+        and (select count(*) from pg_trigger t where t.tgrelid = c.oid and t.tgname in ('wren_count_guest', 'wren_uncount_guest')) <> 2`;
+    // A new table with a user_id needs both triggers (the loop at the end of migration 0023).
+    expect(missing.map((m) => m.relname)).toEqual([]);
+  });
+
+  it('starts due schedules in turns, accounts’ before guests’', async () => {
+    const { dueSchedules } = await import('../src/lib/schedules');
+    const [busy, other, g] = [await person(0, false), await person(0, false), await person()];
+    const due = async (userId: string, name: string, minutes: number) =>
+      sql`insert into public.schedules (user_id, agent_id, name, prompt, cron, timezone, enabled, next_run_at) values (${userId}, ${await agent(userId, 'desktop')}, ${name}, 'Hi', '0 9 * * *', 'UTC', true, now() - make_interval(mins => ${minutes}))`;
+    await due(g, 'guest 1', 999_999);
+    for (const [name, minutes] of [['busy 1', 90], ['busy 2', 80], ['busy 3', 70]] as const) await due(busy, name, 900_000 + minutes);
+    await due(other, 'other 1', 900_000);
+    await sql.begin(async (tx) => {
+      const names = (await dueSchedules(tx, 1000)).map((r) => r.name as string).filter((n) => /^(busy|other|guest) \d$/.test(n));
+      expect(names).toEqual(['busy 1', 'other 1', 'busy 2', 'busy 3', 'guest 1']);
+    });
+  });
+
+  it('gives a guest a few schedules, at most hourly, and none for an agent that needs a cloud computer', async () => {
+    const schedules = await import('../src/lib/schedules');
+    const a = await person();
+    const id = await agent(a, 'desktop');
+    const add = () => schedules.insertSchedule({ userId: a, agentId: id, name: 'Daily', prompt: 'Hi', cron: '0 9 * * *', runAt: null, timezone: 'UTC', enabled: true });
+    for (let i = 0; i < guest.GUEST_SCHEDULES; i++) await add();
+    await expect(add()).rejects.toMatchObject({ code: 'limit', message: expect.stringMatching(/up to 5 schedules without an account/) });
+    expect(() => schedules.validateCron('0,30 * * * *', 'UTC', undefined, { guest: true })).toThrow(/once an hour/);
+    expect(() => schedules.validateCron('0 * * * *', 'UTC', undefined, { guest: true })).not.toThrow();
+    expect(() => schedules.validateCron('0,30 * * * *', 'UTC', undefined, { guest: false })).not.toThrow();
+    const model = { source: 'xai', model: 'x' } as const;
+    expect(() => guest.assertAgentWorks({ guest: true }, { runtime: 'cloud', model })).toThrow(/Cloud computers need/);
+    for (const ok of [{ runtime: 'desktop', model }, { runtime: 'cloud', model: { source: 'codex', model: 'x' } as const }]) expect(() => guest.assertAgentWorks({ guest: true }, ok)).not.toThrow();
+    expect(() => guest.assertAgentWorks({ guest: false }, { runtime: 'cloud', model })).not.toThrow();
   });
 
   it('deletes only guests nobody has used for long, with their files', async () => {
@@ -100,8 +212,10 @@ describe.skipIf(!local)('without an account (database)', () => {
     await device(oldLinked, 2);
     const account = await person(400, false);
 
-    const n = Number((await sql`select public.wren_delete_idle_guests(100) as n`)[0].n);
-    expect(n).toBeGreaterThanOrEqual(2);
+    const idle = (await sql`select public.wren_idle_guests(200) as id`).map((r) => r.id as string);
+    expect(idle).toEqual(expect.arrayContaining([empty, old]));
+    // Asked for by name too, only the idle ones go: each is looked at again when its turn comes.
+    for (const id of made) await sql`select public.wren_delete_idle_guest(${id})`;
     expect({ fresh: await there(fresh), empty: await there(empty), emptyBack: await there(emptyBack), maker: await there(maker), old: await there(old), oldBack: await there(oldBack), oldLinked: await there(oldLinked), account: await there(account) }).toEqual({
       fresh: true,
       empty: false,
@@ -117,10 +231,11 @@ describe.skipIf(!local)('without an account (database)', () => {
 
   it('can’t be asked by a browser to look someone up or delete anyone', async () => {
     const [r] = await sql`select
-      has_function_privilege('authenticated', 'public.wren_delete_idle_guests(int)', 'execute') or has_function_privilege('anon', 'public.wren_delete_idle_guests(int)', 'execute') as del,
+      has_function_privilege('authenticated', 'public.wren_delete_idle_guest(uuid)', 'execute') or has_function_privilege('anon', 'public.wren_delete_idle_guest(uuid)', 'execute')
+        or has_function_privilege('authenticated', 'public.wren_idle_guests(int)', 'execute') or has_table_privilege('authenticated', 'public.guest_usage', 'select, insert, update, delete') as del,
       has_function_privilege('authenticated', 'public.wren_guest_idle_since(uuid)', 'execute') or has_function_privilege('anon', 'public.wren_guest_idle_since(uuid)', 'execute') as idle,
       has_function_privilege('authenticated', 'public.wren_mfa_state(uuid,uuid)', 'execute') or has_function_privilege('anon', 'public.wren_mfa_state(uuid,uuid)', 'execute') as state,
-      has_function_privilege('wren_api', 'public.wren_delete_idle_guests(int)', 'execute') and has_function_privilege('wren_api', 'public.wren_mfa_state(uuid,uuid)', 'execute') as api`;
+      has_function_privilege('wren_api', 'public.wren_delete_idle_guest(uuid)', 'execute') and has_function_privilege('wren_api', 'public.wren_idle_guests(int)', 'execute') and has_function_privilege('wren_api', 'public.wren_mfa_state(uuid,uuid)', 'execute') as api`;
     expect(r).toEqual({ del: false, idle: false, state: false, api: true });
   });
 });

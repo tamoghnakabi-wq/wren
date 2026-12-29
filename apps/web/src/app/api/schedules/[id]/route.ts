@@ -1,5 +1,6 @@
 import { HttpError, requireUser } from '@/lib/auth';
 import { db } from '@/lib/db';
+import { assertAgentWorks } from '@/lib/guest';
 import { body, json, notFound, route, uuid } from '@/lib/http';
 import { knownTimeZone, nextRun, SchedulePatchSchema, validateCron, validateRunAt } from '@/lib/schedules';
 
@@ -14,8 +15,9 @@ export const PATCH = route<Ctx>(async (req, ctx) => {
   if (!cur) notFound('Schedule not found.');
   const targetAgent = b.agentId ?? cur.agent_id;
   if (b.agentId || (b.enabled ?? cur.enabled)) {
-    const [a] = await sql`select id from public.agents where id = ${targetAgent} and user_id = ${user.id} and archived_at is null`;
+    const [a] = await sql`select id, runtime, model from public.agents where id = ${targetAgent} and user_id = ${user.id} and archived_at is null`;
     if (!a) notFound('Agent not found.');
+    assertAgentWorks(user, a);
   }
   // A new repeat makes it repeat, a new time makes it run once; otherwise it stays as it was.
   const runAt: Date | null = b.cron ? null : b.runAt ? new Date(b.runAt) : cur.run_at ? new Date(cur.run_at) : null;
@@ -27,7 +29,7 @@ export const PATCH = route<Ctx>(async (req, ctx) => {
     if (!knownTimeZone(next.timezone)) throw new HttpError(400, 'Unknown time zone.', 'invalid');
     // A time that has passed (a one-off that couldn't start) has to be set again to switch it back on.
     if (next.enabled) validateRunAt(runAt);
-  } else validateCron(next.cron!, next.timezone);
+  } else validateCron(next.cron!, next.timezone, undefined, user);
   const [s] = await sql`
     update public.schedules set name = ${next.name}, prompt = ${next.prompt}, cron = ${next.cron}, run_at = ${runAt}, timezone = ${next.timezone},
       enabled = ${next.enabled}, agent_id = ${next.agent_id},

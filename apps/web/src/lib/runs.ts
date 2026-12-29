@@ -405,6 +405,8 @@ export async function editSessionMessage(i: {
     const targetData = (target?.data ?? {}) as Record<string, unknown>;
     if (!target || targetData.role !== 'user') throw new HttpError(404, 'Message not found.', 'not_found');
     if (targetData.answersCallId) throw new HttpError(400, 'Answers to an agent’s question can’t be edited.', 'invalid');
+    // Another agent's question would come back as the user's own words, with what only the user may ask for.
+    if (targetData.from) throw new HttpError(400, 'Another agent asked this. Send this agent a message of your own instead.', 'invalid');
 
     // The files the user attached to it stay; the ones the agent always has are added again as they are now (below).
     const own = (Array.isArray(targetData.attachments) ? (targetData.attachments as TaskAttachment[]) : []).filter((a) => !a.pinned);
@@ -522,8 +524,8 @@ async function continueActiveRun(sessionId: string, userId: string, agentId: str
       values (${userId}, ${sessionId}, ${active.id}, 'message', 'done', ${tx.json(message as unknown as Json)})`;
     await tx`update public.sessions set last_event_at = now() where id = ${sessionId}`;
     await addMentioned(tx, sessionId, (message.mentions as MentionedAgent[] | undefined) ?? []);
-    // A model chosen since this run began is used from this message on: the next turn reads the run again.
-    if (choiceFor(session.agent_model, session.model)) await tx`update public.runs set model = ${tx.json(taskModel(session.agent_model, session.model) as unknown as Json)} where id = ${active.id} and model->>'source' = ${session.agent_model.source}`;
+    // The model chosen by now (or the agent's own again) is used from this message on: the next turn reads the run again.
+    if (session.agent_model?.source) await tx`update public.runs set model = ${tx.json(taskModel(session.agent_model, session.model) as unknown as Json)} where id = ${active.id} and model->>'source' = ${session.agent_model.source}`;
     // Waiting out a plan's usage limit: sending now would only hit it again, so the message goes when the
     // task carries on (at the reset, or when the user presses Resume now).
     if (active.limited) return { runId: active.id as string, kick: false };
