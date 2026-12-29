@@ -31,10 +31,11 @@ export function ModelMenu({ agent, own, onPick, onDone, inTask, working, disable
   const search = useRef<HTMLInputElement>(null);
   const toast = useToast();
   const router = useRouter();
-  const usual: TaskModel = agent.model;
+  // An agent saved without a brain has no model at all (`{}`): there is nothing to show until it gets one.
+  const usual: TaskModel = { source: agent.model?.source ?? '', model: agent.model?.model ?? '', effort: agent.model?.effort };
   const now = own ?? usual;
   const { models, loading, note, starter } = useModelChoices(agent, open, now.model);
-  const source = agent.model?.source ?? '';
+  const source = usual.source;
   const chosen = models.find((m) => m.id === now.model);
   const efforts = effortChoices(source, chosen, now.effort);
   const name = modelName(now.model, models);

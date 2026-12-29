@@ -195,13 +195,14 @@ describe.skipIf(!local)('agents asking agents (database)', () => {
     await sql`update public.runs set status = 'waiting', lease_id = null, lease_until = null where id = ${t.runId}`;
     // The answer is in, but the wake-up never happened (as if the server died between the two).
     await sql`update public.runs set status = 'completed', result = 'done', ended_at = now() - interval '1 minute' where session_id = ${sessionId}`;
-    expect(await runs.tidyAsks()).toMatchObject({ woken: 1 });
+    // (It looks at everyone's: other tests share this database.)
+    expect((await runs.tidyAsks()).woken).toBeGreaterThanOrEqual(1);
     expect(await run(t.runId)).toMatchObject({ status: 'queued' });
 
     const t2 = await askingTask();
     const { sessionId: s2 } = (await ask(t2.runId, await t2.step())) as { sessionId: string };
     await sql`update public.runs set created_at = now() - make_interval(mins => ${runs.ASK_MINUTES + 1}) where session_id = ${s2}`;
-    expect(await runs.tidyAsks()).toMatchObject({ stopped: 1 });
+    expect((await runs.tidyAsks()).stopped).toBeGreaterThanOrEqual(1);
     expect((await childRun(s2)).status).toBe('cancelled');
   });
 
