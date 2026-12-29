@@ -7,7 +7,7 @@ import { cx } from '../ui';
  */
 export function FormBar({ children, className }: { children: ReactNode; className?: string }) {
   return (
-    <div className={cx('sticky bottom-[calc(4rem+env(safe-area-inset-bottom))] z-10 mt-10 flex items-center gap-2 border-t border-border bg-bg py-3.5 lg:-bottom-14 lg:-mb-14', className)}>
+    <div className={cx('sticky bottom-[calc(4rem+env(safe-area-inset-bottom))] z-10 mt-10 -mb-[calc(3rem-env(safe-area-inset-bottom))] flex items-center gap-2 border-t border-border bg-bg py-3.5 lg:-bottom-14 lg:-mb-14', className)}>
       {children}
     </div>
   );

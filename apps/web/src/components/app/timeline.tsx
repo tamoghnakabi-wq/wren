@@ -960,10 +960,10 @@ function SavedSecret({ ev, name }: { ev: EventRow; name: string }) {
 
 function StepStatus({ status }: { status: string }) {
   const sr = (label: string) => <span className="sr-only">{label}</span>;
-  if (status === 'running' || status === 'pending') return <span className="flex">{sr('Running')}<Loader2 className="h-3.5 w-3.5 animate-spin text-success" aria-hidden /></span>;
+  if (status === 'running' || status === 'pending') return <span className="flex">{sr('Running')}<Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin text-success" aria-hidden /></span>;
   if (status === 'done') return <span className="flex">{sr('Done')}<Check className="h-3.5 w-3.5 text-success" aria-hidden /></span>;
   if (status === 'awaiting_approval') return <span className="flex">{sr('Waiting for approval')}<Hand className="h-3.5 w-3.5 text-warning" aria-hidden /></span>;
-  if (status === 'awaiting_agent') return <span className="flex">{sr('Waiting for the other agent')}<Loader2 className="h-3.5 w-3.5 animate-spin text-faint" aria-hidden /></span>;
+  if (status === 'awaiting_agent') return <span className="flex">{sr('Waiting for the other agent')}<Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin text-faint" aria-hidden /></span>;
   if (status === 'denied') return <span className="text-[11.5px] font-medium text-warning">Denied</span>;
   if (status === 'cancelled') return <span className="text-[11.5px] text-faint">Stopped</span>;
   if (status === 'unfinished') return <span className="text-[11.5px] text-faint">Didn’t finish</span>;

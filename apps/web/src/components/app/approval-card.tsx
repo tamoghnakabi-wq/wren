@@ -2,14 +2,14 @@
 
 import Link from 'next/link';
 import { Check, ShieldAlert, ShieldCheck } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { api } from '@/lib/client/api';
 import { argsShown } from '@/lib/client/arg-rows';
 import { desktop } from '@/lib/client/desktop';
 import type { Approval } from '@/lib/client/types';
 import { AgentAvatar } from '../agent-avatar';
 import { Button, cx, Input, timeAgo, useConfirm, useToast } from '../ui';
-import { approvalRule } from '@wren/core/rules';
+import { approvalRule, otherArgs } from '@wren/core/rules';
 import { ArgRows } from './arg-rows';
 import { useApp } from './provider';
 import { CodeText } from '@/components/app/code-text';
@@ -21,18 +21,19 @@ const RISK = {
   critical: { label: 'Critical', cls: 'text-danger' },
 } as const;
 
-function preview(args: Record<string, unknown> | undefined): ReturnType<typeof argsShown> {
+function preview(tool: string, args: Record<string, unknown> | undefined): ReturnType<typeof argsShown> {
   if (!args) return null;
-  // task.schedule: what starts, and when on this device's clock.
-  if (typeof args.task === 'string' && typeof args.when === 'string') {
+  // What starts, and when on this device's clock.
+  if (tool === 'task.schedule' && typeof args.task === 'string' && typeof args.when === 'string') {
     const at = new Date(args.when);
-    const when = Number.isFinite(at.getTime()) ? at.toLocaleString(undefined, { weekday: 'long', day: 'numeric', month: 'long', hour: 'numeric', minute: '2-digit' }) : args.when;
-    return { text: `Starts on its own: ${when}\n\n${args.task}` };
+    const when = Number.isFinite(at.getTime()) ? at.toLocaleString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : args.when;
+    const rest = otherArgs(args, ['task', 'when', 'title']);
+    return { text: `Starts on its own: ${when}\n\n${typeof args.title === 'string' && args.title ? `${args.title}\n\n` : ''}${args.task}${rest && `\n\n${rest}`}` };
   }
   return argsShown(args);
 }
 
-export function ApprovalCard({ approval, showAgent = true, compact }: { approval: Approval; showAgent?: boolean; compact?: boolean }) {
+export function ApprovalCard({ approval, showAgent = true }: { approval: Approval; showAgent?: boolean }) {
   const { agentById } = useApp();
   const toast = useToast();
   const confirm = useConfirm();
@@ -42,8 +43,18 @@ export function ApprovalCard({ approval, showAgent = true, compact }: { approval
   // "Deny with a reason": what the user types goes to the agent with the denial.
   const [asking, setAsking] = useState(false);
   const [note, setNote] = useState('');
-  // The preview scrolls after a few lines, which is easy to miss: a button says how much there is and opens it.
+  // The preview scrolls after a few lines, which is easy to miss: a button says how much there is and opens it. Measured,
+  // not counted: how much fits depends on how wide the card is.
   const [full, setFull] = useState(false);
+  const [long, setLong] = useState(false);
+  const details = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = details.current?.firstElementChild;
+    if (!el || full) return;
+    const seen = new ResizeObserver(() => setLong(el.scrollHeight > el.clientHeight + 1));
+    seen.observe(el);
+    return () => seen.disconnect();
+  }, [full]);
   const agent = agentById(approval.agent_id);
   const r = RISK[approval.risk];
   const decide = async (approve: boolean, reason?: string, remember?: boolean) => {
@@ -84,15 +95,14 @@ export function ApprovalCard({ approval, showAgent = true, compact }: { approval
       setBusy(null);
     }
   };
-  const shown = preview(approval.detail?.args);
+  const shown = preview(approval.tool, approval.detail?.args);
   const text = !shown ? '' : 'text' in shown ? shown.text : shown.rows.map((x) => x.value).join('\n');
   const lines = text.trimEnd().split('\n').length;
-  const long = lines > 9 || text.length > 500;
   const box = cx('overflow-auto p-3 scrollbar-thin', !full && 'scroll-fade max-h-48');
-  let details: ReactNode = null;
-  if (shown && !compact)
-    details = (
-      <div className="mt-2.5 overflow-hidden rounded-xl border border-border bg-bg-subtle">
+  let what: ReactNode = null;
+  if (shown)
+    what = (
+      <div ref={details} className="mt-2.5 overflow-hidden rounded-xl border border-border bg-bg-subtle">
         {'text' in shown ? <pre className={cx(box, 'font-mono text-[12px] leading-relaxed whitespace-pre-wrap')}>{shown.text}</pre> : <ArgRows rows={shown.rows} className={cx(box, 'text-[13px]')} />}
       </div>
     );
@@ -117,10 +127,10 @@ export function ApprovalCard({ approval, showAgent = true, compact }: { approval
           </div>
           <p className="mt-1 text-[15px] font-medium break-words"><CodeText text={approval.title} /></p>
           {approval.detail?.reason && <p className="mt-0.5 text-[13px] text-muted">This {approval.detail.reason}.</p>}
-          {details}
-          {details && long && (
+          {what}
+          {what && long && (
             <button type="button" onClick={() => setFull(!full)} aria-expanded={full} className="mt-1.5 text-[13px] text-muted hover:text-text">
-              {full ? 'Show less' : lines > 9 ? `Show all ${lines.toLocaleString()} lines` : 'Show all of it'}
+              {full ? 'Show less' : lines > 6 ? `Show all ${lines.toLocaleString()} lines` : 'Show all of it'}
             </button>
           )}
           <div className="mt-3 flex flex-wrap items-center gap-2">

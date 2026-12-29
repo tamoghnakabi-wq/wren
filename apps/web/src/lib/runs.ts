@@ -660,7 +660,9 @@ export async function finishRun(runId: string, outcome: LoopOutcome, leaseId?: s
       // answer on an ended run should look as if it is still running.
       await tx`update public.events set status = 'cancelled' where run_id = ${runId} and type = 'tool' and status in ('pending', 'awaiting_approval', 'awaiting_input', 'awaiting_secret', 'awaiting_agent', 'running')`;
       await tx`update public.events set status = 'failed' where run_id = ${runId} and type = 'message' and status = 'streaming'`;
-      await tx`update public.approvals set status = 'cancelled' where run_id = ${runId} and status = 'pending'`;
+      const asked = await tx`update public.approvals set status = 'cancelled' where run_id = ${runId} and status = 'pending' returning id`;
+      // Nobody has to answer these any more: they no longer count in the Inbox.
+      if (asked.length) await tx`update public.notifications set read_at = now() where user_id = ${run.user_id} and session_id = ${run.session_id} and kind = 'approval' and read_at is null`;
     }
     await tx`update public.sessions set status = ${resume ? 'queued' : SESSION_STATUS[o.kind]}, last_event_at = now() where id = ${run.session_id}`;
     if (terminal) await tx`delete from public.run_live where run_id = ${runId}`;

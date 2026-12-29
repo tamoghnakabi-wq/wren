@@ -20,6 +20,7 @@ describe('what an action was given, as rows', () => {
   it('shows a command, a file’s content and nested data as they were sent', () => {
     expect(argsShown({ command: 'ls -la', cwd: '/tmp' })).toEqual({ text: 'ls -la\n\n[in /tmp]' });
     expect(argsShown({ path: 'a.txt', content: 'hi' })).toEqual({ text: 'a.txt\n\nhi' });
+    expect(argsShown({ command: 'ls', host: 'production-db' })).toEqual({ text: 'ls\n\n[host: "production-db"]' });
     expect(argsShown({ event: { title: 'x' } })).toEqual({ text: JSON.stringify({ event: { title: 'x' } }, null, 2) });
     expect(argsShown({ to: [{ email: 'a@example.test' }] })).toHaveProperty('text');
     expect(argsShown({})).toBeNull();

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { become, change, close, fit, front, MAX_AWAY, MAX_WINDOWS, MIN_H, MIN_W, open, parse, RAIL, type WindowsState } from '../src/lib/client/windows';
+import { become, change, close, fit, front, MAX_AWAY, MAX_WINDOWS, MIN_H, MIN_W, open, parse, RAIL, smaller, type ChatWindow, type WindowsState } from '../src/lib/client/windows';
 
 const room = { w: 1440, h: 900, top: 0 };
 const empty: WindowsState = { list: [], side: 440 };
@@ -37,6 +37,90 @@ describe('floating chat windows', () => {
     expect(b.x + b.w).toBeLessThan(a.x);
     expect([b.y, b.h]).toEqual([a.y, a.h]);
   });
+  const over = (o: ChatWindow, w: ChatWindow) => o.x < w.x + w.w && w.x < o.x + o.w && o.y < w.y + 48 && w.y < o.y + o.h;
+  const hidden = (a: ChatWindow, b: ChatWindow) => a.x >= b.x && a.x + a.w <= b.x + b.w && a.y >= b.y && a.y + a.h <= b.y + b.h;
+  it('leaves an edge of every window in sight when an older one comes to the front', () => {
+    for (const at of [{ w: 1200, h: 800, top: 0, left: 272 }, { w: 1024, h: 768, top: 0, left: 272 }, { w: 1440, h: 900, top: 0, left: 272 }])
+      for (const side of [false, true]) {
+        let s = side && at.w >= 1180 ? open(empty, id(9), 'side', at) : empty;
+        for (let i = 0; i < 4; i++) s = open(s, id(i), 'float', at);
+        const f = s.list.filter((w) => w.mode === 'float');
+        for (const a of f) for (const b of f) if (a !== b) expect(hidden(a, b), `${at.w} ${a.id} behind ${b.id}`).toBe(false);
+      }
+  });
+  it('finds a free place however often one is opened and the one before it closed', () => {
+    const at = { w: 1200, h: 800, top: 0, left: 272 };
+    let s = open(empty, id(0), 'float', at);
+    for (let i = 1; i < 30; i++) {
+      s = open(s, id(i), 'float', at);
+      expect(covered(s), `number ${i}`).toEqual([]);
+      s = close(s, id(i - 1));
+    }
+    // It doesn't get smaller each time either.
+    expect(Math.max(...open(close(s, id(29)), id(30), 'float', at).list.map((w) => w.h))).toBe(640);
+  });
+  it('gives a window its own size back once there is room again', () => {
+    const at = { w: 1200, h: 800, top: 0, left: 272 };
+    let s = open(empty, id(1), 'float', at);
+    s = change(s, id(1), { w: 500, h: 600 }, at);
+    s = open(open(s, id(2), 'side', at), id(1), 'float', at);
+    expect(s.list.find((w) => w.id === id(1))!.w).toBeLessThan(500);
+    s = open(close(s, id(2)), id(3), 'side', { ...at, w: 1900, h: 1000 });
+    s = change(s, id(1), { mode: 'side' }, { ...at, w: 1900, h: 1000 });
+    s = open(s, id(4), 'side', { ...at, w: 1900, h: 1000 });
+    expect(s.list.find((w) => w.id === id(1))).toMatchObject({ w: 500, h: 600 });
+  });
+  it('makes way when the chat at the side moves for the ones put away, and when the app gets narrower', () => {
+    const at = { ...room, left: 272 };
+    let s = open(open(open(empty, id(1), 'side', at), id(2), 'float', at), id(3), 'float', at);
+    s = change(s, id(3), { mode: 'away' }, at);
+    const two = s.list.find((w) => w.id === id(2))!;
+    expect(two.x + two.w).toBeLessThanOrEqual(at.w - RAIL - s.side - 8);
+    s = smaller(s, { ...at, w: 1220 }, at.w);
+    const now = s.list.find((w) => w.id === id(2))!;
+    expect(now.x + now.w).toBeLessThanOrEqual(1220 - RAIL - s.side - 8);
+    // One put over the chat at the side by hand stays there.
+    const by = change(open(open(empty, id(1), 'side', at), id(2), 'float', at), id(2), { x: 900, y: 100 }, at);
+    expect(smaller(by, { ...at, w: 1400 }, at.w).list.find((w) => w.id === id(2))!.x).toBe(900);
+  });
+  // Whatever someone does, in any order. Seeded, so a failure comes back the same.
+  for (const at of [{ w: 1024, h: 700, top: 0, left: 272 }, { w: 1200, h: 800, top: 38, left: 272, foot: 130 }, { w: 1440, h: 900, top: 0, left: 272, foot: 130 }, { w: 1920, h: 1080, top: 0, left: 68 }])
+    for (const byHand of [false, true])
+      it(`keeps every name and button in reach through any mix of steps (${at.w} px${byHand ? ', some moved by hand' : ''})`, () => {
+        for (let seed = 1; seed <= 60; seed++) {
+          let q = seed * 7919;
+          const rnd = (n: number) => ((q = (q * 1103515245 + 12345) % 2147483648), Math.floor((q / 2147483648) * n));
+          const log: string[] = [];
+          let s = empty;
+          let r = at;
+          for (let k = 0, n = 0; k < 40; k++) {
+            const pick = (l: ChatWindow[]) => l[rnd(l.length)]?.id;
+            const f = s.list.filter((w) => w.mode === 'float');
+            const away = s.list.filter((w) => w.mode === 'away');
+            const op = rnd(byHand ? 12 : 10);
+            let opened: string | undefined;
+            if (op < 4) s = open(s, (opened = id(++n)), 'float', r);
+            else if (op === 4 && s.list.length) s = close(s, pick(s.list));
+            else if (op === 5 && r.w >= 1180) s = open(s, rnd(2) || !s.list.length ? id(++n) : pick(s.list), 'side', r);
+            else if (op === 6 && f.length) s = change(s, pick(f), { mode: 'away' }, r);
+            else if (op === 7 && away.length) s = open(s, (opened = pick(away)), 'float', r);
+            else if (op === 10 && f.length) s = change(s, pick(f), { x: rnd(at.w), y: rnd(at.h) }, r);
+            else if (op === 11) {
+              const was = r.w;
+              r = { ...at, w: at.w - rnd(3) * 60 };
+              s = smaller(s, r, was);
+            }
+            else if (f.length) s = front(s, pick(f));
+            log.push(`${op}`);
+            const why = `seed ${seed}: ${log.join(' ')}`;
+            const now = s.list.filter((w) => w.mode === 'float');
+            const one = now.find((w) => w.id === opened);
+            if (one) expect(now.filter((w) => w !== one && over(one, w)), why).toEqual([]);
+            if (one) expect(one.z, why).toBe(Math.max(...now.map((w) => w.z)));
+            for (const w of now) expect(w.x >= 12 && w.y >= r.top + 12 && w.x + w.w <= r.w && w.y + w.h <= r.h && w.w >= MIN_W && w.h >= MIN_H, why).toBe(true);
+          }
+        }
+      });
   it('moves the windows over the page’s side out of the way when a chat goes there', () => {
     const at = { ...room, left: 272 };
     let s = open(open(open(empty, id(1), 'float', at), id(2), 'float', at), id(3), 'side', at);

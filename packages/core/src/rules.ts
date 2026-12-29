@@ -54,16 +54,37 @@ function githubEndpoint(path: string): string | null {
   return prev.replace(/\/$/, '');
 }
 
+/** The arguments a short form of an approval doesn't name itself, one to a line: `[as_root: true]`. */
+export function otherArgs(args: Record<string, unknown>, named: readonly string[]): string {
+  return Object.entries(args)
+    .filter(([k, v]) => v !== undefined && !named.includes(k))
+    .map(([k, v]) => `[${k}: ${JSON.stringify(v)}]`)
+    .join('\n');
+}
+
+function cut(text: string, max: number): string {
+  const more = text.length - max;
+  return more > 0 ? `${text.slice(0, max)}…\n\n[${more.toLocaleString('en-US')} more characters not shown here]` : text;
+}
+
 /**
  * What an action would do, as an approval shows it: a command in full and where it runs, a file's path and content, else its
- * arguments. Where it's longer than `max` it says how much more there is, so nobody approves a part as the whole.
+ * arguments. Whatever else it was given is listed too (a connected server's tool can take a `command` and a `host`), and where
+ * it's longer than `max` it says how much more there is, so nobody approves a part as the whole.
  */
 export function approvalText(args: Record<string, unknown> | undefined, max: number): string {
   if (!args) return '';
-  if (typeof args.command === 'string') return typeof args.cwd === 'string' && args.cwd ? `${args.command}\n\n[in ${args.cwd}]` : args.command;
-  const all = typeof args.path === 'string' && typeof args.content === 'string' ? `${args.path}\n\n${args.content}` : JSON.stringify(args, null, 2);
-  const more = all.length - max;
-  return more > 0 ? `${all.slice(0, max)}…\n\n[${more.toLocaleString('en-US')} more characters not shown here]` : all;
+  if (typeof args.command === 'string') {
+    const cwd = typeof args.cwd === 'string' && args.cwd ? args.cwd : null;
+    const rest = cut(otherArgs(args, cwd ? ['command', 'cwd'] : ['command']), max);
+    return [args.command, [cwd && `[in ${cwd}]`, rest].filter(Boolean).join('\n')].filter(Boolean).join('\n\n');
+  }
+  if (typeof args.path === 'string' && typeof args.content === 'string') {
+    // Above the content, which can be long: a branch or a repository must not be in the part that's cut.
+    const rest = otherArgs(args, ['path', 'content']);
+    return cut(`${args.path}${rest && `\n${rest}`}\n\n${args.content}`, max);
+  }
+  return cut(JSON.stringify(args, null, 2), max);
 }
 
 /** The rule that would cover this action, or null when it can't be always allowed. */

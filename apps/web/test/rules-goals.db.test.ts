@@ -122,6 +122,16 @@ describe.skipIf(!local)('always allow, playbook and goals (database)', () => {
     expect(await unread(second)).toBe(0);
   });
 
+  it('marks it read too when the task ends by itself with the approval open', async () => {
+    const t = await working();
+    const id = await approval(t.store, 'npm publish three');
+    const left = async () => (await sql`select count(*)::int as n from public.notifications where user_id = ${userId} and session_id = ${t.sessionId} and kind = 'approval' and read_at is null`)[0].n;
+    expect(await left()).toBe(1);
+    await runs.finishRun(t.runId, { kind: 'failed', error: 'The model stopped', steps: 1 }, t.lease);
+    expect((await sql`select status from public.approvals where id = ${id}`)[0].status).toBe('cancelled');
+    expect(await left()).toBe(0);
+  });
+
   it('adds lessons to the playbook once, until it is full, and gives it to the next task', async () => {
     const t = await working();
     expect(await t.store.addLesson('Use pnpm, not npm')).toBe('added');
