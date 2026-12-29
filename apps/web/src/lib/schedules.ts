@@ -7,8 +7,7 @@ import { db } from './db';
 // Schedules use standard 5-field cron expressions evaluated in the user's
 // timezone. The UI offers friendly presets that compile to cron. A schedule can
 // instead run once (`run_at`, migration 0017): set by the user, or by an agent
-// with the user's approval (task.schedule). The cron deletes a one-off schedule
-// once its task has started.
+// with the user's approval (task.schedule). A one-off is deleted as its task is queued.
 
 /** Schedules an account can have. */
 export const MAX_SCHEDULES = 50;
@@ -271,11 +270,12 @@ export const ScheduleSchema = z
     agentId: z.string().uuid(),
     name: z.string().trim().min(1).max(80),
     prompt: z.string().trim().min(1).max(8000),
-    cron: z.string().trim().max(100).optional(),
+    cron: z.string().trim().min(1).max(100).optional(),
     runAt: z.string().datetime({ offset: true }).optional(),
     timezone: z.string().max(64).default('UTC'),
     enabled: z.boolean().default(true),
   })
+  .refine((b) => !b.runAt || knownTimeZone(b.timezone), { message: 'Unknown time zone.' })
   .refine((b) => !b.cron !== !b.runAt, { message: 'Give either a repeat (cron) or a time (runAt).' });
 
 /** `cron` makes it repeat and `runAt` makes it run once (the other is cleared). */
@@ -284,7 +284,7 @@ export const SchedulePatchSchema = z
     agentId: z.string().uuid().optional(),
     name: z.string().trim().min(1).max(80).optional(),
     prompt: z.string().trim().min(1).max(8000).optional(),
-    cron: z.string().trim().max(100).optional(),
+    cron: z.string().trim().min(1).max(100).optional(),
     runAt: z.string().datetime({ offset: true }).optional(),
     timezone: z.string().max(64).optional(),
     enabled: z.boolean().optional(),

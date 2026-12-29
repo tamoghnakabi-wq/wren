@@ -53,6 +53,7 @@ vi.mock('../src/lib/db', () => ({
   db: () => (strings: TemplateStringsArray) => {
     const text = strings.join('?').replace(/\s+/g, ' ').trim();
     state.queries.push(text);
+    if (text.startsWith('select s.id') && text.includes('from public.sessions')) return Promise.resolve([{ id: runRow.session_id, agent_id: AGENT }]);
     if (text.startsWith('update public.runs set lease_id') && text.includes('returning *')) return Promise.resolve([runRow]);
     if (text.includes('from public.agents')) return Promise.resolve([agentRow]);
     if (text.includes('from public.profiles')) return Promise.resolve([{ email: 'user@example.test' }]);
@@ -121,9 +122,10 @@ const client = {
 };
 vi.mock('../src/lib/models', () => ({
   resolveCloudModel: async () => ({ client, source: 'openai', model: 'test', webSearch: false }),
-  connectionSecret: async () => null,
+  connectionSecret: vi.fn(async () => null),
 }));
 vi.mock('../src/lib/runs', () => ({
+  taskTx: async (fn: (tx: unknown) => unknown) => fn((await import('../src/lib/db')).db()),
   finishRun: async (_id: string, outcome: { kind: string }) => {
     state.finished.push(outcome);
     return 'paused';
@@ -175,6 +177,19 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe("a cloud tick's signal (W-191)", () => {
+  it('reports a connection setup error instead of leaving the run leased until timeout', async () => {
+    const { connectionSecret } = await import('../src/lib/models');
+    vi.mocked(connectionSecret).mockRejectedValueOnce(Object.assign(new Error('Connection missing'), { status: 400 }));
+    agentRow.tools = { github: true };
+    try {
+      expect(await runTick(RUN)).toBe('failed');
+      expect(state.finished).toMatchObject([{ kind: 'failed', error: 'Connection missing' }]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      agentRow.tools = {};
+    }
+  });
+
   it('a recorded Stop ends a file read that is waiting, and the run ends cancelled', async () => {
     model.turn = readCall;
     const tick = runTick(RUN);

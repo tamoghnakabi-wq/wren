@@ -10,7 +10,7 @@ export const PATCH = route<Ctx>(async (req, ctx) => {
   const id = uuid.parse((await ctx.params).id);
   const b = await body(req, SchedulePatchSchema);
   const sql = db();
-  const [cur] = await sql`select * from public.schedules where id = ${id} and user_id = ${user.id}`;
+  const [cur] = await sql`select *, updated_at::text as revision from public.schedules where id = ${id} and user_id = ${user.id}`;
   if (!cur) notFound('Schedule not found.');
   const targetAgent = b.agentId ?? cur.agent_id;
   if (b.agentId || (b.enabled ?? cur.enabled)) {
@@ -32,7 +32,8 @@ export const PATCH = route<Ctx>(async (req, ctx) => {
     update public.schedules set name = ${next.name}, prompt = ${next.prompt}, cron = ${next.cron}, run_at = ${runAt}, timezone = ${next.timezone},
       enabled = ${next.enabled}, agent_id = ${next.agent_id},
       next_run_at = ${next.enabled ? (runAt ?? nextRun(next.cron!, next.timezone)) : null}
-    where id = ${id} returning *`;
+    where id = ${id} and user_id = ${user.id} and updated_at = ${cur.revision}::text::timestamptz returning *`;
+  if (!s) throw new HttpError(409, 'This schedule changed. Open it again before saving.', 'schedule_changed');
   return json(s);
 });
 

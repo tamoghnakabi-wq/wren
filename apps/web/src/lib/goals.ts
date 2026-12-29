@@ -106,50 +106,49 @@ export async function goalForSession(userId: string, sessionId: string): Promise
   return g ? goalInfo(g as unknown as GoalRow) : null;
 }
 
-/** Check in on one goal now: its task carries on with the check-in message. */
-export async function checkInNow(userId: string, goalId: string): Promise<{ sessionId: string }> {
-  const sql = db();
-  const [g] = await sql`select id, agent_id, session_id, title, check_in from public.goals where id = ${goalId} and user_id = ${userId}`;
-  if (!g) throw new HttpError(404, 'Goal not found.', 'not_found');
+type GoalCheckIn = { id: string; user_id: string; agent_id: string; session_id: string | null; title: string; revision: string };
+
+async function startCheckIn(g: GoalCheckIn) {
   if (!g.session_id) throw new HttpError(409, 'This goal’s task was deleted. Delete the goal and set it again.', 'no_task');
-  // The check-in would be taken as the answer to what the agent is asking the user.
-  const [asking] = await sql`select 1 from public.runs r join public.events e on e.run_id = r.id
-    where r.session_id = ${g.session_id} and r.status = 'waiting' and e.type = 'tool' and e.status in ('awaiting_input', 'awaiting_secret') limit 1`;
-  if (asking) throw new HttpError(409, 'The agent is waiting for your answer in this goal’s task. Answer it there first.', 'conflict');
-  const t = await startTask({ userId, agentId: g.agent_id as string, sessionId: g.session_id as string, text: checkInText(g.title as string), trigger: 'schedule', scheduleName: `Check-in: ${g.title}` });
-  await sql`update public.goals set last_check_in = now(), next_check_in = case check_in when 'daily' then now() + interval '1 day' when 'weekly' then now() + interval '7 days' else null end where id = ${goalId} and status = 'active'`;
+  const t = await startTask({
+    userId: g.user_id, agentId: g.agent_id, sessionId: g.session_id, text: checkInText(g.title), trigger: 'schedule',
+    scheduleName: `Check-in: ${g.title}`, checkIn: { id: g.id, revision: g.revision },
+  });
   return { sessionId: t.sessionId };
 }
 
-/**
- * The cron's `goals` stage: carry on each active goal whose check-in is due. Goals are claimed one at a time
- * inside the cron deadline so a timeout never drops a claimed check-in, and tasks currently paused or waiting
- * on user input/secret/approval are skipped so an automated check-in never hijacks a question or unpauses them.
- */
+/** A manual check-in uses the same session and goal locks as the automatic one. */
+export async function checkInNow(userId: string, goalId: string): Promise<{ sessionId: string }> {
+  const [g] = await db()<GoalCheckIn[]>`select id, user_id, agent_id, session_id, title, updated_at::text as revision
+    from public.goals where id = ${goalId} and user_id = ${userId}`;
+  if (!g) throw new HttpError(404, 'Goal not found.', 'not_found');
+  return startCheckIn(g);
+}
+
+/** Only advance a due check-in together with queuing its task. A busy task can wait until the next pass. */
 export async function checkInGoals(until: number, limit = 20): Promise<{ started: number; failed: number }> {
   const sql = db();
   let started = 0;
   let failed = 0;
-  for (let i = 0; i < limit && Date.now() <= until; i++) {
-    const [g] = await sql`
-      update public.goals g set last_check_in = now(),
-        next_check_in = case g.check_in when 'daily' then now() + interval '1 day' else now() + interval '7 days' end
-      where g.id = (
-        select id from public.goals
-        where status = 'active' and check_in <> 'none' and next_check_in <= now() and session_id is not null
-          and not exists (
-            select 1 from public.runs r
-            where r.session_id = goals.session_id and r.status in ('paused', 'waiting')
-          )
-        order by next_check_in limit 1 for update skip locked)
-      returning g.id, g.user_id, g.agent_id, g.session_id, g.title`;
-    if (!g) break;
+  if (Date.now() >= until) return { started, failed };
+  const due = await sql<GoalCheckIn[]>`
+    select id, user_id, agent_id, session_id, title, updated_at::text as revision from public.goals
+    where status = 'active' and check_in <> 'none' and next_check_in <= now() and session_id is not null
+      and not exists (
+        select 1 from public.runs r where r.session_id = goals.session_id and r.status in ('queued', 'running', 'paused', 'waiting')
+      )
+    order by next_check_in limit ${limit}`;
+  for (const g of due) {
+    if (Date.now() >= until) break;
     try {
-      await startTask({ userId: g.user_id as string, agentId: g.agent_id as string, sessionId: g.session_id as string, text: checkInText(g.title as string), trigger: 'schedule', scheduleName: `Check-in: ${g.title}` });
+      await startCheckIn(g);
       started++;
     } catch (e) {
-      failed++;
-      await sql`update public.goals set status = 'paused', next_check_in = null, note = ${`Check-ins paused: ${(e as Error).message}`.slice(0, GOAL_NOTE_CHARS)} where id = ${g.id}`.catch(() => {});
+      if (e instanceof HttpError && (e.code === 'check_in_busy' || e.code === 'check_in_changed')) continue;
+      const [paused] = await sql`update public.goals set status = 'paused', next_check_in = null,
+          note = ${`Check-ins paused: ${(e as Error).message}`.slice(0, GOAL_NOTE_CHARS)}
+        where id = ${g.id} and updated_at = ${g.revision}::text::timestamptz returning id`;
+      if (paused) failed++;
     }
   }
   return { started, failed };

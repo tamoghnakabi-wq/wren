@@ -8,6 +8,7 @@ const h = vi.hoisted(() => ({
   due: [] as { id: string; user_id: string; agent_id: string; name: string; prompt: string; cron: string | null; timezone: string; next_run_at: string }[],
   updates: [] as { id: string; text: string }[],
   deleted: [] as string[],
+  revisions: [] as string[],
   started: [] as string[],
   once: [] as boolean[],
   notified: [] as { userId: string; title: string }[],
@@ -16,7 +17,7 @@ const h = vi.hoisted(() => ({
 vi.mock('@/lib/db', () => {
   const tag = (strings: TemplateStringsArray, ...values: unknown[]) => {
     const text = strings.join('?').replace(/\s+/g, ' ').trim();
-    if (text.startsWith('select * from public.schedules where enabled')) return Promise.resolve(h.due);
+    if (text.startsWith('select *, updated_at::text as revision from public.schedules where enabled')) return Promise.resolve(h.due);
     if (text.startsWith('update public.schedules set')) h.updates.push({ id: String(values[values.length - 1]), text });
     if (text.startsWith('delete from public.schedules')) h.deleted.push(String(values[0]));
     return Promise.resolve([]);
@@ -38,7 +39,12 @@ vi.mock('@/lib/runs', () => ({
   kickTick: async () => {},
   kickRun: async () => {},
   cleanUpCloudRun: async () => true,
-  startTask: async (t: { scheduleId: string; scheduleOnce?: boolean }) => (h.started.push(t.scheduleId), h.once.push(!!t.scheduleOnce), { sessionId: `session-of-${t.scheduleId}` }),
+  startTask: async (t: { scheduleId: string; scheduleOnce?: boolean; scheduleRevision: string }) => {
+    h.started.push(t.scheduleId);
+    h.once.push(!!t.scheduleOnce);
+    h.revisions.push(t.scheduleRevision);
+    return { sessionId: `session-of-${t.scheduleId}` };
+  },
   endRemovedAgentRuns: async () => 0,
   resumeLimitedRuns: async () => 0,
   tidyAsks: async () => ({ woken: 0, stopped: 0 }),
@@ -50,22 +56,23 @@ vi.mock('@/lib/goals', () => ({ checkInGoals: async () => ({ started: 0, failed:
 const { POST } = (await import('../src/app/api/internal/cron/route')) as unknown as { POST: (req: Request) => Promise<Response> };
 const call = async () => (await POST(new Request('http://x/api/internal/cron', { method: 'POST', headers: { authorization: 'Bearer test-cron-secret' } }))).json();
 
-const schedule = (id: string, cron: string | null = '0 8 * * *') => ({ id, user_id: `owner-of-${id}`, agent_id: 'agent', name: `Schedule ${id}`, prompt: 'go', cron, timezone: 'UTC', next_run_at: '2026-11-10T08:00:00Z' });
+const schedule = (id: string, cron: string | null = '0 8 * * *') => ({ id, revision: `rev-${id}`, user_id: `owner-of-${id}`, agent_id: 'agent', name: `Schedule ${id}`, prompt: 'go', cron, timezone: 'UTC', next_run_at: '2026-11-10T08:00:00Z' });
 
 beforeEach(() => {
   h.due = [];
-  h.updates.length = h.deleted.length = h.started.length = h.once.length = h.notified.length = 0;
+  h.updates.length = h.revisions.length = h.deleted.length = h.started.length = h.once.length = h.notified.length = 0;
 });
 
 describe('due schedules', () => {
-  it('a one-off one is switched off as it is claimed, and deleted once its task has started', async () => {
+  it('passes an exact one-off revision to the task transaction without independently deleting or disabling it', async () => {
     h.due = [schedule('once', null), schedule('daily')];
     const report = await call();
     expect(report.scheduled).toBe(2);
     expect(h.started).toEqual(['once', 'daily']);
     expect(h.once).toEqual([true, false]);
-    expect(h.updates.find((u) => u.id === 'once')?.text).toMatch(/enabled = false, next_run_at = null/);
-    expect(h.deleted).toEqual(['once']);
+    expect(h.revisions[0]).toBe('rev-once');
+    expect(h.updates.some((u) => u.id === 'once')).toBe(false);
+    expect(h.deleted).toEqual([]);
   });
 
   it('start, each moved to its next time first', async () => {

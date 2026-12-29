@@ -160,6 +160,18 @@ describe.skipIf(!local)('always allow, playbook and goals (database)', () => {
     expect((await sql`select next_check_in from public.goals where id = ${g.goalId}`)[0].next_check_in).toBeNull();
   });
 
+  it('a check-in cannot answer a question that appeared before the run finished switching to waiting', async () => {
+    const g = await goals.createGoal(userId, { agentId: claude, title: 'Write the report', details: '', checkIn: 'weekly' });
+    const [r] = await sql`update public.runs set status = 'running' where session_id = ${g.sessionId} returning id`;
+    await sql`insert into public.events (user_id, session_id, run_id, type, status, data)
+      values (${userId}, ${g.sessionId}, ${r.id}, 'tool', 'awaiting_input', '{}'::jsonb)`;
+    await sql`update public.goals set next_check_in = now() - interval '1 minute' where id = ${g.goalId}`;
+    await expect(goals.checkInNow(userId, g.goalId)).rejects.toMatchObject({ status: 409 });
+    expect(await goals.checkInGoals(Date.now() + 30_000)).toEqual({ started: 0, failed: 0 });
+    expect(await sql`select id from public.events where session_id = ${g.sessionId} and type = 'message' and data->>'role' = 'user'`).toHaveLength(1);
+    expect((await sql`select last_check_in from public.goals where id = ${g.goalId}`)[0].last_check_in).toBeNull();
+  });
+
   it('pauses a goal whose check-in can’t start', async () => {
     const g = await goals.createGoal(userId, { agentId: scout, title: 'Learn Spanish', details: '', checkIn: 'daily' });
     await sql`update public.runs set status = 'cancelled' where session_id = ${g.sessionId}`;

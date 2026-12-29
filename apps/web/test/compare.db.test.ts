@@ -50,16 +50,35 @@ describe.skipIf(!local)('ask two agents (database)', () => {
     const both = await tasks(r.compareId);
     expect(both.map((t) => t.name)).toEqual(['Kit', 'Sol']);
     expect(both[0].id).toBe(r.sessionId);
+    // A worker can see both tasks or neither. First and second remain in display order.
+    const committed = await sql`select id, xmin::text as tx from public.sessions where compare_id = ${r.compareId} order by created_at`;
+    expect(committed[0].tx).toBe(committed[1].tx);
+    expect(committed[0].id).toBe(r.sessionId);
     expect(both.every((t) => t.title === 'Which laptop should I buy?' && t.autonomy_cap === 'balanced')).toBe(true);
     expect(await context(both[0].id)).toMatch(/gave this same task to Sol.*don't create, change or delete files/s);
     expect(await context(both[1].id)).toContain('gave this same task to Kit');
   });
 
   it('starts neither when one can’t start, and says why', async () => {
+    await sql`update public.agents set last_active_at = null where id = ${agents.kit}`;
     await expect(compare.startCompare({ userId, agentId: agents.kit, text: 'Hi' }, agents.bare)).rejects.toThrow(/Bare couldn’t start, so neither did\. Choose a model/);
     expect((await sql`select count(*)::int as n from public.sessions where user_id = ${userId}`)[0].n).toBe(0);
+    expect((await sql`select last_active_at from public.agents where id = ${agents.kit}`)[0].last_active_at).toBeNull();
     await expect(compare.startCompare({ userId, agentId: agents.kit, text: 'Hi' }, agents.kit)).rejects.toThrow(/two different agents/);
     await expect(compare.startCompare({ userId, agentId: agents.kit, text: 'Hi' }, randomUUID())).rejects.toThrow(/not found/);
+  });
+
+  it('regenerating the original comparison keeps its instructions and autonomy cap', async () => {
+    const { sessionId, runId } = await compare.startCompare({ userId, agentId: agents.kit, text: 'A plan' }, agents.sol);
+    await sql`update public.runs set status = 'completed', ended_at = now() where id = ${runId}`;
+    const [m] = await sql`select seq from public.events where session_id = ${sessionId} and type = 'message'`;
+    const again = await runs.editSessionMessage({ userId, sessionId, seq: Number(m.seq), text: 'A plan', regenerate: true });
+    expect((await sql`select autonomy_cap from public.runs where id = ${again.runId}`)[0].autonomy_cap).toBe('balanced');
+    expect(await context(sessionId)).toMatch(/gave this same task to Sol.*don't create, change or delete files/s);
+    await sql`update public.runs set status = 'completed', ended_at = now() where id = ${again.runId}`;
+    const next = await runs.startTask({ userId, agentId: agents.kit, sessionId, text: 'Carry that out' });
+    expect(await context(sessionId)).toMatch(/alongside Sol.*no longer applies/s);
+    expect((await sql`select autonomy_cap from public.runs where id = ${next.runId}`)[0].autonomy_cap).toBeNull();
   });
 
   it('keeping one stops and archives the other, which can come back; then the kept one may act again', async () => {

@@ -61,6 +61,30 @@ describe.skipIf(!local)('secrets, hand-offs and tasks for later (database)', () 
     await sql`delete from public.schedules where user_id = ${userId}`;
     await sql`delete from public.sessions where user_id = ${userId}`;
     await sql`delete from public.notifications where user_id = ${userId}`;
+    await sql`delete from public.agent_memories where user_id = ${userId}`;
+  });
+
+  const oneOff = async () => {
+    const [s] = await sql`insert into public.schedules (user_id, agent_id, name, prompt, run_at, timezone, enabled, next_run_at)
+      values (${userId}, ${claude}, 'Reminder', 'Remind me', now(), 'UTC', true, now()) returning id, updated_at::text as revision`;
+    return { userId, agentId: claude, text: 'Remind me', trigger: 'schedule' as const, scheduleOnce: true, scheduleName: 'Reminder', scheduleId: s.id as string, scheduleRevision: s.revision as string };
+  };
+
+  it('a due reminder and Run now can queue only one task between them', async () => {
+    const reminder = await oneOff();
+    const attempts = await Promise.allSettled([runs.startTask(reminder), runs.startTask(reminder)]);
+    expect(attempts.filter((a) => a.status === 'fulfilled')).toHaveLength(1);
+    expect(attempts.find((a) => a.status === 'rejected')).toMatchObject({ reason: { code: 'schedule_changed' } });
+    expect(await sql`select id from public.schedules where id = ${reminder.scheduleId}`).toHaveLength(0);
+    expect(await sql`select id from public.sessions where user_id = ${userId}`).toHaveLength(1);
+  });
+
+  it('starting an old reminder cannot consume its replacement', async () => {
+    const reminder = await oneOff();
+    await sql`update public.schedules set prompt = 'A different reminder' where id = ${reminder.scheduleId}`;
+    await expect(runs.startTask(reminder)).rejects.toMatchObject({ code: 'schedule_changed' });
+    expect((await sql`select prompt from public.schedules where id = ${reminder.scheduleId}`)[0].prompt).toBe('A different reminder');
+    expect(await sql`select id from public.sessions where user_id = ${userId}`).toHaveLength(0);
   });
 
   /** A task whose run a worker holds, with a store for it. */
@@ -72,6 +96,41 @@ describe.skipIf(!local)('secrets, hand-offs and tasks for later (database)', () 
     return { ...t, lease, store };
   }
   const runOf = async (id: string) => (await sql`select status, result, wake_at, pause_requested from public.runs where id = ${id}`)[0];
+
+  it('forgets one memory only when its id is unambiguous, regardless of letter case', async () => {
+    const { store } = await working();
+    const ids = ['abcd1234-1111-4111-8111-111111111111', 'abcd1234-2222-4222-8222-222222222222'].map((id) => id.slice(0, 24) + userId.slice(24));
+    for (const id of ids) await sql`insert into public.agent_memories (id, user_id, agent_id, content) values (${id}, ${userId}, ${claude}, ${id})`;
+    const memories = async () => (await sql`select id from public.agent_memories where agent_id = ${claude} order by id`).map((r) => r.id);
+    expect(await store.memory.remove('abcd1234')).toBe(false);
+    expect(await memories()).toEqual(ids);
+    expect(await store.memory.remove(ids[0].toUpperCase())).toBe(true);
+    expect(await memories()).toEqual([ids[1]]);
+    expect(await store.memory.remove('ABCD1234')).toBe(true);
+    expect(await memories()).toEqual([]);
+  });
+
+  it('uses the Memory tab’s spacing and case rules when an agent repeats an existing fact', async () => {
+    const { store } = await working();
+    const first = await store.memory.add('I like green tea');
+    expect(await store.memory.add('  I LIKE   green tea\n')).toBe(first);
+    const rows = await sql`select content from public.agent_memories where agent_id = ${claude}`;
+    expect(rows.map((r) => r.content)).toEqual(['I like green tea']);
+  });
+
+  it('parallel runs share the 200 memory limit and repeated saves do not consume extra space', async () => {
+    const a = await working();
+    const b = await working();
+    await sql`insert into public.agent_memories (user_id, agent_id, content)
+      select ${userId}, ${claude}, 'Fact ' || n from generate_series(1,199) n`;
+    const attempts = await Promise.allSettled([a.store.memory.add('A'), b.store.memory.add('B')]);
+    expect(attempts.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const saved = attempts.findIndex((r) => r.status === 'fulfilled');
+    await expect(a.store.memory.add(saved === 0 ? 'A' : 'B')).resolves.toHaveLength(8);
+    expect((await sql`select count(*)::int as n from public.agent_memories where agent_id = ${claude}`)[0].n).toBe(200);
+    await sql`update public.runs set lease_id = null where id = ${a.runId}`;
+    await expect(a.store.memory.add('C')).rejects.toMatchObject({ code: 'lease_lost' });
+  });
 
   it('a saved secret wakes the run, stays encrypted and is blanked out of what the task saves', async () => {
     const t = await working();
@@ -125,6 +184,18 @@ describe.skipIf(!local)('secrets, hand-offs and tasks for later (database)', () 
     await runs.finishRun(u.runId, { kind: 'waiting_input', question: 'x', steps: 1 }, u.lease);
     await runs.startTask({ userId, agentId: claude, sessionId: u.sessionId, text: 'Use the mock instead' });
     expect((await runOf(u.runId)).status).toBe('queued');
+  });
+
+  it('a failed hand-off leaves the original task’s scheduled resume intact', async () => {
+    const t = await working('Wait for the plan to reset');
+    await runs.finishRun(t.runId, { kind: 'paused', steps: 2, limit: { error: 'Limit', resetAt: Date.now() + 3_600_000 } }, t.lease);
+    const before = await runOf(t.runId);
+    expect(before.wake_at).not.toBeNull();
+    const [incomplete] = await sql`insert into public.agents (user_id, name, instructions, model, runtime)
+      values (${userId}, 'No model', 'I help.', '{}'::jsonb, 'cloud') returning id`;
+    await expect(runs.handOff(userId, t.sessionId, incomplete.id)).rejects.toMatchObject({ code: 'no_model' });
+    expect(await runOf(t.runId)).toEqual(before);
+    expect(await sql`select id from public.sessions where handed_from = ${t.sessionId}`).toHaveLength(0);
   });
 
   it('a task carried on with another agent gets the conversation and files, and the old one stays paused', async () => {

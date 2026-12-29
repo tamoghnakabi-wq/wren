@@ -4,7 +4,7 @@
 // Pure, so it is tested on its own (test/handoff.test.ts).
 
 import { clipMiddle } from '@wren/core';
-import { withoutFilesNote } from './files-note';
+import { messageText } from './files-note';
 
 /** The most of the old conversation the new agent is given (about 12,000 tokens). */
 export const HANDOFF_MAX_CHARS = 48_000;
@@ -29,7 +29,7 @@ export function handoffLines(events: EventLike[], agentName: string): string[] {
     const d = e.data ?? {};
     if (e.type === 'message') {
       if (e.status === 'failed' || e.status === 'streaming') continue;
-      const text = clean(withoutFilesNote(String(d.text ?? '')));
+      const text = clean(messageText(d));
       if (d.role === 'user') {
         const files = Array.isArray(d.attachments) ? (d.attachments as { name?: unknown }[]).map((a) => String(a?.name ?? '')).filter(Boolean) : [];
         const label = d.answersCallId ? 'User (answering)' : 'User';

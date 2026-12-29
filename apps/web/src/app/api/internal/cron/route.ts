@@ -78,19 +78,16 @@ export const POST = route(async (req) => {
   });
 
   await stage('schedules', async () => {
-    // Claim due schedules by moving them to their next occurrence first, so an
-    // interrupted invocation can at worst skip one occurrence, never stall a schedule.
+    // Repeating schedules advance before starting. A one-off is claimed atomically with its run.
     const broken: { userId: string; name: string; reason: string }[] = [];
     const due = await sql.begin(async (tx) => {
-      const rows = await tx`select * from public.schedules where enabled and next_run_at <= now() order by next_run_at limit 10 for update skip locked`;
+      const rows = await tx`select *, updated_at::text as revision from public.schedules where enabled and next_run_at <= now() order by next_run_at limit 10 for update skip locked`;
       const ready: typeof rows = [] as unknown as typeof rows;
       for (const s of rows) {
         // A schedule whose next time can't be worked out (its time zone or expression is no longer
         // understood) is switched off and its owner told. Left as it was, it failed this whole step
         // every minute, and with it everybody's schedules.
-        // A one-off schedule is switched off as it's claimed; it's deleted once its task has started.
         if (!s.cron) {
-          await tx`update public.schedules set enabled = false, next_run_at = null where id = ${s.id}`;
           ready.push(s);
           continue;
         }
@@ -115,11 +112,17 @@ export const POST = route(async (req) => {
     await Promise.allSettled(
       due.map(async (s) => {
         try {
-          const r = await startTask({ userId: s.user_id, agentId: s.agent_id, text: s.prompt, trigger: 'schedule', scheduleId: s.id, scheduleName: s.name, scheduleOnce: !s.cron });
+          const r = await startTask({ userId: s.user_id, agentId: s.agent_id, text: s.prompt, trigger: 'schedule', scheduleId: s.id, scheduleName: s.name, scheduleOnce: !s.cron, scheduleRevision: s.revision });
           if (s.cron) await sql`update public.schedules set last_run_at = now(), last_session_id = ${r.sessionId} where id = ${s.id}`;
-          else await sql`delete from public.schedules where id = ${s.id} and run_at is not null`;
           report.scheduled++;
         } catch (e) {
+          if (!s.cron) {
+            if (e instanceof HttpError && e.code === 'schedule_changed') return;
+            // Stop retrying a broken reminder, only if it is still the one we tried.
+            const [failed] = await sql`update public.schedules set enabled = false, next_run_at = null
+              where id = ${s.id} and updated_at = ${s.revision}::text::timestamptz and enabled returning id`;
+            if (!failed) return;
+          }
           const msg = (e as Error).message;
           report.errors.push(`${s.id}: ${msg}`);
           await notifyUser({ userId: s.user_id, kind: 'schedule_failed', title: `Scheduled task "${s.name}" didn't start`, body: msg, url: '/app/schedules' });

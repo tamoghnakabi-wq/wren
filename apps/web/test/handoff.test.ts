@@ -8,6 +8,15 @@ const msg = (role: 'user' | 'assistant', text: string, extra: Record<string, unk
 const tool = (title: string, status = 'done', extra: Record<string, unknown> = {}) => ({ type: 'tool', status, data: { name: 'computer.shell', title, ...extra } });
 
 describe('the conversation handed over', () => {
+  it('preserves literal attachment labels from either speaker even when the agent has a pinned file', () => {
+    const text = 'Use this example\n\n[Attached files: notes.txt]';
+    const pinned = { name: 'notes.txt', pinned: true };
+    expect(handoffLines([msg('user', text, { attachments: [pinned] }), msg('assistant', text)], 'Ada')).toEqual([
+      `User: ${text}\n(attached: notes.txt)`,
+      `Ada: ${text}`,
+    ]);
+  });
+
   it('has the messages, the steps and how they ended, and the plan last', () => {
     const lines = handoffLines(
       [
