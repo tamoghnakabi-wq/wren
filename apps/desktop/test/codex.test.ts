@@ -57,7 +57,10 @@ rl.on('line', (line) => {
     out({ jsonrpc: '2.0', id: m.id, result: { turn: { id: activeTurn, status: 'inProgress' } } });
     const text = (m.params.input.find((i) => i.type === 'text') || {}).text || '';
     const img = m.params.input.find((i) => i.type === 'localImage');
-    if (text.includes('hang')) return;
+    if (text.includes('hang')) {
+      out({ jsonrpc: '2.0', method: 'item/agentMessage/delta', params: { threadId: activeThread, turnId: activeTurn, itemId: 'msg-1', delta: 'Under way' } });
+      return;
+    }
     if (text.startsWith('limit')) {
       if (text.startsWith('limit-mid')) {
         out({ jsonrpc: '2.0', method: 'item/agentMessage/delta', params: { threadId: activeThread, turnId: activeTurn, itemId: 'msg-1', delta: 'Working...' } });
@@ -363,8 +366,10 @@ describe('Codex engine', () => {
 
   it('puts the conversation away after a stop and a usage limit too', async () => {
     const stopped = makeRun({ prompt: 'hang' });
-    setTimeout(() => stopped.abort.abort(), 300);
-    expect(await runCodex(stopped.run, () => true)).toMatchObject({ kind: 'cancelled' });
+    const ended = runCodex(stopped.run, () => true);
+    await vi.waitFor(() => expect(h.log).toContain('text:Under way'), 10_000); // not after a fixed time: a busy computer starts it later
+    stopped.abort.abort();
+    expect(await ended).toMatchObject({ kind: 'cancelled' });
     expect(h.asked.slice(-2)).toEqual(['turn/interrupt thr-new', 'thread/archive thr-new']);
     h.asked = [];
     expect(await runCodex(makeRun({ prompt: 'limit' }).run, () => true)).toMatchObject({ kind: 'paused' });
