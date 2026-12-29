@@ -76,6 +76,48 @@ describe.skipIf(!local)('morning summary (database)', () => {
     expect(await notes()).toHaveLength(1);
   });
 
+  it('ends today exactly at local midnight, even when a clock change happens before then', async () => {
+    const schedule = (name: string, at: number) => sql`insert into public.schedules (user_id, agent_id, name, prompt, cron, timezone, enabled, next_run_at)
+      values (${userId}, ${kit}, ${name}, 'Go', '0 0 * * *', 'UTC', true, ${new Date(at)})`;
+    const midnight = now + 16 * HOUR - 30_000;
+    await schedule('Tonight', midnight - 1);
+    await schedule('Tomorrow', midnight);
+    expect((await digest.makeDigest(userId, { now }))!.data.today.map((s) => s.name)).toEqual(['Tonight']);
+
+    for (const [morning, end] of [['2026-03-08T05:30:15Z', '2026-03-09T04:00:00Z'], ['2026-11-01T04:30:15Z', '2026-11-02T05:00:00Z']]) {
+      await sql`delete from public.schedules where user_id = ${userId}`;
+      await sql`update public.profiles set timezone = 'America/New_York' where id = ${userId}`;
+      await schedule('Last minute', Date.parse(end) - 60_000);
+      await schedule('Midnight', Date.parse(end));
+      const d = await digest.makeDigest(userId, { now: Date.parse(morning) });
+      expect(d!.data.today.map((s) => s.name)).toEqual(['Last minute']);
+    }
+  });
+
+  it('reports all failures even if they do not fit on the page', async () => {
+    for (let i = 0; i < 23; i++) await task('Broken ' + i, 'failed', { ended: HOUR });
+    await digest.sendDigests(Infinity, now);
+    expect((await saved())[0].data.finished).toHaveLength(20);
+    expect((await notes())[0].body).toBe('23 tasks couldn’t finish.');
+  });
+
+  it('distinguishes an agent waiting for another agent from a task waiting for the user', async () => {
+    const asking = await task('Asked a colleague', 'waiting');
+    const child = await task('Needs a reply', 'waiting', { trigger: 'agent' });
+    for (const [t, status] of [[asking, 'awaiting_agent'], [child, 'awaiting_input']] as const)
+      await sql`insert into public.events (user_id, session_id, run_id, type, status, data) values (${userId}, ${t.session}, ${t.run}, 'tool', ${status}, '{}'::jsonb)`;
+    const d = await digest.makeDigest(userId, { now });
+    expect(d!.data.waiting.map((w) => w.title)).toEqual(['Needs a reply']);
+  });
+
+  it('rejects an automatic summary queued before opt-out, but manual summaries still work', async () => {
+    await settings({ morningSummary: false, morningLimits: true });
+    await sql`insert into public.devices (user_id, name, platform, plan_limits, plan_limits_at)
+      values (${userId}, 'Offline', 'darwin', ${sql.json([{ app: 'codex', windows: [] }])}, ${new Date(now - HOUR)})`;
+    expect(await digest.makeDigest(userId, { replaceBefore: null, now })).toBeNull();
+    expect((await digest.makeDigest(userId, { now }))!.data.limits).toEqual([]);
+  });
+
   it('sends nothing when it is off or there is nothing to say', async () => {
     await digest.sendDigests(Infinity, now);
     expect(await notes()).toHaveLength(0);

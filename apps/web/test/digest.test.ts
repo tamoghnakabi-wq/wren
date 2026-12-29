@@ -22,6 +22,12 @@ describe('when a morning summary is due', () => {
   it('still comes when one was made by hand earlier that day', () => {
     expect(due('2026-12-24T21:00:30Z', '2026-12-24T15:00:00Z')).toBe(true);
   });
+  it('uses local clock boundaries even for a manual summary a second before the hour or a repeated hour', () => {
+    expect(due('2026-12-25T08:00:15Z', '2026-12-25T07:59:59Z', 'UTC')).toBe(true);
+    expect(due('2026-11-01T06:05:00Z', '2026-11-01T05:01:00Z', 'America/New_York', 1)).toBe(false);
+    expect(due('2026-03-08T07:01:00Z', '2026-03-08T06:01:00Z', 'America/New_York', 2)).toBe(true);
+  });
+
   it('treats an unknown time zone as UTC', () => {
     expect(due('2026-12-25T08:00:00Z', null, 'Mars/Olympus')).toBe(true);
     expect(localTime(at('2026-12-25T00:05:00Z'), 'Mars/Olympus')).toEqual({ day: '2026-12-25', minutes: 5 });

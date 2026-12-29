@@ -40,19 +40,22 @@ export const POST = route(async (req) => {
     }
   }
   const sql = db();
-  const [p] = await sql`
-    update public.profiles set
-      display_name = coalesce(${b.displayName ?? null}, display_name),
-      timezone = coalesce(${b.timezone ?? null}, timezone),
-      onboarded_at = case when ${b.onboarded ?? false} then coalesce(onboarded_at, now()) else onboarded_at end,
-      settings = settings || ${sql.json((b.settings ?? {}) as Json)}
-    where id = ${user.id} returning *`;
-  // Plan limits are kept only while the summary shows them, in earlier summaries too.
-  if (b.settings?.morningSummary === false || b.settings?.morningLimits === false) {
-    await sql`update public.devices set plan_limits = null, plan_limits_at = null where user_id = ${user.id} and plan_limits_at is not null`;
-    await sql`update public.digests set data = jsonb_set(data, '{limits}', '[]'::jsonb) where user_id = ${user.id} and jsonb_array_length(data->'limits') > 0`;
-  }
-  return json(p);
+  const profile = await sql.begin(async (tx) => {
+    const [p] = await tx`
+      update public.profiles set
+        display_name = coalesce(${b.displayName ?? null}, display_name),
+        timezone = coalesce(${b.timezone ?? null}, timezone),
+        onboarded_at = case when ${b.onboarded ?? false} then coalesce(onboarded_at, now()) else onboarded_at end,
+        settings = settings || ${tx.json((b.settings ?? {}) as Json)}
+      where id = ${user.id} returning *`;
+    // Plan limits are kept only while the summary shows them, in earlier summaries too.
+    if (b.settings?.morningSummary === false || b.settings?.morningLimits === false) {
+      await tx`update public.devices set plan_limits = null, plan_limits_at = null where user_id = ${user.id} and plan_limits_at is not null`;
+      await tx`update public.digests set data = jsonb_set(data, '{limits}', '[]'::jsonb) where user_id = ${user.id} and jsonb_array_length(data->'limits') > 0`;
+    }
+    return p;
+  });
+  return json(profile);
 });
 
 /** Delete the account and everything in it (needs a recently verified second step). */

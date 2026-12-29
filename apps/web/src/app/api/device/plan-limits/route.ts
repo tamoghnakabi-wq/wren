@@ -23,9 +23,13 @@ export const POST = route(async (req) => {
   const b = await body(req, Schema);
   const sql = db();
   const [row] = await sql`
+    with enabled as (
+      select id from public.profiles where id = ${device.userId}
+        and settings @> '{"morningSummary": true, "morningLimits": true}'::jsonb for share
+    )
     update public.devices d set plan_limits = ${sql.json(b.apps as unknown as Json)}, plan_limits_at = now()
-    from public.profiles p
-    where d.id = ${device.id} and p.id = d.user_id and p.settings @> '{"morningSummary": true, "morningLimits": true}'::jsonb
+    from enabled p
+    where d.id = ${device.id} and p.id = d.user_id and d.revoked_at is null
     returning d.id`;
   return json({ saved: !!row });
 });

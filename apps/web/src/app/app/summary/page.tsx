@@ -149,7 +149,7 @@ function Summary({ d }: { d: Digest }) {
   const { finished, finishedTotal, waiting, waitingTotal, today, limits } = d.data;
   const ids = useMemo(() => waiting.map((w) => w.sessionId), [waiting]);
   const now = useLive<Session>({ table: 'sessions', eq: { user_id: userId }, inList: { column: 'id', values: ids }, realtimeFilter: { column: 'user_id', value: userId }, enabled: ids.length > 0 });
-  const failed = finished.filter((f) => f.failed).length;
+  const failed = d.data.failedTotal ?? finished.filter((f) => f.failed).length;
   const done = finishedTotal - failed;
   const made = new Date(d.created_at).getTime();
   const avatar = (agentId: string, mood: 'success' | 'error' | 'waiting' | 'idle') => {
@@ -205,6 +205,9 @@ function Summary({ d }: { d: Digest }) {
               <span className="shrink-0 text-sm font-medium tabular-nums">{clock(t.at)}</span>
             </Item>
           ))}
+          {d.data.todayTotal && d.data.todayTotal > today.length ? (
+            <p className="px-3 py-2 text-sm text-muted">And {d.data.todayTotal - today.length} more today.</p>
+          ) : null}
         </Part>
       )}
 
