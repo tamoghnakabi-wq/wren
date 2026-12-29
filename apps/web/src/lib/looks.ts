@@ -31,6 +31,6 @@ export const TINTS: Record<Exclude<Look, 'graphite'>, Record<'light' | 'dark', {
   midnight: { light: { h: 262, c: 0.0135, ink: 'oklch(0.36 0.13 270)' }, dark: { h: 268, c: 0.034, ink: 'oklch(0.86 0.065 275)' } },
   evergreen: { light: { h: 145, c: 0.0105, ink: 'oklch(0.37 0.07 163)' }, dark: { h: 165, c: 0.024, ink: 'oklch(0.86 0.08 95)' } },
   aubergine: { light: { h: 318, c: 0.0105, ink: 'oklch(0.38 0.12 330)' }, dark: { h: 325, c: 0.03, ink: 'oklch(0.86 0.07 332)' } },
-  rosewood: { light: { h: 28, c: 0.0105, ink: 'oklch(0.39 0.12 18)' }, dark: { h: 18, c: 0.028, ink: 'oklch(0.87 0.055 38)' } },
+  rosewood: { light: { h: 28, c: 0.0105, ink: 'oklch(0.39 0.12 18)' }, dark: { h: 18, c: 0.025, ink: 'oklch(0.87 0.055 38)' } },
   espresso: { light: { h: 78, c: 0.0125, ink: 'oklch(0.36 0.05 55)' }, dark: { h: 65, c: 0.016, ink: 'oklch(0.9 0.045 82)' } },
 };

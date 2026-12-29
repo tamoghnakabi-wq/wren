@@ -51,7 +51,7 @@
 :root.dark[data-look='rosewood'],
 .dark [data-sample='rosewood'] {
   --h: 18;
-  --c: 0.028;
+  --c: 0.025;
   --ink: oklch(0.87 0.055 38);
 }
 :root[data-look='espresso'],
@@ -67,8 +67,9 @@
   --ink: oklch(0.9 0.045 82);
 }
 
-/* The page around the app, and its text, lines and buttons. */
-:root[data-look]:has(> body > .wren-app),
+/* The page around the app, and its text, lines and buttons. In :where(): the build puts a list with :has() inside :is(),
+   which gives every selector of it the weight of the heaviest, and a sample's page colours then beat its app's below. */
+:root:where([data-look]:has(> body > .wren-app)),
 [data-sample]:not([data-sample='graphite']) {
   --bg: oklch(0.962 calc(var(--c) * 0.5) var(--h));
   --bg-subtle: oklch(0.932 calc(var(--c) * 0.75) var(--h));
@@ -93,7 +94,7 @@
   --shadow: 0 0 0 1px oklch(0.25 calc(var(--c) * 2) var(--h) / 0.02), 0 1px 2px oklch(0.25 calc(var(--c) * 2) var(--h) / 0.06), 0 10px 28px -16px oklch(0.25 calc(var(--c) * 3) var(--h) / 0.24);
   --shadow-lg: 0 0 0 1px oklch(0.25 calc(var(--c) * 2) var(--h) / 0.04), 0 4px 12px oklch(0.25 calc(var(--c) * 2) var(--h) / 0.07), 0 28px 64px -24px oklch(0.25 calc(var(--c) * 3) var(--h) / 0.38);
 }
-:root.dark[data-look]:has(> body > .wren-app),
+:root.dark:where([data-look]:has(> body > .wren-app)),
 .dark [data-sample]:not([data-sample='graphite']) {
   --bg: oklch(0.155 calc(var(--c) * 0.9) var(--h));
   --bg-subtle: oklch(0.18 calc(var(--c) * 0.95) var(--h));
@@ -201,11 +202,15 @@
   }
 }
 
-/* A theme's picture in Settings: the app in small (components/app/look-picker.tsx). */
+/* A theme's picture in Settings: the app in small (components/app/look-picker.tsx). Graphite's has its own ground, whatever
+   theme it is in. */
+[data-sample='graphite'] {
+  --desk-solid: var(--desk);
+}
 .look-sample {
   background:
     radial-gradient(70% 60% at 0% 0%, var(--desk-light), transparent 75%),
-    var(--desk-solid, var(--desk));
+    var(--desk-solid);
 }
 .look-sheet {
   box-shadow: var(--sheet-shadow);
