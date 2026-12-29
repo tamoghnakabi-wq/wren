@@ -12,7 +12,7 @@ export default function LegalPage() {
         <h2>What Wren does with your data</h2>
         <ul>
           <li>Your agents, tasks, task history, files and settings are stored in this instance’s database and private file storage so you can see them on every device.</li>
-          <li>You can use Wren without an account. What you make is then kept under a private profile that only the app or browser you started in can open. Adding an account keeps it; a profile without one is deleted after 90 days without use.</li>
+          <li>You can use Wren without an account. What you make is then kept under a private profile that only the app or browser you started in can open. Adding an account keeps it. A profile without one holds up to 25 MB of tasks and 100 MB of files, and is deleted after 90 days without use (after 7 if nothing was made in it).</li>
           <li>Task content is sent to the model provider you choose for each agent (OpenAI, Anthropic, xAI, Vercel AI Gateway, or a local model on your computer) to do the work.</li>
           <li>API keys you add are encrypted at rest and only used to call that provider for your agents.</li>
           <li>ChatGPT, Claude Code, Codex, Grok Build and OpenCode sign-ins happen on your own computer through those providers’ official flows. Their credentials stay on your computer; Wren’s servers never receive them.</li>
