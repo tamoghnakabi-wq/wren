@@ -5,8 +5,9 @@ import { Check, Cloud, Info, Laptop, ShieldCheck } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '@/lib/client/api';
 import { useLive } from '@/lib/client/live';
+import { GUEST_SIGNUP } from '@/lib/next-path';
 import type { Effort } from '@wren/core/types';
-import { EFFORT_LABEL, effortChoices, engineModels, mergeOpenAIModels, modelLabel, SOURCES, sourceInfo, type ModelChoice } from '@/lib/client/sources';
+import { EFFORT_LABEL, ENGINE_MODELS, effortChoices, engineModels, mergeOpenAIModels, modelLabel, SOURCES, sourceInfo, type ModelChoice } from '@/lib/client/sources';
 import { useDesktop } from '@/lib/client/desktop';
 import type { Agent, Connection, Device } from '@/lib/client/types';
 import { AGENT_COLORS, AgentAvatar } from '../agent-avatar';
@@ -73,6 +74,9 @@ export function toPayload(d: AgentDraft) {
   };
 }
 
+/** What the form still needs before it can be saved, in words. A provider without a model would be dropped on the way (toPayload). */
+export const unfinished = (d: AgentDraft): string | null => (!d.name.trim() ? 'Give your agent a name.' : d.model.source && !d.model.model ? 'Choose a model for this agent.' : null);
+
 const AUTONOMY = [
   { id: 'careful', title: 'Careful', body: 'Asks before anything that changes files, sends data, or acts on websites.' },
   { id: 'balanced', title: 'Balanced', body: 'Works freely; asks before deleting, publishing, sending, pushing or spending.' },
@@ -90,7 +94,8 @@ const TOOLS: { key: keyof AgentDraft['tools']; title: string; body: string; desk
 
 /** `selfId`: the agent being edited (it can't ask itself). */
 export function AgentForm({ draft, onChange, selfId }: { draft: AgentDraft; onChange: (d: AgentDraft) => void; selfId?: string }) {
-  const { devices, userId, agents } = useApp();
+  const { devices, userId, agents, guest } = useApp();
+  const inApp = !!useDesktop();
   const others = agents.filter((a) => a.id !== selfId);
   const allAsked = others.slice(0, 20).every((a) => draft.tools.agents.includes(a.id));
   const set = <K extends keyof AgentDraft>(k: K, v: AgentDraft[K]) => onChange({ ...draft, [k]: v });
@@ -102,6 +107,10 @@ export function AgentForm({ draft, onChange, selfId }: { draft: AgentDraft; onCh
   useEffect(() => {
     if (src?.desktopOnly && draft.runtime !== 'desktop') onChange({ ...draft, runtime: 'desktop' });
   }, [src?.desktopOnly]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Without an account there are no cloud computers: a new agent works on this person's own.
+  useEffect(() => {
+    if (guest && draft.runtime !== 'desktop') onChange({ ...draft, runtime: 'desktop' });
+  }, [guest, draft.runtime]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <div className="space-y-8">
@@ -132,10 +141,18 @@ export function AgentForm({ draft, onChange, selfId }: { draft: AgentDraft; onCh
         <h3 className="mb-1 text-base font-semibold">Where it works</h3>
         <p className="mb-3 text-[13px] text-muted">Each agent has its own cloud computer, or it can work on your Mac or PC.</p>
         <div className="grid gap-3 sm:grid-cols-2">
-          <ChoiceCard on={draft.runtime === 'cloud'} disabled={!!src?.desktopOnly} onClick={() => set('runtime', 'cloud')} icon={<Cloud className="h-5 w-5" />} title="Cloud computer" body="Keeps working when your computer is off. Isolated Linux VM with a browser." />
+          <ChoiceCard on={draft.runtime === 'cloud'} disabled={!!src?.desktopOnly || guest} onClick={() => set('runtime', 'cloud')} icon={<Cloud className="h-5 w-5" />} title="Cloud computer" body="Keeps working when your computer is off. Isolated Linux VM with a browser." />
           <ChoiceCard on={draft.runtime === 'desktop'} onClick={() => set('runtime', 'desktop')} icon={<Laptop className="h-5 w-5" />} title="Your computer" body="Uses your files and apps with your permission. Needs the desktop app." />
         </div>
-        {src?.desktopOnly && <p className="mt-2 text-[12.5px] text-muted">{src.label} runs on your computer, so this agent works there.</p>}
+        {guest && (
+          <p className="mt-2 text-[12.5px] text-muted">
+            Cloud computers need an account.{' '}
+            <Link href={GUEST_SIGNUP} className="font-medium text-text underline underline-offset-2">
+              Create one
+            </Link>
+          </p>
+        )}
+        {!guest && src?.desktopOnly && <p className="mt-2 text-[12.5px] text-muted">{src.label} runs on your computer, so this agent works there.</p>}
         {draft.runtime === 'desktop' && (
           <div className="mt-3">
             {devices.length ? (
@@ -149,7 +166,16 @@ export function AgentForm({ draft, onChange, selfId }: { draft: AgentDraft; onCh
               </Select>
             ) : (
               <p className="rounded-xl bg-warning-soft px-3 py-2 text-[13px] text-warning">
-                No computer linked yet. <Link href="/download" className="underline">Install the desktop app</Link> and sign in to link it.
+                {inApp ? (
+                  <>
+                    This computer isn’t linked yet. <Link href="/app" className="underline">Link it on Home</Link>.
+                  </>
+                ) : (
+                  <>
+                    No computer linked yet. <Link href="/download" className="underline">Install the desktop app</Link>
+                    {guest ? ': it needs no account either.' : ' and sign in to link it.'}
+                  </>
+                )}
               </p>
             )}
           </div>
@@ -409,7 +435,8 @@ function ModelPicker({ draft, onChange, connections, loadingConnections }: { dra
               <button
                 key={s.id}
                 type="button"
-                onClick={() => onChange({ ...draft, model: { source: s.id, model: '', connectionId: undefined }, runtime: s.desktopOnly ? 'desktop' : draft.runtime })}
+                // An app on the computer has a model of its own to begin with; anywhere else it has to be chosen.
+                onClick={() => onChange({ ...draft, model: { source: s.id, model: ENGINE_MODELS[s.id] ? 'default' : '', connectionId: undefined }, runtime: s.desktopOnly ? 'desktop' : draft.runtime })}
                 className={cx('relative rounded-2xl border p-3.5 text-left transition', source === s.id ? 'border-text bg-surface shadow-card' : 'border-border hover:border-border-strong')}
               >
                 <span className="flex items-center gap-2">

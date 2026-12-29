@@ -43,6 +43,7 @@ import * as chatgpt from './chatgpt';
 import { loadDevice, loadPolicy, saveDevice, type Policy } from './config';
 import { pendingTurn } from './asks';
 import { closeRunTab, killRunJobs, LocalHost } from './host';
+import type { LinkedTo } from './pairing';
 import { allowedRoots, isConfined } from './paths';
 import { ProxyModelClient, RemoteStore } from './remote';
 
@@ -66,7 +67,7 @@ interface Claim {
 }
 
 interface Heartbeat {
-  account?: { email?: string; name?: string };
+  account?: LinkedTo;
   device: { id: string; name: string };
   settings: { openaiAccess: 'chatgpt' | 'api'; openaiAllowFallback: boolean; openaiKey?: boolean; notifyOnApproval?: boolean };
   /** The user has "plan limits" on for their morning summary, and Wren's copy is hours old. */
@@ -97,7 +98,7 @@ export interface RunnerState {
   connected: boolean;
   running: number;
   lastError?: string;
-  account?: { email?: string; name?: string };
+  account?: LinkedTo;
   deviceName?: string;
   capabilities?: Capabilities;
 }

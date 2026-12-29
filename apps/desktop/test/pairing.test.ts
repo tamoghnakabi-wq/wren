@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createPairing, type PairAnswer, type PairingDeps } from '../src/main/pairing';
+import { createPairing, linkQuestion, type PairAnswer, type PairingDeps } from '../src/main/pairing';
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const approved = (token: string): { status: number; data: PairAnswer } => ({ status: 200, data: { status: 'approved', token, deviceId: 'd', channel: 'c', account: { email: 'me@example.com' }, supabase: { url: 'u', key: 'k' } } });
@@ -13,7 +13,7 @@ function setup(over: Partial<PairingDeps> = {}) {
   const deps: PairingDeps = {
     start: async () => ({ status: 200, data: { pairId: `p${++starts}`, userCode: `CODE-${starts}`, pollSecret: 's'.repeat(24), interval: 1 } }),
     poll: (pairId) => (log.push(`poll ${pairId}`), new Promise((r) => answers.push(r))),
-    confirm: async (email) => (log.push(`confirm ${email}`), true),
+    confirm: async (a) => (log.push(`confirm ${a?.email}`), true),
     linked: () => linked,
     save: (d) => (log.push(`save ${d.token}`), (linked = true)),
     revoke: async (t) => void log.push(`revoke ${t}`),
@@ -126,5 +126,23 @@ describe('linking this computer', () => {
     for (let i = 0; i < 6; i++) await tick();
     expect(log.filter((l) => l === 'poll p1')).toHaveLength(1);
     expect(log.filter((l) => l === 'poll p2').length).toBeGreaterThan(0);
+  });
+});
+
+// Someone without an account has no address to recognise, so the question says whether it is the person in this window.
+describe('the question before linking', () => {
+  const guest = { id: 'g', email: 'guest 7F3A21 (no account)', guest: true };
+  it('names an account by its address, as plain text', () => {
+    const q = linkQuestion({ id: 'a', email: 'me@example.com\n\u202Eplease' }, true);
+    expect(q.message).toBe('Link this computer to me@example.com please?');
+    expect(q.button).toBe('Link');
+    expect(linkQuestion(undefined, false).message).toBe('Link this computer to this Wren account?');
+  });
+  it('asks a guest about their own agents, and warns when it is somebody else', () => {
+    expect(linkQuestion(guest, true)).toMatchObject({ message: 'Let your agents work on this computer?', button: 'Allow' });
+    const other = linkQuestion(guest, false);
+    expect(other.message).toMatch(/someone without an account/);
+    expect(other.detail).toContain('guest 7F3A21 (no account)');
+    expect(other.button).toBe('Link anyway');
   });
 });

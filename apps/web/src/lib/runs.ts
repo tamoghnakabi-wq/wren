@@ -20,6 +20,7 @@ import {
 } from '@wren/core';
 import type { Sql, TransactionSql } from 'postgres';
 import { db, type Json } from './db';
+import { assertCloudAllowed } from './guest';
 import { env, selfUrl } from './env';
 import { HttpError } from './auth';
 import { assertPlatformAllowed } from './platform-credits';
@@ -202,6 +203,7 @@ async function runTarget(i: TaskLocation & { userId: string; parent?: AskParent 
   }
   let runtime: Runtime = i.runtime ?? agent.runtime;
   if (DESKTOP_ONLY_SOURCES.includes(modelRef.source) && modelRef.source !== 'chatgpt') runtime = 'desktop';
+  if (runtime === 'cloud') await assertCloudAllowed(i.userId);
   let deviceId: string | null = null;
   let device: { id: string; name: string; platform: string; policy: Record<string, unknown>; last_seen_at: Date | null } | undefined;
   if (runtime === 'desktop') {

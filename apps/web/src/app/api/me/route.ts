@@ -12,6 +12,7 @@ export const GET = route(async (req) => {
   return json({
     id: user.id,
     email: user.email,
+    guest: !!user.guest,
     flags: { platform: canUsePlatform(user), testModel: env.testModel, push: !!env.vapidPublic },
     mfa: {
       method: s.method,

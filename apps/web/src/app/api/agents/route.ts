@@ -19,7 +19,7 @@ export const POST = route(async (req) => {
   const [a] = await sql`
     insert into public.agents (user_id, name, icon, color, instructions, model, runtime, device_id, tools, autonomy, memory_enabled)
     values (${user.id}, ${b.name!}, ${b.icon ?? 'sparkles'}, ${b.color ?? 'violet'}, ${b.instructions ?? ''}, ${sql.json((b.model ?? {}) as Json)},
-            ${b.runtime ?? 'cloud'}, ${b.deviceId ?? null}, ${sql.json((b.tools ?? {}) as Json)}, ${b.autonomy ?? 'balanced'}, ${b.memoryEnabled ?? true})
+            ${b.runtime ?? (user.guest ? 'desktop' : 'cloud')}, ${b.deviceId ?? null}, ${sql.json((b.tools ?? {}) as Json)}, ${b.autonomy ?? 'balanced'}, ${b.memoryEnabled ?? true})
     returning *`;
   return json(a, 201);
 });

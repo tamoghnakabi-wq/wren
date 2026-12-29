@@ -29,7 +29,7 @@ export function SiteNav({ tone = 'paper' }: { tone?: 'paper' | 'night' }) {
           <a href="/login" className={link}>
             Sign in
           </a>
-          <a href="/signup" className={cx('ml-1 rounded-[10px] px-4 py-2 font-semibold transition-[background-color,transform] active:scale-[0.97]', night ? 'bg-night-text text-night hover:bg-white' : 'bg-primary text-primary-fg hover:opacity-90')}>
+          <a href="/start" className={cx('ml-1 rounded-[10px] px-4 py-2 font-semibold transition-[background-color,transform] active:scale-[0.97]', night ? 'bg-night-text text-night hover:bg-white' : 'bg-primary text-primary-fg hover:opacity-90')}>
             Get started
           </a>
         </nav>

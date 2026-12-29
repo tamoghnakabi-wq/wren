@@ -39,7 +39,7 @@ export const POST = route(async (req) => {
   const until = Date.now() + DEADLINE_MS;
   const left = () => until - Date.now();
   const sql = db();
-  const report = { kicked: 0, limits: 0, scheduled: 0, goals: 0, goalsPaused: 0, digests: 0, secrets: 0, expired: 0, cleaned: 0, orphaned: 0, unclaimed: 0, deleted: 0, removed: 0, asks: { woken: 0, stopped: 0 }, errors: [] as string[], skipped: [] as string[], late: [] as string[] };
+  const report = { kicked: 0, limits: 0, scheduled: 0, goals: 0, goalsPaused: 0, digests: 0, secrets: 0, expired: 0, cleaned: 0, orphaned: 0, unclaimed: 0, deleted: 0, removed: 0, guests: 0, asks: { woken: 0, stopped: 0 }, errors: [] as string[], skipped: [] as string[], late: [] as string[] };
   /** Wait for `work` at most `ms`, and never past the deadline: false if it was still going. */
   const inTime = async (work: Promise<unknown>, ms = Infinity): Promise<boolean> => {
     let timer: NodeJS.Timeout | undefined;
@@ -207,6 +207,11 @@ export const POST = route(async (req) => {
   await stage('housekeeping', async () => {
     await sql`delete from public.device_pairings where expires_at < now() - interval '1 day'`;
     if (open()) await sql`select public.wren_mfa_cleanup()`;
+    // Profiles without an account that nobody has opened for months (once an hour is plenty).
+    if (open() && new Date().getMinutes() === 23) {
+      const [g] = await sql`select public.wren_delete_idle_guests(50) as n`;
+      report.guests = Number(g?.n ?? 0);
+    }
   });
   return json(report);
 });

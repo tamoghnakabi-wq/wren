@@ -32,6 +32,8 @@ import { useApp } from '@/components/app/provider';
 import { openShortcuts } from '@/components/app/shortcuts';
 import { openWhatsNew } from '@/components/app/whats-new';
 import { PermissionsSettings } from '@/components/app/permissions-settings';
+import { GuestAccount } from '@/components/app/guest-account';
+import { linkedElsewhere } from '@/components/app/desktop-link';
 import { SecuritySettings } from '@/components/app/security-settings';
 import type { SettingsFrame } from '@/components/app/settings-window';
 import { Badge, Button, buttonClass, Card, cx, Input, Label, Select, Skeleton, Switch, useConfirm, useToast } from '@/components/ui';
@@ -122,7 +124,7 @@ function useDesktopPolicy(d: WrenDesktop | null | undefined) {
 /** Settings, as a page on a phone or in its window over the page (`frame`, settings-window.tsx). */
 export function SettingsView({ frame }: { frame?: SettingsFrame }) {
   const d = useDesktop();
-  const { profile, email, desktop: status } = useApp();
+  const { profile, email, guest, desktop: status } = useApp();
   const view = useRef<HTMLDivElement>(null);
   const locKey = useSyncExternalStore(subscribeLocation, readLocationKey, () => '|');
   const [hash, search] = frame ? [/#.*$/.exec(frame.at)?.[0] ?? '', frame.at.replace(/#.*$/, '')] : locKey.split('|');
@@ -207,7 +209,7 @@ export function SettingsView({ frame }: { frame?: SettingsFrame }) {
   };
 
   const tabLabelById = useMemo(() => new Map(SETTINGS_TABS.map((t) => [t.id, t.label])), []);
-  const displayName = profile?.display_name?.trim() || email?.split('@')[0] || 'Account';
+  const displayName = profile?.display_name?.trim() || email?.split('@')[0] || (guest ? 'Guest' : 'Account');
 
   // ---- The pieces both frames are made of
 
@@ -358,13 +360,15 @@ export function SettingsView({ frame }: { frame?: SettingsFrame }) {
       {activeTab === 'security' && (
         <>
           <div id="security" className="scroll-mt-24 lg:scroll-mt-3">
-            <SecuritySettings section={Section} row={Row} />
+            {guest ? <GuestAccount section={Section} /> : <SecuritySettings section={Section} row={Row} />}
           </div>
           <Account />
         </>
       )}
     </div>
   );
+
+  const subtitle = trimmedQuery ? foundText(results.length, trimmedQuery) : guest && activeTab === 'security' ? 'Create an account, or export or delete what you’ve made.' : currentMeta.subtitle;
 
   /** The sections in a column at the side; the mark on the open one glides to the one picked. */
   const column = (
@@ -385,12 +389,12 @@ export function SettingsView({ frame }: { frame?: SettingsFrame }) {
       })}
     </nav>
   );
-  const account = email && (
+  const account = (email || guest) && (
     <button type="button" onClick={() => selectTab('security')} className="glass-row mx-2.5 h-11 shrink-0 gap-2.5 px-2 text-left">
       <span className="glass-raised flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-semibold">{displayName.slice(0, 1).toUpperCase()}</span>
       <span className="min-w-0 flex-1">
         <span className="block truncate text-[13px] leading-tight font-medium text-text">{displayName}</span>
-        <span className="mt-0.5 block truncate text-[11.5px] leading-tight text-muted">{email}</span>
+        <span className="mt-0.5 block truncate text-[11.5px] leading-tight text-muted">{email || 'No account'}</span>
       </span>
     </button>
   );
@@ -411,7 +415,7 @@ export function SettingsView({ frame }: { frame?: SettingsFrame }) {
           <header className="flex shrink-0 items-center gap-3 border-b border-transparent pt-4 pr-3 pb-3 pl-5 transition-colors group-data-scrolled/pane:border-border wide:pl-8">
             <div className="min-w-0 flex-1">
               <h1 className="truncate font-display text-[23px] leading-7 font-bold">{trimmedQuery ? 'Search results' : currentMeta.label}</h1>
-              <p className="truncate text-[13px] text-muted">{trimmedQuery ? foundText(results.length, trimmedQuery) : currentMeta.subtitle}</p>
+              <p className="truncate text-[13px] text-muted">{subtitle}</p>
             </div>
             <span className="-mt-1 self-start">{frame.close}</span>
           </header>
@@ -445,7 +449,7 @@ export function SettingsView({ frame }: { frame?: SettingsFrame }) {
       <div className="min-w-0 flex-1">
         <div className="mb-6">
           <h1 className="font-display text-xl font-bold tracking-tight sm:text-2xl">{trimmedQuery ? 'Search results' : currentMeta.label}</h1>
-          <p className="mt-0.5 text-sm text-muted">{trimmedQuery ? foundText(results.length, trimmedQuery) : currentMeta.subtitle}</p>
+          <p className="mt-0.5 text-sm text-muted">{subtitle}</p>
         </div>
         {trimmedQuery ? found : sections}
       </div>
@@ -565,7 +569,7 @@ function Profile() {
               Save
             </Button>
           </div>
-          <p className="mt-1 text-[12.5px] text-faint">{email}</p>
+          <p className="mt-1 text-[12.5px] text-faint">{email || 'You’re using Wren without an account.'}</p>
         </div>
         <div>
           <Label htmlFor="s-tz" hint="Schedules and the agents' sense of “now” use this.">
@@ -1096,7 +1100,7 @@ function ThisComputer({
   setPolicy: (p: DesktopPolicy) => void;
   update: (p: Partial<DesktopPolicy>) => Promise<DesktopPolicy | null>;
 }) {
-  const { desktop: status } = useApp();
+  const { desktop: status, userId, email, guest, devices } = useApp();
   const toast = useToast();
   const [dropping, setDropping] = useState(false);
 
@@ -1126,7 +1130,7 @@ function ThisComputer({
       </p>
 
       <Section id="computer" title="Device & updates">
-        <Row title={status?.deviceName ?? 'This computer'} body={status?.linked ? `Linked to ${status.account?.email ?? 'your account'} · Wren ${status.version}` : 'Not linked'}>
+        <Row title={status?.deviceName ?? 'This computer'} body={status?.linked ? `${guest && !linkedElsewhere(status, { userId, email, devices }) ? 'Your agents can work here' : `Linked to ${status.account?.email ?? 'your account'}`} · Wren ${status.version}` : 'Not linked'}>
           <div className="flex items-center gap-2">
             {status?.linked && (
               <Button
@@ -1387,36 +1391,35 @@ function Appearance() {
 }
 
 function Account() {
+  const { guest } = useApp();
   const toast = useToast();
   const confirm = useConfirm();
   const d = useDesktop();
   const [deleting, setDeleting] = useState(false);
   return (
-    <Section id="account" title="Account">
-      <Row title="Sign out" body={d ? 'Signs out of Wren on this computer.' : 'Signs out of this browser.'}>
-        <Button
-          size="sm"
-          variant="secondary"
-          onClick={() => void signOutHere()}
-        >
-          Sign out
-        </Button>
-      </Row>
+    <Section id="account" title={guest ? 'Your data' : 'Account'} subtitle={guest ? `Only ${d ? 'the Wren app on this computer' : 'this browser'} can open what you make without an account. After 90 days without use, it’s deleted.` : undefined}>
+      {!guest && (
+        <Row title="Sign out" body={d ? 'Signs out of Wren on this computer.' : 'Signs out of this browser.'}>
+          <Button size="sm" variant="secondary" onClick={() => void signOutHere()}>
+            Sign out
+          </Button>
+        </Row>
+      )}
       <Row title="Export your data" body="Everything your pages show: agents, memories, playbooks, goals, schedules, tasks with every message and step, and the list of your files (download those from Files). No keys or passwords.">
         <a href="/api/account/export" download className={buttonClass('secondary', 'sm')}>
           Download
         </a>
       </Row>
-      <Row title="Delete account" body="Permanently deletes your agents, tasks, files, connections and linked devices.">
+      <Row title={guest ? 'Delete everything' : 'Delete account'} body="Permanently deletes your agents, tasks, files, connections and linked devices.">
         <Button
           size="sm"
           variant="danger"
           loading={deleting}
           onClick={async () => {
             const ok = await confirm({
-              title: 'Delete your account?',
+              title: guest ? 'Delete everything?' : 'Delete your account?',
               body: 'This permanently deletes your agents, tasks, files, connections and linked computers. It can’t be undone.',
-              confirmLabel: 'Delete account',
+              confirmLabel: guest ? 'Delete everything' : 'Delete account',
               danger: true,
               typeToConfirm: 'DELETE',
             });

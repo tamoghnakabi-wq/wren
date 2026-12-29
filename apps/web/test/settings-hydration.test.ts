@@ -20,6 +20,8 @@ vi.mock('@/components/app/settings-window', () => ({ pageUnder: () => '/app' }))
 vi.mock('@/lib/client/settings-window', () => import('../src/lib/client/settings-window'));
 vi.mock('@/lib/client/windows', () => import('../src/lib/client/windows'));
 vi.mock('@/components/app/security-settings', () => ({ SecuritySettings: () => null }));
+vi.mock('@/components/app/guest-account', () => ({ GuestAccount: () => null }));
+vi.mock('@/components/app/desktop-link', () => ({ linkedElsewhere: () => false }));
 vi.mock('@/components/app/permissions-settings', () => ({ PermissionsSettings: () => null }));
 vi.mock('@/components/app/push', () => ({ currentPushEndpoint: async () => null, enablePush: async () => {}, forgetPushHere: async () => {}, pushState: () => 'default' }));
 vi.mock('@/components/app/shortcuts', () => ({ openShortcuts: () => {} }));

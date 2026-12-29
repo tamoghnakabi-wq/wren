@@ -3,6 +3,7 @@ import { runLoop, systemPrompt, toolCatalog, DEFAULT_TOOLS, type AgentTools, typ
 import { attachmentLoader } from '../attachments';
 import { readArtifactBytes } from '../blob';
 import { db } from '../db';
+import { CLOUD_NEEDS_ACCOUNT } from '../guest';
 import { resolveCloudModel, connectionSecret } from '../models';
 import { goalForSession } from '../goals';
 import { askableAgents, finishRun, kickTick, stricter, taskTx } from '../runs';
@@ -84,6 +85,11 @@ export async function runTick(runId: string): Promise<string> {
   const [profile] = await sql`select email from public.profiles where id = ${run.user_id}`;
   if (!agent || agent.archived_at) {
     await finishRun(runId, { kind: 'failed', error: 'The agent was removed.', steps: run.step }, lease);
+    return 'failed';
+  }
+  // Refused before a task exists (runs.ts); here too, so nobody's computer starts without an account behind it.
+  if (!profile?.email) {
+    await finishRun(runId, { kind: 'failed', error: CLOUD_NEEDS_ACCOUNT, steps: run.step }, lease);
     return 'failed';
   }
   const modelRef = run.model as ModelRef;

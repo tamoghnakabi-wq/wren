@@ -2,7 +2,7 @@
 
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useState } from 'react';
-import { AgentForm, emptyDraft, toPayload, type AgentDraft } from '@/components/app/agent-form';
+import { AgentForm, emptyDraft, toPayload, unfinished, type AgentDraft } from '@/components/app/agent-form';
 import { FormBar } from '@/components/app/form-bar';
 import { AgentAvatar } from '@/components/agent-avatar';
 import { Button, cx, PageHeader, SkeletonList, useToast } from '@/components/ui';
@@ -34,7 +34,8 @@ function NewAgent() {
   const [saving, setSaving] = useState(false);
 
   const save = async () => {
-    if (!draft.name.trim()) return toast('Give your agent a name.', 'error');
+    const missing = unfinished(draft);
+    if (missing) return toast(missing, 'error');
     setSaving(true);
     try {
       const a = await api<Agent>('/api/agents', { body: toPayload(draft) });

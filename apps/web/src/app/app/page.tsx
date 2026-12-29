@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { ArrowRight, Check, KeyRound, Laptop, Sparkles, Sunrise, X } from 'lucide-react';
+import { ArrowRight, Check, KeyRound, Laptop, Sparkles, Sunrise, UserPlus, X } from 'lucide-react';
 import { Suspense, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { ApprovalCard } from '@/components/app/approval-card';
 import { Composer } from '@/components/app/composer';
@@ -14,6 +14,7 @@ import { onAuthReset, useLive } from '@/lib/client/live';
 import { useStageLight } from '@/lib/client/stage-light';
 import { unsentFor } from '@/lib/client/unsent';
 import type { Agent, Connection } from '@/lib/client/types';
+import { GUEST_SIGNUP } from '@/lib/next-path';
 import { TEMPLATES } from '@/lib/client/templates';
 import { suggestionsFor } from '@/lib/client/suggestions';
 import { AgentAvatar } from '@/components/agent-avatar';
@@ -32,7 +33,7 @@ function greeting() {
 }
 
 function Home() {
-  const { agents, agentsLoading, agentsFailed, reloadAgents, approvals, active, recent, recentLoading, recentFailed, reloadRecent, profile, userId, devices, flags, notifications } = useApp();
+  const { agents, agentsLoading, agentsFailed, reloadAgents, approvals, active, recent, recentLoading, recentFailed, reloadRecent, profile, userId, devices, flags, guest, notifications } = useApp();
   // The morning summary, until it's opened.
   const digest = notifications.find((n) => n.kind === 'digest' && !n.read_at);
   const router = useRouter();
@@ -124,7 +125,7 @@ function Home() {
       </section>
 
       {agents.length > 0 && !hasModel && !connections.loading && !connections.error && (
-        <SetupChecklist hasModel={hasModel} hasDevice={devices.length > 0} />
+        <SetupChecklist hasModel={hasModel} hasDevice={devices.length > 0} guest={guest} />
       )}
 
       {needsYou && (
@@ -289,14 +290,20 @@ function SectionTitle({ children, action }: { children: React.ReactNode; action?
   );
 }
 
-function SetupChecklist({ hasModel, hasDevice }: { hasModel: boolean; hasDevice: boolean }) {
-  const items = [
+function SetupChecklist({ hasModel, hasDevice, guest }: { hasModel: boolean; hasDevice: boolean; guest: boolean }) {
+  const install = { done: hasDevice, icon: Laptop, title: 'Install Wren on your Mac or PC', body: 'Lets agents work on your own computer and use your subscriptions.', href: '/download' };
+  const items = guest
+    ? [
+        { done: false, icon: UserPlus, title: 'Create an account', body: 'Adds cloud computers your agents can work on. What you’ve set up here stays.', href: GUEST_SIGNUP },
+        { ...install, title: 'Or use the Mac or Windows app', body: 'It needs no account either, and works with the AI plans you already have. It starts fresh: what you’ve made in this browser stays here.' },
+      ]
+    : [
     { done: hasModel, icon: KeyRound, title: 'Choose how your agents think', body: 'Use your ChatGPT, Claude, Codex, Grok, OpenCode or local models on your computer, or add an API key for cloud agents.', href: '/app/connections' },
-    { done: hasDevice, icon: Laptop, title: 'Install Wren on your Mac or PC', body: 'Lets agents work on your own computer and use your subscriptions.', href: '/download' },
+    install,
   ];
   return (
     <Card className="p-5">
-      <h2 className="text-base font-semibold">Finish setting up</h2>
+      <h2 className="text-base font-semibold">{guest ? 'Give your agents a computer' : 'Finish setting up'}</h2>
       <ul className="mt-3 space-y-2">
         {items.map((i) => (
           <li key={i.title}>

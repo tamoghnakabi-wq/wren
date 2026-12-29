@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { Archive, ArrowDownToLine, CalendarClock, ChevronDown, ChevronsUpDown, FolderOpen, Gauge, Home, Inbox, Keyboard, LayoutGrid, LogOut, Monitor, MoreHorizontal, PanelLeftClose, PanelLeftOpen, PanelRight, Pencil, PictureInPicture2, Plug, Plus, Search, Settings, Sparkles, Target } from 'lucide-react';
+import { Archive, ArrowDownToLine, CalendarClock, ChevronDown, ChevronsUpDown, FolderOpen, Gauge, Home, Inbox, Keyboard, LayoutGrid, LogIn, LogOut, Monitor, MoreHorizontal, PanelLeftClose, PanelLeftOpen, PanelRight, Pencil, PictureInPicture2, Plug, Plus, Search, Settings, Sparkles, Target, UserPlus } from 'lucide-react';
 import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { api } from '@/lib/client/api';
 import { groupChats, useToday, type ChatRow } from '@/lib/client/chat-groups';
@@ -13,6 +13,7 @@ import { preloadOn } from '@/lib/client/task-queries';
 import { isLiveDevice } from '@/lib/client/types';
 import { useSettingsAt } from '@/lib/client/settings-window';
 import { NEW_CHAT, openChatWindow, SIDE_FROM, useChatWindows, useRoomFor, WINDOWS_FROM } from '@/lib/client/windows';
+import { GUEST_SIGNUP } from '@/lib/next-path';
 import { AgentAvatar, sessionMood } from '../agent-avatar';
 import { Logo, WrenMark } from '../brand';
 import { cx, MenuPanel, PointMenu, Skeleton, useToast, type MenuItem } from '../ui';
@@ -314,22 +315,28 @@ function SearchButton() {
 
 /** Who is signed in, and what belongs to the account rather than to the work: opens upward. */
 function Account({ rail }: { rail: boolean }) {
-  const { devices, email, profile } = useApp();
+  const { devices, email, guest, profile } = useApp();
   const hasWhatsNew = useHasWhatsNew();
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const online = devices.filter(isLiveDevice);
   const computers = !devices.length ? 'No computer linked' : online.length ? `${online.map((d) => d.name).join(', ')} online` : `${devices.length} computer${devices.length > 1 ? 's' : ''} offline`;
-  const name = profile?.display_name || email;
+  const name = profile?.display_name || email || 'Guest';
   const item = 'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13.5px] transition-colors hover:bg-[var(--glass-hover)] focus:outline-none focus-visible:bg-[var(--glass-hover)]';
   const close = () => setOpen(false);
   return (
     <div ref={box} className="relative min-w-0 flex-1 rail:flex-none">
       {open && (
         <MenuPanel label="Account" opener={box} beside={rail} onClose={close} className="w-[244px]">
-          <p className="truncate px-2.5 pt-1.5 pb-2 text-[12.5px] text-muted" title={email}>
-            {email}
+          <p className="truncate px-2.5 pt-1.5 pb-2 text-[12.5px] text-muted" title={email || undefined}>
+            {guest ? 'Using Wren without an account' : email}
           </p>
+          {guest && (
+            <Link role="menuitem" href={GUEST_SIGNUP} onClick={close} className={item}>
+              <UserPlus className="h-4 w-4 shrink-0 text-muted" aria-hidden />
+              Create an account
+            </Link>
+          )}
           <Link role="menuitem" href="/app/connections#devices" onClick={close} className={item}>
             <Monitor className="h-4 w-4 shrink-0 text-muted" aria-hidden />
             <span className="min-w-0 flex-1 truncate">{computers}</span>
@@ -360,21 +367,29 @@ function Account({ rail }: { rail: boolean }) {
             <Keyboard className="h-4 w-4 shrink-0 text-muted" aria-hidden />
             Keyboard shortcuts
           </button>
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              close();
-              void signOutHere();
-            }}
-            className={item}
-          >
-            <LogOut className="h-4 w-4 shrink-0 text-muted" aria-hidden />
-            Sign out
-          </button>
+          {guest ? (
+            // No way to sign out: nothing could open this profile again.
+            <Link role="menuitem" href="/login" onClick={close} className={item}>
+              <LogIn className="h-4 w-4 shrink-0 text-muted" aria-hidden />
+              Sign in to an account
+            </Link>
+          ) : (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                close();
+                void signOutHere();
+              }}
+              className={item}
+            >
+              <LogOut className="h-4 w-4 shrink-0 text-muted" aria-hidden />
+              Sign out
+            </button>
+          )}
         </MenuPanel>
       )}
-      <button type="button" data-glide onClick={() => setOpen((v) => !v)} aria-haspopup="menu" aria-expanded={open} aria-label={`Account: ${name}. ${computers}`} data-tip={name} title={rail ? undefined : email} className="glass-row h-11 w-full gap-2.5 px-2 text-left rail:h-9 rail:w-9 rail:justify-center rail:px-0">
+      <button type="button" data-glide onClick={() => setOpen((v) => !v)} aria-haspopup="menu" aria-expanded={open} aria-label={`Account: ${name}. ${computers}`} data-tip={name} title={rail ? undefined : email || undefined} className="glass-row h-11 w-full gap-2.5 px-2 text-left rail:h-9 rail:w-9 rail:justify-center rail:px-0">
         <span data-glide-mark className="glass-raised relative flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-semibold">
           {(name ?? '?').slice(0, 1).toUpperCase()}
           {hasWhatsNew && <span aria-hidden className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-text" />}
@@ -465,7 +480,7 @@ export function SidebarContent({ collapsible = false }: { collapsible?: boolean 
               <n.icon className="h-4 w-4 shrink-0" aria-hidden />
               <span className="flex-1 rail:sr-only">{n.label}</span>
               {n.badge && inbox > 0 && (
-                <span className="rounded-full bg-text px-1.5 text-[11px] leading-[18px] font-semibold text-bg tabular-nums rail:absolute rail:top-0 rail:right-0 rail:px-1 rail:text-[9.5px] rail:leading-[14px]" aria-label={`${inbox} new`}>
+                <span className="rounded-full bg-primary px-1.5 text-[11px] leading-[18px] font-semibold text-primary-fg tabular-nums rail:absolute rail:top-0 rail:right-0 rail:px-1 rail:text-[9.5px] rail:leading-[14px]" aria-label={`${inbox} new`}>
                   {badge(inbox)}
                 </span>
               )}

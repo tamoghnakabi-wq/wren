@@ -10,12 +10,20 @@ export interface PairStart {
   error?: string;
 }
 
+/** Whom a computer is linked to. `guest`: they use Wren without an account; `email` then says so in words. */
+export interface LinkedTo {
+  id?: string;
+  email?: string;
+  name?: string;
+  guest?: boolean;
+}
+
 export interface PairAnswer {
   status: string;
   deviceId?: string;
   token?: string;
   channel?: string;
-  account?: { email?: string; name?: string };
+  account?: LinkedTo;
   supabase?: { url: string; key: string };
 }
 
@@ -23,7 +31,7 @@ export interface PairingDeps {
   start(): Promise<{ status: number; data: PairStart }>;
   poll(pairId: string, pollSecret: string): Promise<{ status: number; data: PairAnswer } | null>;
   /** Ask the user (natively) whether to link to this account. */
-  confirm(email: string | undefined): Promise<boolean>;
+  confirm(account: LinkedTo | undefined): Promise<boolean>;
   /** Already linked (then a delivery is given back). */
   linked(): boolean;
   /** Store the link; throws only if it wasn't stored (the token is then given back). */
@@ -36,6 +44,25 @@ export interface PairingDeps {
 
 /** How long the server hands a lost answer out again (`REDELIVER_MS` in the pair/poll route). */
 export const REDELIVER_MS = 10 * 60_000;
+
+/** Shown as plain text: no control or formatting characters from the account's address. */
+export const accountName = (a: LinkedTo | undefined) => a?.email?.replace(/[\p{C}\p{Z}]+/gu, ' ').trim().slice(0, 200) || 'this Wren account';
+
+/**
+ * The question before a computer is linked. `own`: the account is the one using the app's own window. Without an
+ * account there is no address to recognise, so the app says whether it is the person in front of it.
+ */
+export function linkQuestion(account: LinkedTo | undefined, own: boolean): { message: string; detail: string; button: string } {
+  if (!account?.guest)
+    return { message: `Link this computer to ${accountName(account)}?`, detail: 'Agents of that account will be able to work on this computer, within the permissions you set here.', button: 'Link' };
+  if (own)
+    return { message: 'Let your agents work on this computer?', detail: 'They use only the folders and tools you allow in Settings. You can stop this there at any time.', button: 'Allow' };
+  return {
+    message: 'Link this computer to someone without an account?',
+    detail: `This is not who is using Wren in this window: it’s ${accountName(account)}. Their agents could work on this computer. Link it only if you started this yourself somewhere else.`,
+    button: 'Link anyway',
+  };
+}
 
 export function createPairing(deps: PairingDeps) {
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
@@ -74,7 +101,7 @@ export function createPairing(deps: PairingDeps) {
     if (g === gen) {
       confirming = true;
       try {
-        ok = await deps.confirm(d.account?.email);
+        ok = await deps.confirm(d.account);
       } catch {
         ok = false;
       } finally {

@@ -21,6 +21,8 @@ export interface AuthUser {
   amr?: { method: string; timestamp: number }[];
   /** Set by requireUser(): where this session stands with two-step sign-in. */
   mfa?: MfaStatusFor;
+  /** Set by requireUser(): uses Wren without an account (lib/guest.ts). */
+  guest?: boolean;
 }
 
 type Claims = Record<string, unknown>;
@@ -85,7 +87,8 @@ export async function currentUser(request?: Request): Promise<AuthUser | null> {
  * The signed-in user, who must also have finished two-step sign-in (MFA) in this session.
  *  - `mfa: 'skip'`: for the few routes that help finish it (status, email codes).
  *  - `stepUp: true`: sensitive actions, which also need a second step verified in the last few
- *    minutes (an authenticator code, a recovery code or an email code; see mfa-rules.ts).
+ *    minutes (an authenticator code, a recovery code or an email code; see mfa-rules.ts). A guest has nothing but
+ *    this session to prove it's them (no address, no password, no app), so for a guest the session is enough.
  */
 export async function requireUser(request?: Request, opts: { mfa?: 'skip'; stepUp?: boolean } = {}): Promise<AuthUser> {
   const u = await currentUser(request);
@@ -96,9 +99,10 @@ export async function requireUser(request?: Request, opts: { mfa?: 'skip'; stepU
   // The account's current address (the token's can be from before an email change).
   u.email = s.facts.userEmail || u.email;
   u.mfa = s;
+  u.guest = s.facts.guest;
   if (opts.mfa === 'skip' && !opts.stepUp) return u;
   if (!s.satisfied) throw new HttpError(403, 'Finish signing in first: enter your verification code.', 'mfa_required');
-  if (opts.stepUp && !s.stepUpUntil) throw new HttpError(403, 'Confirm it’s you to continue.', 'step_up_required');
+  if (opts.stepUp && !s.stepUpUntil && !(u.guest && s.method === 'none')) throw new HttpError(403, 'Confirm it’s you to continue.', 'step_up_required');
   return u;
 }
 

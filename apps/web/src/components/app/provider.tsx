@@ -10,11 +10,15 @@ import { supabase } from '@/lib/client/supabase';
 import { desktop, type DesktopStatus } from '@/lib/client/desktop';
 import { safeNext } from '@/lib/next-path';
 import type { Agent, Approval, Device, Notification, Profile, Session } from '@/lib/client/types';
+import { useToast } from '../ui';
 import { watchAccount } from './sign-out';
 
 interface AppState {
   userId: string;
+  /** The account's address; '' without an account. */
   email: string;
+  /** Uses Wren without an account: no cloud computers, and only this browser or app opens the profile. */
+  guest: boolean;
   profile: Profile | null;
   agents: Agent[];
   agentsLoading: boolean;
@@ -65,7 +69,10 @@ export function useApp(): AppState {
 }
 
 /** `start`: the lists' first rows, on their way with the page (lib/start-data.ts). */
-export function AppProvider({ userId, email, start, children }: { userId: string; email: string; start?: Promise<StartData>; children: ReactNode }) {
+/** Safari and every browser on an iPhone or iPad: they forget a sign-in kept by script after a week (app/auth/keep). */
+const SAFARI = /^(?!.*(?:Chrome|Chromium|Android)).*AppleWebKit/;
+
+export function AppProvider({ userId, email: known, guest: started, start, children }: { userId: string; email: string; guest?: boolean; start?: Promise<StartData>; children: ReactNode }) {
   const [q] = useState(() => {
     const queries = appQueries(userId);
     // Made a real promise first: the one React hands over from the server has a `then` that returns nothing.
@@ -89,8 +96,35 @@ export function AppProvider({ userId, email, start, children }: { userId: string
       .catch(() => {});
   }, []);
 
-  // First visit: adopt the browser's time zone instead of the UTC default.
   const prof = profile.rows[0];
+  // Someone without an account who adds one: the profile's address appears once its link was opened, wherever that was.
+  // The page follows at once; the sign-in here is renewed so it says so too.
+  const added = started ? prof?.email : undefined;
+  const email = known || added || '';
+  const guest = !!started && !added;
+  const toast = useToast();
+  useEffect(() => {
+    if (!added) return;
+    toast('Your account is ready', 'success');
+    void supabase().auth.refreshSession().catch(() => {});
+  }, [added, toast]);
+  const reloadProfile = profile.reload;
+  useEffect(() => {
+    if (!guest) return;
+    // Back from the mail app: look again, in case the live update didn't get through.
+    const look = () => document.visibilityState === 'visible' && reloadProfile();
+    document.addEventListener('visibilitychange', look);
+    return () => document.removeEventListener('visibilitychange', look);
+  }, [guest, reloadProfile]);
+  useEffect(() => {
+    if (!guest || !SAFARI.test(navigator.userAgent)) return;
+    const { data } = supabase().auth.onAuthStateChange((event) => {
+      if (event === 'INITIAL_SESSION' || event === 'TOKEN_REFRESHED') setTimeout(() => void fetch('/auth/keep', { method: 'POST' }).catch(() => {}));
+    });
+    return () => data.subscription.unsubscribe();
+  }, [guest]);
+
+  // First visit: adopt the browser's time zone instead of the UTC default.
   useEffect(() => {
     if (!prof || prof.timezone !== 'UTC' || prof.settings?.tzChecked) return;
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -168,6 +202,7 @@ export function AppProvider({ userId, email, start, children }: { userId: string
     () => ({
       userId,
       email,
+      guest,
       profile: profile.rows[0] ?? null,
       agents: agents.rows,
       agentsLoading: agents.loading,
@@ -187,7 +222,7 @@ export function AppProvider({ userId, email, start, children }: { userId: string
       reloadProfile: profile.reload,
       agentById: (id) => agents.rows.find((a) => a.id === id),
     }),
-    [userId, email, profile.rows, profile.reload, agents.rows, agents.loading, agents.error, agents.reload, devices.rows, approvals.rows, notifications.rows, unread, active.rows, recent.rows, recent.loading, recent.error, recent.reload, desk, flags],
+    [userId, email, guest, profile.rows, profile.reload, agents.rows, agents.loading, agents.error, agents.reload, devices.rows, approvals.rows, notifications.rows, unread, active.rows, recent.rows, recent.loading, recent.error, recent.reload, desk, flags],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

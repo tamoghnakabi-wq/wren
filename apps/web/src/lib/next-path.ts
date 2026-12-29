@@ -23,6 +23,9 @@ export function urlFor(origin: string, path: string): URL {
   return new URL(path, origin);
 }
 
+/** Where someone using Wren without an account adds one. */
+export const GUEST_SIGNUP = '/app/settings?tab=security';
+
 export const AUTH_ERROR_DIFFERENT_BROWSER = 'That link was opened in a different browser from the one you asked from. Open it there, or ask for a new one.';
 export const AUTH_ERROR_EXPIRED = 'That link has expired. Sign in, or request a new one.';
 export const AUTH_ERROR_GENERIC = 'Could not finish signing in. Sign in, or request a new link.';

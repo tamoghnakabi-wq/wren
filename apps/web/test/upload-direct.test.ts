@@ -13,6 +13,8 @@ const h = vi.hoisted(() => ({
   pending: new Map<string, { minutes: number }>(),
   artifacts: [] as Record<string, unknown>[],
   leaseHeld: true,
+  email: 'tam@example.test' as string | null, // null: someone without an account
+  kept: { own: 0, everyone: 0 },
 }));
 
 vi.mock('@vercel/blob', () => {
@@ -54,6 +56,8 @@ vi.mock('../src/lib/auth', () => ({
 vi.mock('../src/lib/db', () => {
   const sql = (strings: TemplateStringsArray, ...values: unknown[]) => {
     const text = strings.join('?');
+    if (text.includes('select email from public.profiles')) return Promise.resolve([{ email: h.email }]);
+    if (text.includes('coalesce(sum(a.size)')) return Promise.resolve([h.kept]);
     if (text.includes('insert into public.external_cleanups')) {
       const [ref, , minutes, , prefix, cap] = values as [string, string, number, string, string, number];
       const underWay = [...h.pending.keys()].filter((k) => k.startsWith(prefix)).length;
@@ -103,6 +107,8 @@ beforeEach(() => {
   h.pending.clear();
   h.tokens.length = h.deleted.length = h.artifacts.length = 0;
   h.leaseHeld = true;
+  h.email = 'tam@example.test';
+  h.kept = { own: 0, everyone: 0 };
 });
 
 const arrive = (pathname: string, size: number, contentType = 'application/pdf') => h.store.set(pathname, { size, contentType });
@@ -142,6 +148,30 @@ describe('starting an upload', () => {
     expect(h.tokens).toHaveLength(20);
     // Another account isn't held up by it.
     await expect(startUpload({ userId: '22222222-2222-4222-8222-222222222222', name: 'x.bin', size: 5 * MB, maxBytes: USER_UPLOAD_BYTES })).resolves.toBeTruthy();
+  });
+});
+
+describe('without an account', () => {
+  const start = (size: number) => startUpload({ userId: USER, name: 'a.pdf', size, maxBytes: USER_UPLOAD_BYTES });
+  it('there is room for so many files, and for so many of everyone’s without one', async () => {
+    h.email = null;
+    await start(20 * MB);
+    h.kept = { own: 90 * MB, everyone: 90 * MB };
+    await expect(start(20 * MB)).rejects.toMatchObject({ status: 413, code: 'account_needed' });
+    h.kept = { own: 0, everyone: 490 * MB };
+    await expect(start(20 * MB)).rejects.toMatchObject({ status: 413, code: 'account_needed' });
+    h.email = 'tam@example.test'; // with an account neither counts
+    await start(20 * MB);
+    expect(h.tokens).toHaveLength(2);
+  });
+
+  it('what arrived counts, not what was announced', async () => {
+    h.email = null;
+    const u = await start(1 * MB);
+    arrive(u.pathname, 24 * MB);
+    h.kept = { own: 90 * MB, everyone: 90 * MB };
+    await expect(finishUpload({ id: u.id, userId: USER, name: 'a.pdf', maxBytes: USER_UPLOAD_BYTES })).rejects.toMatchObject({ status: 413 });
+    expect(h.artifacts).toHaveLength(0);
   });
 });
 

@@ -4,6 +4,7 @@ import { generateClientTokenFromReadWriteToken } from '@vercel/blob/client';
 import { randomUUID } from 'node:crypto';
 import { HttpError } from './auth';
 import { db } from './db';
+import { assertRoom } from './guest';
 
 // Private artifact storage (Vercel Blob, private store). Files are only ever
 // served through /api/files/[id], which checks ownership.
@@ -28,6 +29,7 @@ const safeName = (n: string) => {
 };
 
 export async function saveArtifact(a: ArtifactInput): Promise<{ id: string; name: string; size: number; mime: string }> {
+  await assertRoom(a.userId, a.data.byteLength);
   const id = randomUUID();
   const name = safeName(a.name);
   const path = `u/${a.userId}/${id}/${name}`;
@@ -81,6 +83,7 @@ const uploadPath = (userId: string, id: string, name: string) => `u/${userId}/${
 export async function startUpload(u: { userId: string; name: string; size: number; maxBytes: number }): Promise<{ id: string; pathname: string; token: string }> {
   if (!Number.isSafeInteger(u.size) || u.size < 1) throw new HttpError(400, 'Attach a file.', 'invalid');
   if (u.size > u.maxBytes) throw new HttpError(413, `Files can be up to ${Math.round(u.maxBytes / (1024 * 1024))} MB.`, 'too_large');
+  await assertRoom(u.userId, u.size);
   const id = randomUUID();
   const pathname = uploadPath(u.userId, id, u.name);
   // Written down only while the account has few under way, in one statement (no count-then-insert race worth a lock).
@@ -110,6 +113,8 @@ export async function finishUpload(a: Omit<ArtifactInput, 'data' | 'mime'> & { i
     if (pending) await deleteArtifactBlob(path);
     throw new HttpError(413, `Files can be up to ${Math.round(a.maxBytes / (1024 * 1024))} MB.`, 'too_large');
   }
+  // Looked at again: several uploads can have been under way at once. Not recorded, the cron clears its place.
+  await assertRoom(a.userId, stored.size);
   const mime = stored.contentType && stored.contentType !== 'application/octet-stream' ? stored.contentType : guessMime(name);
   const out = await sql.begin(async (tx) => {
     // Only a place Wren handed out, and not one the cron is about to clear (it takes those that are due).

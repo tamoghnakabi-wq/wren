@@ -36,6 +36,11 @@ describe('a link opened in another browser', () => {
     expect(await open('code=abc&signup=1&next=%2Fapp%2Flink%3Fcode%3DXY')).toEqual({ path: '/login', params: { notice: 'confirmed', next: '/app/link?code=XY' } });
   });
 
+  it('an account added to what someone made without one says to go back there', async () => {
+    exchange = { error: MISSING };
+    expect(await open('code=abc&keep=1&next=%2Fapp%2Fsettings%3Ftab%3Dsecurity')).toEqual({ path: '/login', params: { notice: 'kept', next: '/app/settings?tab=security' } });
+  });
+
   it('any other link says to open it where it was asked for (not the PKCE message)', async () => {
     exchange = { error: MISSING };
     const r = await open('code=abc&next=%2Fauth%2Fupdate-password');

@@ -23,6 +23,8 @@ export async function GET(request: NextRequest) {
     if (failed?.code === 'pkce_code_verifier_not_found') {
       const target = urlFor(url.origin, '/login');
       if (url.searchParams.get('signup') === '1') target.searchParams.set('notice', 'confirmed');
+      // Someone who added an account to what they had without one: the page they did it on carries on by itself.
+      else if (url.searchParams.get('keep') === '1') target.searchParams.set('notice', 'kept');
       else target.searchParams.set('error', AUTH_ERROR_DIFFERENT_BROWSER);
       if (next !== '/app') target.searchParams.set('next', next);
       return NextResponse.redirect(target);

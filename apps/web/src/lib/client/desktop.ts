@@ -34,7 +34,8 @@ export interface DesktopStatus {
   lastError?: string;
   deviceId?: string;
   deviceName?: string;
-  account?: { email?: string };
+  /** Whom it is linked to. `id` from the server's answers since 0.1.72's web; `email` says "guest … (no account)" for a guest. */
+  account?: { id?: string; email?: string; guest?: boolean };
   connected: boolean;
   runningRuns: number;
   chatgpt: { signedIn: boolean; email?: string; planUsage?: boolean; error?: string };

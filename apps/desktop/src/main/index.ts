@@ -15,7 +15,7 @@ import { engineProgram } from '../engines/program';
 import { closeBrowser, stopAllJobs } from './host';
 import { clearAgentTemp } from './sandbox';
 import { engineLoginScript, type LoginEngine } from './login';
-import { createPairing, type PairAnswer, type PairStart } from './pairing';
+import { accountName, createPairing, linkQuestion, type LinkedTo, type PairAnswer, type PairStart } from './pairing';
 import { KeepAwake } from './keepawake';
 import { giveBack, retryGiveBacks } from './revoke';
 import { allowedRoots, isConfined } from './paths';
@@ -719,7 +719,7 @@ function updateTray() {
   if (!tray) return;
   const s = status();
   const u = updater.state;
-  const lines = [s.linked ? (s.connected ? `Connected as ${s.account?.email ?? 'you'}` : 'Connecting…') : 'Not linked yet', s.runningRuns ? `${s.runningRuns} task${s.runningRuns > 1 ? 's' : ''} running here` : 'No tasks running here'];
+  const lines = [s.linked ? (s.connected ? s.account?.guest ? 'Connected' : `Connected as ${s.account?.email ?? 'you'}` : 'Connecting…') : 'Not linked yet', s.runningRuns ? `${s.runningRuns} task${s.runningRuns > 1 ? 's' : ''} running here` : 'No tasks running here'];
   const updateLabel = u.ready ? `Restart to update to ${u.version}` : u.downloading ? `Downloading update ${u.version}…` : 'Check for updates…';
   // Status is pushed every second while an update downloads; rebuild the menu only when it changes.
   const key = JSON.stringify([lines, updateLabel, badgeCount]);
@@ -812,21 +812,22 @@ const autopair = () => process.env.WREN_AUTOPAIR === '1' && !app.isPackaged;
  * Whoever approves a pairing code gets this computer, and anything running in the page can start one.
  * So the user says here which account it goes to (W-142).
  */
-async function confirmLink(email: string | undefined): Promise<boolean> {
+async function confirmLink(account: LinkedTo | undefined): Promise<boolean> {
   if (autopair()) return true;
-  // Shown as plain text: no control or formatting characters from the account's address.
-  const who = email?.replace(/[\p{C}\p{Z}]+/gu, ' ').trim().slice(0, 200) || 'this Wren account';
-  const opts: Electron.MessageBoxOptions = {
-    type: 'question',
-    title: 'Wren',
-    message: `Link this computer to ${who}?`,
-    detail: 'Agents of that account will be able to work on this computer, within the permissions you set here.',
-    buttons: ['Cancel', 'Link'],
-    defaultId: 0,
-    cancelId: 0,
-  };
+  const q = linkQuestion(account, !!account?.guest && !!account.id && (await windowUser()) === account.id);
+  const opts: Electron.MessageBoxOptions = { type: 'question', title: 'Wren', message: q.message, detail: q.detail, buttons: ['Cancel', q.button], defaultId: 0, cancelId: 0 };
   const r = win ? await dialog.showMessageBox(win, opts) : await dialog.showMessageBox(opts);
   return r.response === 1;
+}
+
+/** Who is using Wren in the app's own window, as the server sees it; undefined when it can't be told. */
+async function windowUser(): Promise<string | undefined> {
+  try {
+    const res = await session.fromPartition('persist:wren').fetch(`${APP_URL}/api/me`, { credentials: 'include', signal: AbortSignal.timeout(8000) });
+    return res.ok ? ((await res.json()) as { id?: string }).id : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 const pairing = createPairing({
@@ -896,7 +897,7 @@ function registerIpc() {
     return pairing.start();
   });
   handle('unlink', async () => {
-    const ok = await dialog.showMessageBox({ type: 'question', message: 'Unlink this computer from your Wren account?', detail: 'Tasks will stop running here until you link it again.', buttons: ['Cancel', 'Unlink'], defaultId: 0, cancelId: 0 });
+    const ok = await dialog.showMessageBox({ type: 'question', message: 'Unlink this computer?', detail: `It’s linked to ${accountName(runner.state.account ?? loadDevice()?.account)}. Tasks stop running here until you link it again.`, buttons: ['Cancel', 'Unlink'], defaultId: 0, cancelId: 0 });
     if (ok.response !== 1) return;
     runner.abortAll();
     runner.stop();

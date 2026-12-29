@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { requireDevice } from '@/lib/auth';
 import { db, type Json } from '@/lib/db';
+import { accountLabel } from '@/lib/guest-name';
 import { body, json, route } from '@/lib/http';
 import { connectionSecret, userSettings } from '@/lib/models';
 
@@ -32,7 +33,7 @@ export const POST = route(async (req) => {
     from public.profiles p join public.devices d on d.id = ${device.id} where p.id = ${device.userId}`;
   return json({
     device: { id: device.id, name: device.name },
-    account: { email: profile?.email, name: profile?.display_name },
+    account: { id: device.userId, email: accountLabel(device.userId, profile?.email), name: profile?.display_name, guest: !profile?.email },
     settings,
     wants: { planLimits: !!profile?.limits },
     // `asked`: another agent asked this task and waits for it (the desktop starts it even when busy).

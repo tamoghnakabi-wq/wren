@@ -7,7 +7,7 @@ import { AgentAvatar } from '@/components/agent-avatar';
 import { CHARACTERS, characterFor, type Mood } from '@/lib/characters';
 import { AgentFilesTab } from '@/components/app/agent-files-tab';
 import { AutomationsTab } from '@/components/app/automations-tab';
-import { AgentForm, draftFromAgent, toPayload, type AgentDraft } from '@/components/app/agent-form';
+import { AgentForm, draftFromAgent, toPayload, unfinished, type AgentDraft } from '@/components/app/agent-form';
 import { FormBar } from '@/components/app/form-bar';
 import { Composer } from '@/components/app/composer';
 import { MemoryImport } from '@/components/app/memory-import';
@@ -286,7 +286,7 @@ function AgentSettings({ onDirtyChange }: { onDirtyChange: (dirty: boolean) => v
     setBase(now);
     setDraft(rebaseDraft(draft, base, now));
   }
-  const dirty = JSON.stringify(toPayload(draft)) !== JSON.stringify(toPayload(draftFromAgent(agent)));
+  const dirty = JSON.stringify(toPayload(draft)) !== JSON.stringify(toPayload(draftFromAgent(agent))) || !!(draft.model.source && !draft.model.model);
   useEffect(() => {
     onDirtyChange(dirty);
     return () => onDirtyChange(false);
@@ -316,6 +316,8 @@ function AgentSettings({ onDirtyChange }: { onDirtyChange: (dirty: boolean) => v
           disabled={!dirty}
           loading={saving}
           onClick={async () => {
+            const missing = unfinished(draft);
+            if (missing) return toast(missing, 'error');
             setSaving(true);
             try {
               await api(`/api/agents/${agent.id}`, { method: 'PATCH', body: toPayload(draft) });

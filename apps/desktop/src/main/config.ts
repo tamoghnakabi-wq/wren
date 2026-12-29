@@ -307,7 +307,7 @@ export interface DeviceCredentials {
   deviceId: string;
   token: string;
   channel: string;
-  account?: { email?: string; name?: string };
+  account?: import('./pairing').LinkedTo;
   supabase: { url: string; key: string };
   appUrl: string;
 }

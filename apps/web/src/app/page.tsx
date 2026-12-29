@@ -32,7 +32,7 @@ const lede = 'mt-5 max-w-[56ch] text-[17px] leading-relaxed text-muted';
 
 function StartFree({ children = 'Start free' }: { children?: ReactNode }) {
   return (
-    <a href="/signup" className="inline-flex h-12 items-center rounded-[10px] bg-night-text px-6 text-[15px] font-semibold text-night transition-[background-color,transform] hover:bg-white active:scale-[0.97]">
+    <a href="/start" className="inline-flex h-12 items-center rounded-[10px] bg-night-text px-6 text-[15px] font-semibold text-night transition-[background-color,transform] hover:bg-white active:scale-[0.97]">
       {children}
     </a>
   );

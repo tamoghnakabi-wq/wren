@@ -26,6 +26,8 @@ export interface MfaState extends MfaFacts {
   userEmail: string;
   /** Supabase Auth still has this session: signing out or revoking it ends it at once. */
   sessionAlive: boolean;
+  /** Uses Wren without an account. */
+  guest: boolean;
 }
 
 export async function mfaFacts(u: AuthUser): Promise<MfaState> {
@@ -38,6 +40,7 @@ export async function mfaFacts(u: AuthUser): Promise<MfaState> {
     emailVerifiedAt: r?.email_verified_at ? new Date(r.email_verified_at) : null,
     userEmail: String(r?.user_email ?? ''),
     sessionAlive: !!r?.session_alive,
+    guest: r?.guest === true,
   };
 }
 

@@ -5,12 +5,13 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { Eye, EyeOff, MailCheck } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { mfaInfo } from '@/lib/client/mfa';
-import { safeAuthError, safeNext } from '@/lib/next-path';
+import { GUEST_SIGNUP, safeAuthError, safeNext } from '@/lib/next-path';
 import { supabase } from '@/lib/client/supabase';
 import { forgetPushHere } from './app/push';
 import { Logo } from './brand';
 import { AgentCharacter } from './agent-character';
-import { Button, Input, Label } from './ui';
+import { StartWithout } from './start-form';
+import { Button, buttonClass, Input, Label } from './ui';
 
 export function AuthShell({ children }: { children: React.ReactNode }) {
   return (
@@ -47,7 +48,8 @@ export function AuthShell({ children }: { children: React.ReactNode }) {
   );
 }
 
-export function AuthForm({ mode }: { mode: 'login' | 'signup' }) {
+/** `start`: Wren can be used without an account, so the page offers it. */
+export function AuthForm({ mode, start = false }: { mode: 'login' | 'signup'; start?: boolean }) {
   const router = useRouter();
   const params = useSearchParams();
   const next = safeNext(params.get('next'));
@@ -56,16 +58,36 @@ export function AuthForm({ mode }: { mode: 'login' | 'signup' }) {
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(() => safeAuthError(params.get('error')));
-  const notice = mode === 'login' && params.get('notice') === 'confirmed' ? 'Your email is confirmed. Sign in to continue.' : null;
+  const notice =
+    mode !== 'login'
+      ? null
+      : params.get('notice') === 'confirmed'
+        ? 'Your email is confirmed. Sign in to continue.'
+        : params.get('notice') === 'kept'
+          ? 'Your email is confirmed and your account is ready. Go back to where you were using Wren, or sign in here.'
+          : null;
   const [sent, setSent] = useState<'confirm' | 'reset' | null>(null);
   const [showPassword, setShowPassword] = useState(false);
   const sb = supabase();
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
-  // Nobody is signed in on this page (the proxy sends a signed-in browser to the app), so any push
-  // subscription here is left from a sign-in that ended without signing out here, e.g. one revoked
-  // elsewhere (W-199): end it and close what it shows. The app subscribes again after signing in.
+  // Someone using Wren without an account may come here to sign in to one (the proxy sends everyone else who is signed
+  // in to the app). What they made can't be opened again after that, so the page says so.
+  const [guest, setGuest] = useState(false);
+  // Otherwise nobody is signed in on this page, so any push subscription here is left from a sign-in that
+  // ended without signing out here, e.g. one revoked elsewhere (W-199): end it and close what it shows.
+  // The app subscribes again after signing in.
   useEffect(() => {
-    void forgetPushHere({ local: true });
+    let gone = false;
+    supabase()
+      .auth.getSession()
+      .then(({ data }) => {
+        if (!data.session?.user.is_anonymous) return forgetPushHere({ local: true });
+        if (!gone) setGuest(true);
+      })
+      .catch(() => {});
+    return () => {
+      gone = true;
+    };
   }, []);
 
   async function submit(e: React.FormEvent) {
@@ -89,7 +111,13 @@ export function AuthForm({ mode }: { mode: 'login' | 'signup' }) {
         if (error) throw error;
         // Accounts with two-step sign-in finish on the next page.
         const mfa = await mfaInfo().catch(() => null);
-        router.replace(mfa && !mfa.satisfied ? `/auth/mfa?next=${encodeURIComponent(next)}` : next);
+        const to = mfa && !mfa.satisfied ? `/auth/mfa?next=${encodeURIComponent(next)}` : next;
+        if (guest) {
+          // Someone else from here on: nothing of the guest's stays in the page, and its notifications end.
+          await forgetPushHere({ local: true });
+          return window.location.replace(to);
+        }
+        router.replace(to);
         router.refresh();
       }
     } catch (err) {
@@ -171,6 +199,15 @@ export function AuthForm({ mode }: { mode: 'login' | 'signup' }) {
           </p>
         )}
       </div>
+      {guest && !notice && (
+        <p className="animate-in rounded-xl bg-warning-soft px-3 py-2 text-[13px] leading-relaxed text-warning">
+          What you made here without an account stays behind and can’t be opened again. To keep it,{' '}
+          <Link href={GUEST_SIGNUP} className="font-medium underline underline-offset-2">
+            create an account
+          </Link>{' '}
+          instead.
+        </p>
+      )}
       {notice && !error && (
         <p role="status" className="animate-in rounded-xl bg-success-soft px-3 py-2 text-[13px] text-success">
           {notice}
@@ -203,6 +240,19 @@ export function AuthForm({ mode }: { mode: 'login' | 'signup' }) {
           </span>
         )}
       </div>
+      {guest ? (
+        <Link href="/app" className={buttonClass('ghost', 'md', 'w-full')}>
+          Back to Wren
+        </Link>
+      ) : (
+        start && (
+          <div className="border-t border-border pt-4">
+            <StartWithout next={next} variant="secondary">
+              Use Wren without an account
+            </StartWithout>
+          </div>
+        )
+      )}
     </form>
   );
 }

@@ -35,7 +35,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
       <ToastProvider>
         <ConfirmProvider>
           <StepUpProvider>
-            <AppProvider key={claims.sub} userId={claims.sub} email={status.facts.userEmail || String(claims.email ?? '')} start={start}>
+            <AppProvider key={claims.sub} userId={claims.sub} email={status.facts.userEmail || String(claims.email ?? '')} guest={status.facts.guest} start={start}>
               <Shell>{children}</Shell>
             </AppProvider>
           </StepUpProvider>

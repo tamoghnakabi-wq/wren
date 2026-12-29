@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { keyedToken, randomToken, sha256 } from '@/lib/crypto';
 import { db } from '@/lib/db';
 import { env } from '@/lib/env';
+import { accountLabel } from '@/lib/guest-name';
 import { body, json, route } from '@/lib/http';
 
 /** How long a delivered link can be fetched again by the desktop that polled for it (W-151). */
@@ -43,7 +44,8 @@ export const POST = route(async (req) => {
     deviceId: out.deviceId,
     token,
     channel: `device:${out.channelKey}`,
-    account: { email: profile?.email, name: profile?.display_name },
+    // `id` and `guest`: the app compares them with who is using it in its own window (desktop 0.1.72 and later).
+    account: { id: out.userId, email: accountLabel(out.userId, profile?.email), name: profile?.display_name, guest: !profile?.email },
     supabase: { url: env.supabaseUrl, key: env.supabaseKey },
   });
 });

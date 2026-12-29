@@ -86,7 +86,7 @@ export function Composer({
   /** Where a new task is written, for its unsent draft: Home's box ('new'), or the floating window's own. */
   box?: string;
 }) {
-  const { agents, devices, userId } = useApp();
+  const { agents, devices, userId, guest } = useApp();
   const toast = useToast();
   // What was typed here before looking at another page comes back (a prompt link's draft goes first).
   const boxKey = sessionId ?? (onAgentChange ? box : undefined);
@@ -154,7 +154,9 @@ export function Composer({
   }, [text]);
 
   const desktopOnly = !!sourceInfo(agent?.model?.source)?.desktopOnly;
-  const effectiveRuntime = desktopOnly ? 'desktop' : runtime ?? agent?.runtime ?? 'cloud';
+  const effectiveRuntime = desktopOnly || guest ? 'desktop' : runtime ?? agent?.runtime ?? 'cloud';
+  /** Why it can't be switched to the cloud, if it can't. */
+  const stays = desktopOnly ? ' (this model only runs there)' : guest ? ' (cloud computers need an account)' : '';
   const device = devices.find((d) => d.id === agent?.device_id) ?? devices[0];
   const deviceOnline = device ? isLiveDevice(device) : false;
   const usesPlan = useUsesChatGPTPlan(agent, effectiveRuntime);
@@ -594,9 +596,9 @@ export function Composer({
         {!sessionId && agent && (
           <button
             type="button"
-            onClick={() => !desktopOnly && setRuns({ agent: agent.id, on: effectiveRuntime === 'cloud' ? 'desktop' : 'cloud' })}
-            title={`Runs on ${effectiveRuntime === 'cloud' ? 'the cloud computer' : device?.name ?? 'your computer'}${desktopOnly ? ' (this model only runs there)' : ''}`}
-            aria-label={desktopOnly ? `Runs on ${device?.name ?? 'your computer'} (this model only runs there)` : `Runs on ${effectiveRuntime === 'cloud' ? 'the cloud computer' : device?.name ?? 'your computer'}. Switch to ${effectiveRuntime === 'cloud' ? 'your computer' : 'the cloud'}`}
+            onClick={() => !stays && setRuns({ agent: agent.id, on: effectiveRuntime === 'cloud' ? 'desktop' : 'cloud' })}
+            title={`Runs on ${effectiveRuntime === 'cloud' ? 'the cloud computer' : device?.name ?? 'your computer'}${stays}`}
+            aria-label={stays ? `Runs on ${device?.name ?? 'your computer'}${stays}` : `Runs on ${effectiveRuntime === 'cloud' ? 'the cloud computer' : device?.name ?? 'your computer'}. Switch to ${effectiveRuntime === 'cloud' ? 'your computer' : 'the cloud'}`}
             className="flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-border px-2.5 text-[13px] whitespace-nowrap text-muted transition-colors hover:bg-bg-subtle hover:text-text"
           >
             {effectiveRuntime === 'cloud' ? <Cloud className="h-3.5 w-3.5 shrink-0" /> : <Laptop className="h-3.5 w-3.5 shrink-0" />}

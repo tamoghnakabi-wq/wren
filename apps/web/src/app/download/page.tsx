@@ -44,7 +44,7 @@ export default async function DownloadPage() {
         <h2 className="mt-20 font-display text-[clamp(30px,4vw,44px)] leading-none font-bold">After you install</h2>
         <ol className="mt-8 grid gap-8 sm:grid-cols-3">
           {[
-            ['Sign in', 'Open Wren and sign in with your Wren account. The computer links itself once you approve it.'],
+            ['Press Start', 'No account needed: your agents work on this computer once you allow it. Sign in instead to have the same agents in the cloud and on your phone.'],
             ['Choose folders', 'Pick which folders agents may use. Everything else is off-limits, and risky actions ask first.'],
             ['Bring your plan', 'Wren picks up signed-in Claude Code, Codex, Grok Build, OpenCode, LM Studio or Ollama automatically — or continue with ChatGPT.'],
           ].map(([t, b], i) => (
@@ -73,7 +73,7 @@ export default async function DownloadPage() {
 
         <p className="mt-12 text-[15px] text-muted">
           Prefer not to install anything?{' '}
-          <a href="/signup" className="font-semibold text-text underline underline-offset-2">
+          <a href="/start" className="font-semibold text-text underline underline-offset-2">
             Use Wren on the web
           </a>
           ; cloud agents keep working when your computer is off. The source code is{' '}
