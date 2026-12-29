@@ -7,6 +7,8 @@ export interface Unsent {
   text: string;
   files: Attachment[];
   fromLink?: boolean;
+  /** The intended recipient of a new task, independent of which agent was active most recently. */
+  agentId?: string;
   /** A second agent asked too. */
   also?: string;
   /** Where the task runs, chosen for this agent. */
@@ -23,7 +25,7 @@ export const unsentFor = (key: string | undefined): Unsent | undefined => (key ?
 export function keepUnsent(key: string | undefined, d: Unsent): void {
   if (!key) return;
   kept.delete(key);
-  if (!d.text.trim() && !d.files.length && !d.also && !d.runs) return;
+  if (!d.text.trim() && !d.files.length && !d.agentId && !d.also && !d.runs) return;
   kept.set(key, d);
   if (kept.size > MAX_KEPT) kept.delete(kept.keys().next().value!);
 }
@@ -36,11 +38,12 @@ export function mergeUnsent(back: Unsent, cur: Unsent = { text: '', files: [] })
   const message = !!back.text.trim();
   const text = !message ? cur.text : cur.text.trim() ? `${back.text}\n\n${cur.text}` : back.text;
   const [first, then] = message ? [back.files, cur.files] : [cur.files, back.files];
-  const files = [...first, ...then.filter((f) => !first.some((x) => x.artifactId === f.artifactId))].slice(0, MAX_FILES);
+  const files = [...first, ...then.filter((f) => !first.some((x) => x.artifactId === f.artifactId))];
   // A message keeps the choices it was written with, also when that's none.
+  const agentId = back.agentId ?? cur.agentId;
   const also = message ? back.also : (back.also ?? cur.also);
   const runs = message ? back.runs : (back.runs ?? cur.runs);
-  return { text, files, ...(back.fromLink || cur.fromLink ? { fromLink: true } : {}), ...(also ? { also } : {}), ...(runs ? { runs } : {}) };
+  return { text, files, ...(back.fromLink || cur.fromLink ? { fromLink: true } : {}), ...(agentId ? { agentId } : {}), ...(also ? { also } : {}), ...(runs ? { runs } : {}) };
 }
 
 const open = new Map<string, (d: Unsent) => void>();
@@ -82,5 +85,6 @@ export function moveUnsent(from: string, to: string): void {
 export function clearUnsent(): void {
   account++;
   kept.clear();
+  open.clear();
   movedTo.clear();
 }

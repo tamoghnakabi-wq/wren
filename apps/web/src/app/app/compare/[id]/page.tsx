@@ -16,8 +16,8 @@ import { useLive } from '@/lib/client/live';
 import { useSetPageName } from '@/lib/client/page-name';
 import { modelLabel, sourceInfo } from '@/lib/client/sources';
 import { taskQueries } from '@/lib/client/task-queries';
-import { isLiveDevice, type EventRow, type Run, type RunLive, type Session } from '@/lib/client/types';
-import { withoutFilesNote } from '@/lib/files-note';
+import { isLiveDevice, type EventRow, type Run, type Session } from '@/lib/client/types';
+import { messageText } from '@/lib/files-note';
 
 // The same task given to two agents (lib/compare.ts), answers side by side: each scrolls on its own, follows its
 // agent while it works, and has "Keep this one", which stops and archives the other. On a phone they are two tabs.
@@ -30,7 +30,7 @@ export default function ComparePage() {
   const toast = useToast();
   const confirm = useConfirm();
   const { agentById } = useApp();
-  const tasks = useLive<Session>({ table: 'sessions', eq: { compare_id: id }, order: { column: 'created_at', ascending: true }, realtimeFilter: { column: 'compare_id', value: id } });
+  const tasks = useLive<Session>({ table: 'sessions', eq: { compare_id: id }, order: { column: 'created_at', ascending: true }, realtimeFilter: 'mine' });
   const [shown, setShown] = useState(0);
   const [keeping, setKeeping] = useState<string | null>(null);
   const both = tasks.rows;
@@ -113,7 +113,7 @@ function Asked({ session, names }: { session: Session; names: string[] }) {
   const first = useLive<EventRow>({ table: 'events', eq: { session_id: session.id, type: 'message' }, order: { column: 'seq', ascending: true }, limit: 1 });
   const [open, setOpen] = useState(false);
   const d = first.rows[0]?.data as { text?: string; attachments?: { name: string; pinned?: boolean }[] } | undefined;
-  const text = (d?.attachments?.length ? withoutFilesNote(d.text ?? '') : d?.text)?.trim() || session.title;
+  const text = messageText(d ?? {}).trim() || session.title;
   const files = (d?.attachments ?? []).filter((a) => !a.pinned);
   const long = text.length > 150 || text.includes('\n');
   return (
@@ -147,7 +147,6 @@ function Answer({ session: s, alone, kept, away, keeping, busy, onKeep, onRestor
   const q = useMemo(() => taskQueries(s.id), [s.id]);
   const events = useLive<EventRow>(q.events);
   const runs = useLive<Run>(q.runs);
-  const live = useLive<RunLive>(q.live);
   const run = runs.rows[0];
   const status = run?.status ?? s.status;
   const device = devices.find((d) => d.id === s.device_id);
@@ -168,7 +167,7 @@ function Answer({ session: s, alone, kept, away, keeping, busy, onKeep, onRestor
   useEffect(() => {
     const el = scroller.current;
     if (el && working && stick.current) el.scrollTop = el.scrollHeight;
-  }, [shown, working, live.rows]);
+  }, [shown, working]);
 
   return (
     <section aria-label={`${agent?.name ?? 'Removed agent'}’s answer`} className={cx('flex min-w-0 flex-1 flex-col', className)}>

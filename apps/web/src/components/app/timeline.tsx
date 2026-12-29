@@ -17,7 +17,7 @@ import { ANSWER_EVENT, toBox } from './composer-events';
 import { isSafeSegment, isUuid } from '@/lib/markdown-rules';
 import { formatFullTime, formatMessageTime } from '@/lib/client/message-time';
 import { lastVisibleEvent, SETTLE_GRACE_MS, streamingMarkdown, thinkingMode } from '@/lib/client/timeline-state';
-import { withoutFilesNote } from '@/lib/files-note';
+import { messageText } from '@/lib/files-note';
 import { askOptions } from '@wren/core/goals';
 
 const TOOL_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
@@ -163,7 +163,7 @@ function findRegenerateTarget(items: Item[]): { assistantId: string; seq: number
     const it = items[i];
     if (it.kind !== 'user') continue;
     if (it.ev.data.answersCallId || it.ev.status === 'sending' || it.ev.data.pending) return null;
-    const cleanText = withoutFilesNote(String(it.ev.data.text ?? ''));
+    const cleanText = messageText(it.ev.data);
     return { assistantId: lastAssistant.ev.id, seq: it.ev.seq, text: cleanText };
   }
   return null;
@@ -373,7 +373,7 @@ function UserBubble({
 }) {
   const toast = useToast();
   const openLightbox = useContext(OpenLightbox);
-  const text = withoutFilesNote(String(ev.data.text ?? ''));
+  const text = messageText(ev.data);
   const given = ((ev.data.attachments as { artifactId: string; name: string; mime: string; size: number; pinned?: boolean }[] | undefined) ?? []).filter((a) => isUuid(a.artifactId));
   const atts = given.filter((a) => !a.pinned);
   const always = given.filter((a) => a.pinned);

@@ -49,6 +49,18 @@ afterEach(() => {
 });
 
 describe('a desktop run the user stops', () => {
+  it('never starts the model if the worker was stopped while claiming its task', async () => {
+    const runner = new DeviceRunner(() => {}, () => {});
+    const work = runner as unknown as { execute: (id: string, s: unknown) => Promise<void>; runAgentLoop: () => Promise<unknown> };
+    const run = vi.fn(async () => ({ kind: 'completed', steps: 1, result: 'oops' }));
+    work.runAgentLoop = run;
+    const done = work.execute('run-1', {});
+    runner.abortAll();
+    await done;
+    expect(run).not.toHaveBeenCalled();
+    expect(finished).toEqual([{ kind: 'cancelled', steps: 0 }]);
+  });
+
   it('ends cancelled even when the model call it cut short reports a failure', async () => {
     vi.useFakeTimers();
     const runner = new DeviceRunner(() => {}, () => {});

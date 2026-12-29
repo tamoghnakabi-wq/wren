@@ -36,4 +36,21 @@ describe('Settings over the page', () => {
     expect(openSettings('/app/settings#updates')).toBe(false);
     expect(kept.size).toBe(0);
   });
+  it('restores a tab at phone width as the requested page, only once', async () => {
+    kept.set('wren-settings', '?tab=models#usage-limits');
+    Object.assign(window, { innerWidth: 390, location: { pathname: '/app/tasks' } });
+    const { takeSettingsPage } = await load();
+    expect(takeSettingsPage()).toBe('/app/settings?tab=models#usage-limits');
+    expect(takeSettingsPage()).toBeNull();
+    expect(kept.has('wren-settings')).toBe(false);
+  });
+  it('keeps a window on desktop and never replaces a specific phone Settings link with it', async () => {
+    kept.set('wren-settings', '');
+    const { takeSettingsPage } = await load();
+    expect(takeSettingsPage()).toBeNull();
+    expect(kept.has('wren-settings')).toBe(true);
+    Object.assign(window, { innerWidth: 390, location: { pathname: '/app/settings' } });
+    expect(takeSettingsPage()).toBeNull();
+    expect(kept.has('wren-settings')).toBe(false);
+  });
 });

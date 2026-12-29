@@ -20,6 +20,9 @@ export interface DigestData {
   finished: (DigestTask & { failed: boolean; at: string; text: string })[];
   /** All that finished, also those not listed. */
   finishedTotal: number;
+  /** Earlier summaries only counted failures in the displayed rows. */
+  failedTotal?: number;
+  todayTotal?: number;
   waiting: (DigestTask & { why: 'approval' | 'question' | 'limit' })[];
   waitingTotal: number;
   today: { kind: 'schedule' | 'goal'; name: string; agentId: string; at: string }[];
@@ -50,11 +53,29 @@ export function localTime(now: number, zone: string): { day: string; minutes: nu
   return { day: `${p.year}-${p.month}-${p.day}`, minutes: Number(p.hour) * 60 + Number(p.minute) };
 }
 
+/** First minute outside this local date. A clock change can make today shorter or longer than 24 hours. */
+export function localDayEnd(now: number, zone: string): Date {
+  const date = new Intl.DateTimeFormat('en-CA', { timeZone: safeZone(zone) });
+  const today = date.format(now);
+  let lo = Math.floor(now / 60_000);
+  let hi = lo + 48 * 60;
+  while (hi - lo > 1) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (date.format(mid * 60_000) === today) lo = mid;
+    else hi = mid;
+  }
+  return new Date(hi * 60_000);
+}
+
 /** Whether today's summary should be made now: its time has come and none was made since. */
 export function digestDue(o: { hour: number; zone: string; last: number | null; now: number }): boolean {
-  const past = localTime(o.now, o.zone).minutes - o.hour * 60;
+  const today = localTime(o.now, o.zone);
+  const past = today.minutes - o.hour * 60;
   if (past < 0 || past >= LATE_HOURS * 60) return false;
-  return o.last === null || o.last < o.now - (past + 1) * 60_000;
+  if (o.last === null) return true;
+  if (o.last >= o.now) return false;
+  const last = localTime(o.last, o.zone);
+  return last.day !== today.day || last.minutes < o.hour * 60;
 }
 
 export const morningHour = (v: unknown): number => (typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 23 ? v : MORNING_HOUR);
@@ -73,13 +94,14 @@ const tasks = (n: number) => `${n} ${n === 1 ? 'task' : 'tasks'}`;
 /** The notification's text: "3 tasks finished. 2 wait for you. Weekly report runs at 10:00 am. Claude: 38% left this week." */
 export function digestLine(d: DigestData, time: (iso: string) => string, now: number): string {
   const out: string[] = [];
-  const failed = d.finished.filter((f) => f.failed).length;
+  const failed = d.failedTotal ?? d.finished.filter((f) => f.failed).length;
   const done = d.finishedTotal - failed;
   if (done) out.push(`${tasks(done)} finished.`);
   if (failed) out.push(`${done ? failed : tasks(failed)} couldn’t finish.`);
   if (d.waitingTotal) out.push(`${d.waitingTotal} ${d.waitingTotal === 1 ? 'waits' : 'wait'} for you.`);
   const next = d.today[0];
-  if (next) out.push(`${next.kind === 'goal' ? `Check-in on “${next.name}”` : `“${next.name}” runs`} ${time(next.at)}${d.today.length > 1 ? `, and ${d.today.length - 1} more today` : ''}.`);
+  const scheduled = d.todayTotal ?? d.today.length;
+  if (next) out.push(`${next.kind === 'goal' ? `Check-in on “${next.name}”` : `“${next.name}” runs`} ${time(next.at)}${scheduled > 1 ? `, and ${scheduled - 1} more today` : ''}.`);
   // The limit closest to running out, only when it is worth a thought.
   const tight = d.limits
     .flatMap((l) => l.windows.map((w) => ({ app: APPS[l.app], w })))

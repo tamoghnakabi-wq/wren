@@ -25,8 +25,8 @@ import { assertPlatformAllowed } from './platform-credits';
 import { notifyUser, nudgeDevice } from './notify';
 import { SandboxHost } from './runner/sandbox-host';
 import { sourceInfo } from './client/sources';
-import { filesNote, withoutFilesNote } from './files-note';
-import { comparedWith, pinnedAttachments, putBackSince, withPinned, type TaskAttachment } from './task-context';
+import { filesNote, messageText } from './files-note';
+import { comparisonContext, pinnedAttachments, putBackSince, withPinned, type TaskAttachment } from './task-context';
 import { continuedTranscript, handoffTranscript } from './handoff';
 import { scrubForSession } from './task-secrets';
 
@@ -45,6 +45,8 @@ export interface StartTaskInput {
   scheduleName?: string;
   /** A one-off schedule (said so in the task's context). */
   scheduleOnce?: boolean;
+  /** Exact Postgres timestamp read by Run now or cron, including microseconds. */
+  scheduleRevision?: string;
   runtime?: Runtime; // override (e.g. "run this one in the cloud")
   deviceId?: string;
   /** A question another agent asked (task.ask_agent): the task is linked to the run that asked. */
@@ -53,6 +55,8 @@ export interface StartTaskInput {
   handoff?: { fromSessionId: string; fromAgent: string; title: string; transcript: string };
   /** A new goal's first task: the new session becomes the goal's (createGoal). */
   goalId?: string;
+  /** A goal check-in starts a separate run only while the task is at rest and the goal unchanged. */
+  checkIn?: { id: string; revision: string };
   /** Started through a start link (lib/start-links.ts): what the agent is told about it. */
   link?: { name: string; instructed: boolean };
   /** Started because a file arrived in a watched folder. */
@@ -83,29 +87,83 @@ interface AskParent {
 
 const imagesOf = (atts: TaskAttachment[]) => atts.filter((a) => a.mime?.startsWith('image/')).map((a) => ({ artifactId: a.artifactId, mime: a.mime }));
 
-export async function startTask(i: StartTaskInput): Promise<{ sessionId: string; runId: string; continued: boolean }> {
-  const sql = db();
-  const [agent] = await sql`select * from public.agents where id = ${i.agentId} and user_id = ${i.userId} and archived_at is null`;
-  if (!agent) throw new HttpError(404, 'Agent not found.', 'not_found');
+function taskMessage(i: StartTaskInput) {
   const text = i.text.trim().slice(0, 20000);
   if (!text && !i.attachments?.length) throw new HttpError(400, 'Say what the agent should do.', 'invalid');
   const own = i.attachments ?? [];
   const attachNote = filesNote(own.map((a) => a.name));
   const messageWith = (attachments: TaskAttachment[]) => ({ role: 'user', text: text + attachNote, images: imagesOf(attachments), attachments });
-  const userMessage = messageWith(own);
+  return { text, own, messageWith };
+}
 
-  // Continue the session's active run if it has one. Everything happens under a lock on the
-  // session row, so two follow-ups sent at once can't each start a run, and a reply can't miss
-  // a run that is switching to "waiting" (finishRun takes the run's lock and re-checks).
+type TaskLocation = Pick<StartTaskInput, 'runtime' | 'deviceId'>;
+type RunAgent = { id: string; model: ModelRef; runtime: Runtime; device_id: string | null; name: string; memory_enabled: boolean; playbook: string | null };
+type JoinedRun = { runId: string; kick: boolean };
+
+export async function startTask(i: StartTaskInput): Promise<{ sessionId: string; runId: string; continued: boolean }> {
+  const turn = taskMessage(i);
+  const userMessage = turn.messageWith(turn.own);
+  let location: TaskLocation = {};
+  // Check and join an active run under the session lock. A finished task keeps its chosen computer.
   if (i.sessionId) {
-    const cont = await continueOrRestart(i.sessionId, i.userId, userMessage);
-    if (cont) {
-      if (cont.kick) await kickRun(cont.runId);
+    const cont = await continueOrRestart(i.sessionId, i.userId, i.agentId, userMessage, !!i.checkIn);
+    if ('runId' in cont) {
+      if (cont.kick) await wakeQueued(cont.runId);
       return { sessionId: i.sessionId, runId: cont.runId, continued: true };
     }
+    location = cont;
   }
+  const insert = await prepareRun({ ...i, runtime: i.runtime ?? location.runtime, deviceId: i.deviceId ?? location.deviceId }, turn);
+  const created = await taskTx(insert);
+  if (!created.runId && i.parent) return { sessionId: created.sessionId, runId: '', continued: true }; // asked already: the same task
+  if (!created.runId) {
+    if (i.checkIn) throw new HttpError(409, 'The goal’s task is busy. Try checking in later.', 'check_in_busy');
+    const cont = await continueOrRestart(created.sessionId, i.userId, i.agentId, userMessage);
+    if (!('runId' in cont)) throw new HttpError(409, 'The task changed while sending; try again.', 'conflict');
+    if (cont.kick) await wakeQueued(cont.runId);
+    return { sessionId: created.sessionId, runId: cont.runId, continued: true };
+  }
+  await afterStart(i.agentId, created.runId);
+  return { sessionId: created.sessionId, runId: created.runId, continued: false };
+}
 
-  const modelRef = agent.model as ModelRef;
+// After commit: the transaction only share-locks the agent (two tasks for it at once mustn't
+// deadlock upgrading that lock, W-160). A missed wake-up is picked up by the next poll.
+async function afterStart(agentId: string, runId: string) {
+  await db()`update public.agents set last_active_at = now() where id = ${agentId}`.catch(() => {});
+  await wakeQueued(runId);
+}
+
+async function wakeQueued(runId: string) {
+  await kickRun(runId).catch((e) => console.warn('Task queued, wake-up failed', (e as Error).message));
+}
+
+type ComparisonSide = Pick<StartTaskInput, 'userId' | 'agentId' | 'text' | 'attachments' | 'runtime' | 'deviceId'> & {
+  compare: NonNullable<StartTaskInput['compare']>;
+};
+
+/** A worker must never see the first half of a comparison whose other half fails to start. */
+export async function startTaskPair(first: ComparisonSide, second: ComparisonSide) {
+  const secondFailed = (e: unknown): never => {
+    if (e instanceof HttpError) throw new HttpError(e.status, `${first.compare.withAgent} couldn’t start, so neither did. ${e.message}`, e.code);
+    throw e;
+  };
+  const turn = taskMessage(first);
+  const one = await prepareRun(first, turn);
+  const two = await prepareRun(second, taskMessage(second)).catch(secondFailed);
+  const pair = await taskTx(async (tx) => {
+    const a = await one(tx);
+    const b = await two(tx).catch(secondFailed);
+    if (!a.runId || !b.runId) throw new HttpError(409, 'Start a new comparison.', 'conflict');
+    return { sessionId: a.sessionId, runId: a.runId, otherRunId: b.runId };
+  });
+  await Promise.all([afterStart(first.agentId, pair.runId), afterStart(second.agentId, pair.otherRunId)]);
+  return { sessionId: pair.sessionId, runId: pair.runId };
+}
+
+async function runTarget(i: TaskLocation & { userId: string; parent?: AskParent }, agent: RunAgent) {
+  const sql = db();
+  const modelRef = agent.model;
   if (!modelRef?.source || !modelRef?.model) throw new HttpError(400, 'Choose a model for this agent first.', 'no_model');
   // Refused before a run exists, so a task (or schedule) on Wren credits never queues while they're off.
   if (modelRef.source === 'platform') {
@@ -131,6 +189,15 @@ export async function startTask(i: StartTaskInput): Promise<{ sessionId: string;
     }
   }
 
+  return { modelRef, runtime, device, deviceId };
+}
+
+/** Prepare context outside the transaction. Only the returned insert takes locks. */
+async function prepareRun(i: StartTaskInput, { text, own, messageWith }: ReturnType<typeof taskMessage>) {
+  const sql = db();
+  const [agent] = await sql<RunAgent[]>`select id, model, runtime, device_id, name, memory_enabled, playbook from public.agents where id = ${i.agentId} and user_id = ${i.userId} and archived_at is null`;
+  if (!agent) throw new HttpError(404, 'Agent not found.', 'not_found');
+  const { modelRef, runtime, device, deviceId } = await runTarget(i, agent);
   const [profile] = await sql`select timezone from public.profiles where id = ${i.userId}`;
   const memories = agent.memory_enabled ? await sql`select id, content from public.agent_memories where agent_id = ${agent.id} order by created_at` : [];
   // The goal this task is for: the new goal's (goalId), or the one whose task this message continues.
@@ -155,7 +222,7 @@ export async function startTask(i: StartTaskInput): Promise<{ sessionId: string;
     link: i.link,
     watched: i.watched,
     compare: i.compare && { withAgent: i.compare.withAgent },
-    compared: i.sessionId ? await comparedWith(sql, i.sessionId) : undefined,
+    ...(i.sessionId ? await comparisonContext(sql, i.sessionId) : {}),
     trigger: i.trigger ?? 'user',
     scheduleName: i.scheduleName,
     scheduleOnce: i.scheduleOnce,
@@ -167,7 +234,7 @@ export async function startTask(i: StartTaskInput): Promise<{ sessionId: string;
   const msg: MessageData & { context: string } = { ...(messageWith(given) as MessageData), context };
 
   // Session (if new), run, first message and session state are created together.
-  const created = await taskTx(async (tx) => {
+  return async (tx: TransactionSql) => {
     // Removing the agent takes this row's lock first, so a task is never created for an agent being
     // removed, and one created first is seen (and cancelled) by the removal (W-158).
     const [live] = await tx`select id from public.agents where id = ${agent.id} and archived_at is null for share`;
@@ -193,38 +260,42 @@ export async function startTask(i: StartTaskInput): Promise<{ sessionId: string;
     }
     let sessionId = i.sessionId;
     if (sessionId) {
-      const [session] = await tx`select id from public.sessions where id = ${sessionId} and user_id = ${i.userId} for no key update`;
+      const [session] = await tx`select id from public.sessions where id = ${sessionId} and user_id = ${i.userId} and agent_id = ${agent.id} for no key update`;
       if (!session) throw new HttpError(404, 'Task not found.', 'not_found');
       // Someone else started a run while we were preparing: join it instead.
       const [active] = await tx`select id from public.runs where session_id = ${sessionId} and status in ('queued', 'running', 'waiting', 'paused') limit 1`;
       if (active) return { sessionId, runId: null as string | null };
     } else {
       const title = (i.title?.trim() || text.split('\n')[0] || 'New task').slice(0, 80);
-      const [s] = await tx`insert into public.sessions (user_id, agent_id, title, status, runtime, device_id, parent_session_id, parent_run_id, parent_ask_key, handed_from, compare_id)
-        values (${i.userId}, ${agent.id}, ${title}, 'queued', ${runtime}, ${deviceId}, ${i.parent?.sessionId ?? null}, ${i.parent?.runId ?? null}, ${i.parent?.key ?? null}, ${i.handoff?.fromSessionId ?? null}, ${i.compare?.id ?? null}) returning id`;
+      const [s] = await tx`insert into public.sessions (user_id, agent_id, title, status, runtime, device_id, parent_session_id, parent_run_id, parent_ask_key, handed_from, compare_id, created_at)
+        values (${i.userId}, ${agent.id}, ${title}, 'queued', ${runtime}, ${deviceId}, ${i.parent?.sessionId ?? null}, ${i.parent?.runId ?? null}, ${i.parent?.key ?? null}, ${i.handoff?.fromSessionId ?? null}, ${i.compare?.id ?? null}, clock_timestamp()) returning id`;
       sessionId = s.id as string;
       if (i.goalId) await tx`update public.goals set session_id = ${sessionId} where id = ${i.goalId} and user_id = ${i.userId} and session_id is null`;
     }
+    if (i.checkIn) {
+      const [claimed] = await tx`update public.goals set last_check_in = now(),
+          next_check_in = case when status <> 'active' then null when check_in = 'daily' then now() + interval '1 day' when check_in = 'weekly' then now() + interval '7 days' else null end
+        where id = ${i.checkIn.id} and user_id = ${i.userId} and session_id = ${sessionId} and status <> 'done'
+          and updated_at = ${i.checkIn.revision}::text::timestamptz returning id`;
+      if (!claimed) throw new HttpError(409, 'This goal changed. Check it again before continuing.', 'check_in_changed');
+    }
+    // Both cron and Run now consume the same one-off in the transaction that queues it.
+    // A second start, edit or cancellation wins or loses here. A failed insert restores the reminder.
+    if (i.scheduleOnce) {
+      const [claimed] = await tx`delete from public.schedules
+        where id = ${i.scheduleId ?? null} and user_id = ${i.userId} and agent_id = ${agent.id}
+          and run_at is not null and updated_at = ${i.scheduleRevision ?? null}::text::timestamptz
+        returning id`;
+      if (!claimed) throw new HttpError(409, 'This reminder changed or was already started.', 'schedule_changed');
+    }
     const [run] = await tx`
       insert into public.runs (user_id, agent_id, session_id, status, runtime, device_id, trigger, schedule_id, model, autonomy_cap)
-      values (${i.userId}, ${agent.id}, ${sessionId!}, 'queued', ${runtime}, ${deviceId}, ${i.parent ? 'agent' : (i.trigger ?? 'user')}, ${i.scheduleId ?? null}, ${tx.json(modelRef as unknown as Json)}, ${i.parent?.autonomy ?? (UNATTENDED.has(i.trigger ?? '') || i.compare ? 'balanced' : null)})
+      values (${i.userId}, ${agent.id}, ${sessionId!}, 'queued', ${runtime}, ${deviceId}, ${i.parent ? 'agent' : (i.trigger ?? 'user')}, ${i.scheduleOnce ? null : i.scheduleId ?? null}, ${tx.json(modelRef as unknown as Json)}, ${i.parent?.autonomy ?? (UNATTENDED.has(i.trigger ?? '') || i.compare ? 'balanced' : null)})
       returning id`;
     await tx`insert into public.events (user_id, session_id, run_id, type, status, data) values (${i.userId}, ${sessionId!}, ${run.id}, 'message', 'done', ${tx.json(msg as unknown as Json)})`;
     await tx`update public.sessions set status = 'queued', runtime = ${runtime}, device_id = ${deviceId}, last_event_at = now() where id = ${sessionId!}`;
     return { sessionId: sessionId!, runId: run.id as string };
-  });
-  // After commit: the transaction only share-locks the agent (two tasks for it at once mustn't
-  // deadlock upgrading that lock, W-160).
-  if (created.runId) await sql`update public.agents set last_active_at = now() where id = ${agent.id}`.catch(() => {});
-  if (!created.runId && i.parent) return { sessionId: created.sessionId, runId: '', continued: true }; // asked already: the same task
-  if (!created.runId) {
-    const cont = await continueOrRestart(created.sessionId, i.userId, userMessage);
-    if (!cont) throw new HttpError(409, 'The task changed while sending; try again.', 'conflict');
-    if (cont.kick) await kickRun(cont.runId);
-    return { sessionId: created.sessionId, runId: cont.runId, continued: true };
-  }
-  await kickRun(created.runId);
-  return { sessionId: created.sessionId, runId: created.runId, continued: false };
+  };
 }
 
 /**
@@ -243,30 +314,11 @@ export async function editSessionMessage(i: {
   const sql = db();
   const [session] = await sql`select id, agent_id, title, runtime, device_id from public.sessions where id = ${i.sessionId} and user_id = ${i.userId}`;
   if (!session) throw new HttpError(404, 'Task not found.', 'not_found');
-  const [agent] = await sql`select * from public.agents where id = ${session.agent_id} and user_id = ${i.userId} and archived_at is null`;
+  const [agent] = await sql<RunAgent[]>`select id, model, runtime, device_id, name, memory_enabled, playbook from public.agents where id = ${session.agent_id} and user_id = ${i.userId} and archived_at is null`;
   if (!agent) throw new HttpError(404, 'Agent not found.', 'not_found');
   const text = i.text.trim().slice(0, 20000);
 
-  const modelRef = agent.model as ModelRef;
-  if (!modelRef?.source || !modelRef?.model) throw new HttpError(400, 'Choose a model for this agent first.', 'no_model');
-  if (modelRef.source === 'platform') {
-    const [owner] = await sql`select email from public.profiles where id = ${i.userId}`;
-    assertPlatformAllowed({ email: owner?.email ?? '' });
-  }
-  let runtime: Runtime = (session.runtime as Runtime) ?? agent.runtime;
-  if (DESKTOP_ONLY_SOURCES.includes(modelRef.source) && modelRef.source !== 'chatgpt') runtime = 'desktop';
-  let deviceId: string | null = null;
-  let device: { id: string; name: string; platform: string; policy: Record<string, unknown>; last_seen_at: Date | null } | undefined;
-  if (runtime === 'desktop') {
-    const wanted = (session.device_id as string | null) ?? agent.device_id;
-    const rows = wanted
-      ? await sql`select id, name, platform, policy, last_seen_at from public.devices where id = ${wanted} and user_id = ${i.userId} and revoked_at is null`
-      : await sql`select id, name, platform, policy, last_seen_at from public.devices where user_id = ${i.userId} and revoked_at is null order by last_seen_at desc nulls last limit 1`;
-    if (!rows.length && wanted) throw new HttpError(400, 'The computer this agent uses isn’t linked any more. Choose another computer in the agent’s settings, or link it again from the desktop app.', 'no_device');
-    if (!rows.length) throw new HttpError(400, 'This agent runs on your computer, but no desktop app is linked. Install Wren for Mac or Windows and link it.', 'no_device');
-    device = rows[0] as typeof device;
-    deviceId = device!.id;
-  }
+  const { modelRef, runtime, device, deviceId } = await runTarget({ userId: i.userId, runtime: session.runtime, deviceId: session.device_id }, agent);
 
   const [profile] = await sql`select timezone from public.profiles where id = ${i.userId}`;
   const memories = agent.memory_enabled ? await sql`select id, content from public.agent_memories where agent_id = ${agent.id} order by created_at` : [];
@@ -284,7 +336,8 @@ export async function editSessionMessage(i: {
     const [active] = await tx`select id from public.runs where session_id = ${i.sessionId} and status in ('queued', 'running', 'waiting', 'paused') limit 1`;
     if (active) throw new HttpError(409, 'Stop the task before editing a message.', 'conflict');
 
-    const [target] = await tx`select id, seq, data from public.events where session_id = ${i.sessionId} and user_id = ${i.userId} and seq = ${i.seq} and type = 'message' limit 1`;
+    const [target] = await tx`select e.data, r.autonomy_cap from public.events e left join public.runs r on r.id = e.run_id
+      where e.session_id = ${i.sessionId} and e.user_id = ${i.userId} and e.seq = ${i.seq} and e.type = 'message' limit 1`;
     const targetData = (target?.data ?? {}) as Record<string, unknown>;
     if (!target || targetData.role !== 'user') throw new HttpError(404, 'Message not found.', 'not_found');
     if (targetData.answersCallId) throw new HttpError(400, 'Answers to an agent’s question can’t be edited.', 'invalid');
@@ -317,7 +370,9 @@ export async function editSessionMessage(i: {
     await tx`delete from public.events where session_id = ${i.sessionId} and user_id = ${i.userId} and type = 'reasoning' and data ? 'engine'`;
 
     const atts = withPinned(own, await pinnedAttachments(tx, i.userId, String(agent.id), i.sessionId));
+    const comparison = await comparisonContext(tx, i.sessionId);
     const context = runContext({
+      ...comparison,
       now: new Date(),
       timezone: profile?.timezone ?? 'UTC',
       pinned: atts.filter((a) => a.pinned).map((a) => a.name),
@@ -336,20 +391,19 @@ export async function editSessionMessage(i: {
     const msg = { role: 'user', text: text + attachNote, images: imagesOf(atts), attachments: atts, ...(keepEdited ? { edited: true } : {}), context };
 
     const [run] = await tx`
-      insert into public.runs (user_id, agent_id, session_id, status, runtime, device_id, trigger, model)
-      values (${i.userId}, ${agent.id}, ${i.sessionId}, 'queued', ${runtime}, ${deviceId}, 'user', ${tx.json(modelRef as unknown as Json)})
+      insert into public.runs (user_id, agent_id, session_id, status, runtime, device_id, trigger, model, autonomy_cap)
+      values (${i.userId}, ${agent.id}, ${i.sessionId}, 'queued', ${runtime}, ${deviceId}, 'user', ${tx.json(modelRef as unknown as Json)}, ${target.autonomy_cap ?? (comparison.compare ? 'balanced' : null)})
       returning id`;
     await tx`insert into public.events (user_id, session_id, run_id, type, status, data) values (${i.userId}, ${i.sessionId}, ${run.id}, 'message', 'done', ${tx.json(msg as unknown as Json)})`;
 
-    const oldClean = withoutFilesNote(String(targetData.text ?? '')).trim();
+    const oldClean = messageText(targetData).trim();
     const oldDefaultTitle = (oldClean.split('\n')[0] || 'New task').slice(0, 80);
     const nextTitle = isFirstUser && lockedSession.title === oldDefaultTitle ? (text.split('\n')[0] || 'New task').slice(0, 80) : String(lockedSession.title);
     await tx`update public.sessions set title = ${nextTitle}, status = 'queued', runtime = ${runtime}, device_id = ${deviceId}, last_event_at = now() where id = ${i.sessionId}`;
     return { runId: run.id as string };
   });
 
-  await sql`update public.agents set last_active_at = now() where id = ${agent.id}`.catch(() => {});
-  await kickRun(created.runId);
+  await afterStart(agent.id, created.runId);
   return { sessionId: i.sessionId, runId: created.runId };
 }
 
@@ -358,28 +412,37 @@ export async function editSessionMessage(i: {
  * this message starts a new run instead of joining one nothing can run (W-147). Decided under the session's
  * lock, together with adding the message.
  */
-async function continueOrRestart(sessionId: string, userId: string, message: Record<string, unknown>): Promise<{ runId: string; kick: boolean } | null> {
+async function continueOrRestart(sessionId: string, userId: string, agentId: string, message: Record<string, unknown>, checkIn = false): Promise<JoinedRun | TaskLocation> {
   for (let i = 0; i < 3; i++) {
-    const cont = await continueActiveRun(sessionId, userId, message);
-    if (!cont || !('orphan' in cont)) return cont;
+    const cont = await continueActiveRun(sessionId, userId, agentId, message, checkIn);
+    if (!('orphan' in cont)) return cont;
     await finishRun(cont.orphan, { kind: 'cancelled', steps: 0 }, undefined, { orphaned: true });
   }
   throw new HttpError(409, 'The task changed while sending; try again.', 'conflict');
 }
 
 /** Add a user message to the session's active run, resuming it if it was paused or waiting for this answer. */
-async function continueActiveRun(sessionId: string, userId: string, message: Record<string, unknown>): Promise<{ runId: string; kick: boolean } | { orphan: string } | null> {
+async function continueActiveRun(sessionId: string, userId: string, agentId: string, message: Record<string, unknown>, checkIn: boolean): Promise<JoinedRun | { orphan: string } | TaskLocation> {
   return taskTx(async (tx) => {
-    const [session] = await tx`select id from public.sessions where id = ${sessionId} and user_id = ${userId} for no key update`;
+    const [session] = await tx`select s.runtime, s.device_id, d.revoked_at from public.sessions s
+      left join public.devices d on d.id = s.device_id
+      where s.id = ${sessionId} and s.user_id = ${userId} and s.agent_id = ${agentId} for no key update of s`;
     if (!session) throw new HttpError(404, 'Task not found.', 'not_found');
     const [removed] = await tx`select 1 from public.sessions s join public.agents a on a.id = s.agent_id where s.id = ${sessionId} and a.archived_at is not null`;
     if (removed) throw new HttpError(404, 'Agent not found.', 'not_found'); // removed: its tasks take no more messages (W-158)
-    const [active] = await tx`select r.id, r.status, r.runtime, r.device_id, (r.runtime = 'desktop' and d.revoked_at is not null) as orphaned,
+    const [active] = await tx`select r.id, r.status, r.runtime, r.device_id, r.cancel_requested, (r.runtime = 'desktop' and d.revoked_at is not null) as orphaned,
         (r.status = 'paused' and not r.pause_requested and r.wake_at is not null and r.wake_at > now()) as limited
       from public.runs r left join public.devices d on d.id = r.device_id
       where r.session_id = ${sessionId} and r.status in ('queued', 'running', 'waiting', 'paused') order by r.created_at desc limit 1 for no key update of r`;
-    if (!active) return null;
+    // When the old computer was unlinked, try the agent's current settings (W-147).
+    if (!active) return session.revoked_at ? {} : { runtime: session.runtime, deviceId: session.device_id ?? undefined };
+    if (checkIn) {
+      const [asked] = await tx`select 1 from public.events where run_id = ${active.id} and type = 'tool' and status in ('awaiting_input', 'awaiting_secret') limit 1`;
+      throw new HttpError(409, asked ? 'The agent is waiting for your answer in this goal’s task. Answer it there first.' : 'The goal’s task is busy or paused. Check in when it finishes.', 'check_in_busy');
+    }
     if (active.orphaned) return { orphan: active.id as string };
+    // Leave the message in the composer's draft. A stopping worker cannot answer it.
+    if (active.cancel_requested) throw new HttpError(409, 'This task is stopping. Send your message again when it stops.', 'task_stopping');
     if (active.device_id) {
       // Held until this message is in, so an unlink waits for it (and then ends the run with it) rather
       // than landing between the check above and the insert (W-147).
@@ -574,6 +637,13 @@ export async function finishRun(runId: string, outcome: LoopOutcome, leaseId?: s
         select 1 from public.events where run_id = ${runId} and type = 'message' and data->>'role' = 'user' and seq > ${o.seenSeq} limit 1`;
       resume = !!late;
     }
+    // An answer with an unseen message isn't final. Honor Stop or Pause before
+    // releasing this lease instead of waking a new worker for the pending turn.
+    if (resume && (run.cancel_requested || run.pause_requested)) {
+      o = { kind: run.cancel_requested ? 'cancelled' : 'paused', steps: o.steps };
+      runStatus = o.kind;
+      resume = false;
+    }
     if (resume) runStatus = 'queued';
     const terminal = ['completed', 'failed', 'cancelled'].includes(runStatus);
     await tx`
@@ -585,13 +655,11 @@ export async function finishRun(runId: string, outcome: LoopOutcome, leaseId?: s
         cleanup_pending = cleanup_pending or ${terminal && run.runtime === 'cloud'},
         wake_at = ${runStatus === 'paused' ? wakeAt : null}
       where id = ${runId}`;
-    if (o.kind === 'cancelled') {
-      // Steps and approvals the run never finished end with it.
+    if (terminal) {
+      // A worker can disappear mid-stream or mid-action. No card or partial
+      // answer on an ended run should look as if it is still running.
       await tx`update public.events set status = 'cancelled' where run_id = ${runId} and type = 'tool' and status in ('pending', 'awaiting_approval', 'awaiting_input', 'awaiting_secret', 'awaiting_agent', 'running')`;
-      await tx`update public.approvals set status = 'cancelled' where run_id = ${runId} and status = 'pending'`;
-    } else if (terminal) {
-      // Nothing waits for these answers any more, so no card goes on asking for one.
-      await tx`update public.events set status = 'cancelled' where run_id = ${runId} and type = 'tool' and status in ('awaiting_approval', 'awaiting_input', 'awaiting_secret')`;
+      await tx`update public.events set status = 'failed' where run_id = ${runId} and type = 'message' and status = 'streaming'`;
       await tx`update public.approvals set status = 'cancelled' where run_id = ${runId} and status = 'pending'`;
     }
     await tx`update public.sessions set status = ${resume ? 'queued' : SESSION_STATUS[o.kind]}, last_event_at = now() where id = ${run.session_id}`;
@@ -801,19 +869,11 @@ const HANDOFF_EVENTS = 3000;
  */
 export async function handOff(userId: string, sessionId: string, agentId: string): Promise<{ sessionId: string; runId: string }> {
   const sql = db();
-  const [s] = await sql`select s.id, s.title, s.agent_id, a.name as agent_name from public.sessions s left join public.agents a on a.id = s.agent_id where s.id = ${sessionId} and s.user_id = ${userId}`;
+  const [s] = await sql`select s.id, s.title, s.agent_id, s.updated_at::text as revision, a.name as agent_name from public.sessions s left join public.agents a on a.id = s.agent_id where s.id = ${sessionId} and s.user_id = ${userId}`;
   if (!s) throw new HttpError(404, 'Task not found.', 'not_found');
   if (s.agent_id === agentId) throw new HttpError(400, 'Pick another agent: this one already has the task.', 'invalid');
   const [to] = await sql`select name from public.agents where id = ${agentId} and user_id = ${userId} and archived_at is null`;
   if (!to) throw new HttpError(404, 'Agent not found.', 'not_found');
-  // Check under the session's lock so a concurrent follow-up or wake-up can't race with hand-off,
-  // and hold any usage-limit-paused run immediately so it won't auto-resume alongside the new task.
-  await taskTx(async (tx) => {
-    await tx`select id from public.sessions where id = ${sessionId} and user_id = ${userId} for no key update`;
-    const [busy] = await tx`select 1 from public.runs where session_id = ${sessionId} and status in ('queued', 'running', 'waiting') limit 1`;
-    if (busy) throw new HttpError(409, 'It’s still working or waiting on an answer. Pause or stop it first, then carry it on with another agent.', 'conflict');
-    await tx`update public.runs set wake_at = null, pause_requested = true where session_id = ${sessionId} and user_id = ${userId} and status = 'paused'`;
-  });
   // Only what the transcript reads, and long texts cut, so a long task's tool outputs never come back here.
   const pick = sql`jsonb_build_object('role', data->'role', 'text', left(data->>'text', 20000), 'attachments', data->'attachments', 'answersCallId', data->'answersCallId',
     'name', data->'name', 'title', left(data->>'title', 300), 'result', jsonb_build_object('isError', data->'result'->'isError'), 'items', data->'items', 'level', data->'level')`;
@@ -841,18 +901,34 @@ export async function handOff(userId: string, sessionId: string, agentId: string
     : await sql`select id, name, mime, size from public.artifacts where session_id = ${sessionId} and user_id = ${userId} and kind in ('file', 'upload') order by created_at desc limit 10`;
   const said = rows as unknown as Parameters<typeof handoffTranscript>[0];
   const transcript = handed ? continuedTranscript(handed.transcript, said, fromAgent) : handoffTranscript(said, fromAgent);
-  const r = await startTask({
+  const input: StartTaskInput = {
     userId,
     agentId,
     text: `Carry on with “${s.title}”. ${fromAgent} started it; Wren has given you the conversation so far${files.length ? ', and the files the task had are attached' : ''}.`,
     attachments: files.map((f) => ({ artifactId: String(f.id), name: String(f.name), mime: String(f.mime), size: Number(f.size) })),
     handoff: { fromSessionId: sessionId, fromAgent, title: String(s.title), transcript },
+  };
+  const insert = await prepareRun(input, taskMessage(input));
+  const next = await taskTx(async (tx) => {
+    // An edit, follow-up or automatic resume during preparation invalidates the transcript.
+    // Hold the original task only if its replacement and the link back to it commit together.
+    const [current] = await tx`select updated_at::text as revision from public.sessions
+      where id = ${sessionId} and user_id = ${userId} for no key update`;
+    if (!current) throw new HttpError(404, 'Task not found.', 'not_found');
+    if (current.revision !== s.revision) throw new HttpError(409, 'The task changed. Try carrying it on again.', 'conflict');
+    const [busy] = await tx`select 1 from public.runs where session_id = ${sessionId} and status in ('queued', 'running', 'waiting') limit 1`;
+    if (busy) throw new HttpError(409, 'It’s still working or waiting on an answer. Pause or stop it first, then carry it on with another agent.', 'conflict');
+    await tx`update public.runs set wake_at = null, pause_requested = true where session_id = ${sessionId} and user_id = ${userId} and status = 'paused'`;
+    const r = await insert(tx);
+    if (!r.runId) throw new HttpError(409, 'The task changed. Try carrying it on again.', 'conflict');
+    const [last] = await tx`select id from public.runs where session_id = ${sessionId} order by created_at desc limit 1`;
+    await tx`insert into public.events (user_id, session_id, run_id, type, status, data)
+      values (${userId}, ${sessionId}, ${last?.id ?? null}, 'status', 'done', ${tx.json({ text: `Carried on with ${to.name} in a new task.`, level: 'info', code: 'handed_off', sessionId: r.sessionId } as unknown as Json)})`;
+    await tx`update public.sessions set last_event_at = now() where id = ${sessionId}`;
+    return { sessionId: r.sessionId, runId: r.runId };
   });
-  const [last] = await sql`select id from public.runs where session_id = ${sessionId} order by created_at desc limit 1`;
-  await sql`insert into public.events (user_id, session_id, run_id, type, status, data)
-    values (${userId}, ${sessionId}, ${last?.id ?? null}, 'status', 'done', ${sql.json({ text: `Carried on with ${to.name} in a new task.`, level: 'info', code: 'handed_off', sessionId: r.sessionId } as unknown as Json)})`;
-  await sql`update public.sessions set last_event_at = now() where id = ${sessionId}`;
-  return { sessionId: r.sessionId, runId: r.runId };
+  await afterStart(agentId, next.runId);
+  return next;
 }
 
 /**

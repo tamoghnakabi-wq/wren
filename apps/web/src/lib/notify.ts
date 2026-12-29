@@ -37,12 +37,20 @@ export async function notifyUser(n: NotifyInput, when?: postgres.Fragment): Prom
     const [prof] = await sql`select settings from public.profiles where id = ${n.userId}::uuid`;
     if (!shouldNotifyKind(n.kind, prof?.settings as { notifyOnComplete?: unknown; notifyOnApproval?: unknown } | null)) return false;
   }
-  const rows = await sql`
-    insert into public.notifications (user_id, kind, title, body, url, session_id)
-    select ${n.userId}::uuid, ${n.kind}, ${n.title.slice(0, 200)}, ${(n.body ?? '').slice(0, 2000)}, ${n.url ?? null}, ${n.sessionId ?? null}::uuid
-    where ${when ?? sql`true`}
-    returning id`;
-  if (!rows.length) return false;
+  try {
+    const rows = await sql`
+      insert into public.notifications (user_id, kind, title, body, url, session_id)
+      select ${n.userId}::uuid, ${n.kind}, ${n.title.slice(0, 200)}, ${(n.body ?? '').slice(0, 2000)}, ${n.url ?? null}, ${n.sessionId ?? null}::uuid
+      where ${when ?? sql`true`}
+      returning id`;
+    if (!rows.length) return false;
+  } catch (err) {
+    // A run can finish just before its account or task is deleted. Let the FK decide
+    // atomically and send nothing when the notification has lost its recipient.
+    const e = err as { code?: string; constraint_name?: string };
+    if (e.code === '23503' && (e.constraint_name === 'notifications_user_id_fkey' || e.constraint_name === 'notifications_session_id_fkey')) return false;
+    throw err;
+  }
   await sendPush(n).catch((e) => console.warn('push failed', e?.message));
   return true;
 }

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { cleanLesson, createModelClient, DEFAULT_TOOLS, goalUpdate, LESSON_MAX_CHARS, EFFORTS, friendlyModelError, isDocumentAttachment, isTextAttachment, systemPrompt, withAttachedText, type AgentTools, type ImageRef, type LoopOutcome, type ModelRef, type ModelStreamEvent } from '@wren/core';
+import { cleanLesson, createModelClient, DEFAULT_TOOLS, goalUpdate, LESSON_MAX_CHARS, EFFORTS, friendlyModelError, isDocumentAttachment, isTextAttachment, promptHistory, systemPrompt, withAttachedText, type AgentTools, type ImageRef, type LoopOutcome, type ModelRef, type ModelStreamEvent } from '@wren/core';
 import { HttpError, requireDevice, type AuthDevice } from '@/lib/auth';
 import { artifactText, attachmentLoader } from '@/lib/attachments';
 import { readArtifactBytes } from '@/lib/blob';
@@ -337,6 +337,7 @@ async function modelProxy(req: Request, run: Record<string, unknown>): Promise<R
       source: z.enum(['openai', 'anthropic', 'xai', 'gateway', 'platform']),
       model: z.string().max(200),
       connectionId: z.string().uuid().optional(),
+      throughSeq: z.number().int().nonnegative().optional(),
       effort: z.enum(EFFORTS).optional(),
       instructions: z.string().max(100_000),
       tools: z.array(z.object({ namespace: z.string(), name: z.string(), description: z.string(), parameters: z.record(z.string(), z.unknown()) })).max(200),
@@ -362,7 +363,8 @@ async function modelProxy(req: Request, run: Record<string, unknown>): Promise<R
   };
   const client = createModelClient({ source: b.source, credential, loadImage });
   // The desktop's loop runs without the files: attached text goes to the model from here.
-  const events = await withAttachedText(await storeFor(run, null).events(), attachmentLoader(userId), req.signal);
+  const history = promptHistory(await storeFor(run, null).events(), b.throughSeq);
+  const events = await withAttachedText(history, attachmentLoader(userId), req.signal);
   const enc = new TextEncoder();
   const stream = new ReadableStream({
     async start(controller) {

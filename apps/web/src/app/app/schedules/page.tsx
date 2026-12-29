@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { CalendarClock, Play, Plus, Trash2, X } from 'lucide-react';
-import { Suspense, useEffect, useState, useSyncExternalStore } from 'react';
+import { Suspense, useState, useSyncExternalStore } from 'react';
 import { AgentAvatar } from '@/components/agent-avatar';
 import { useApp } from '@/components/app/provider';
 import { Button, ButtonLink, cx, Dialog, EmptyState, Input, Label, LoadFailed, PageHeader, Select, SkeletonList, Switch, Textarea, timeAgo, useConfirm, useToast } from '@/components/ui';
@@ -33,15 +33,6 @@ function Schedules() {
   const filterAgentId = params.get('agent') || null;
   const filterAgent = filterAgentId ? agentById(filterAgentId) : undefined;
   const s = useLive<Schedule>({ table: 'schedules', eq: { user_id: userId }, order: { column: 'created_at' }, realtimeFilter: { column: 'user_id', value: userId } });
-  // A one-off schedule is switched off as the cron starts it and deleted once its task has started, and deletions
-  // don't come through the live list: look again once, so one that did start isn't shown as "didn't start".
-  const switchedOff = s.rows.filter((x) => !x.cron && !x.enabled).map((x) => x.id).join(',');
-  const reload = s.reload;
-  useEffect(() => {
-    if (!switchedOff) return;
-    const t = setTimeout(reload, 5000);
-    return () => clearTimeout(t);
-  }, [switchedOff, reload]);
   const [open, setOpen] = useState(params.get('new') === '1');
   const [editing, setEditing] = useState<Schedule | null>(null);
   const [running, setRunning] = useState<string | null>(null);

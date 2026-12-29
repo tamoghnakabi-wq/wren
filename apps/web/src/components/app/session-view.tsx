@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ArrowDown, ArrowLeft, Archive, Check, Clock, Cloud, Columns2, Copy, Download, FileText, Forward, Laptop, LayoutTemplate, Maximize2, MoreHorizontal, PanelRight, PanelRightClose, PanelRightOpen, Pause, Pencil, PictureInPicture2, Play, Quote, RotateCcw, Square, Trash2, Upload, X } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState, type HTMLAttributes, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type HTMLAttributes, type ReactNode, type RefObject } from 'react';
 import { flushSync } from 'react-dom';
 import { AgentAvatar } from '@/components/agent-avatar';
 import type { Mood } from '@/lib/characters';
@@ -29,7 +29,7 @@ import { modelLabel, sourceInfo } from '@/lib/client/sources';
 import { messagesBefore, transcriptMarkdown } from '@/lib/client/transcript';
 import { addPending, landPending, type PendingMessage } from '@/lib/client/pending';
 import { droppedFiles, FOLDER_DROPPED } from '@/lib/client/upload';
-import { withoutFilesNote } from '@/lib/files-note';
+import { messageText } from '@/lib/files-note';
 import { isLiveDevice, type Artifact, type EventRow, type PlanItem, type Run, type RunChanges, type RunLive, type Session, type SessionStatus } from '@/lib/client/types';
 
 /** Events per page of task history. */
@@ -76,8 +76,16 @@ export function SessionView({ id, at = null, frame }: { id: string; /** A messag
   const jumpTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [awayFromBottom, setAwayFromBottom] = useState(false);
   const [pendingMsgs, setPendingMsgs] = useState<PendingMessage[]>([]);
-  const eventsLive = useLive<EventRow>(q.events);
   const [older, setOlder] = useState<{ session: string; rows: EventRow[]; more: boolean }>({ session: id, rows: [], more: true });
+  // Older pages come from separate requests. Apply live deletions there too,
+  // including to any history or search results still on their way.
+  const deleted = useRef(new Set<string>());
+  useEffect(() => { deleted.current.clear(); }, [id]);
+  const removeOlder = useCallback((eventId: string) => {
+    deleted.current.add(eventId);
+    setOlder((o) => o.session === id && o.rows.some((e) => e.id === eventId) ? { ...o, rows: o.rows.filter((e) => e.id !== eventId) } : o);
+  }, [id]);
+  const eventsLive = useLive<EventRow>(q.events, removeOlder);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const olderRows = useMemo(() => (older.session === id ? older.rows : []), [older, id]);
   const events = useMemo(() => {
@@ -92,7 +100,7 @@ export function SessionView({ id, at = null, frame }: { id: string; /** A messag
       const e = events.rows[i];
       const d = e.data as { role?: string; text?: string; attachments?: unknown[] };
       if (e.type !== 'message' || d.role !== 'user' || typeof d.text !== 'string') continue;
-      const text = d.attachments?.length ? withoutFilesNote(d.text) : d.text;
+      const text = messageText(d);
       return text.trim() ? text : undefined;
     }
     return undefined;
@@ -111,7 +119,8 @@ export function SessionView({ id, at = null, frame }: { id: string; /** A messag
     // Earlier history goes above: keep what the user was looking at in place.
     const el = scroller.current;
     const fromBottom = el ? el.scrollHeight - el.scrollTop : 0;
-    flushSync(() => setOlder((o) => ({ session: id, rows: [...rows, ...(o.session === id ? o.rows : [])], more: rows.length === PAGE })));
+    const kept = rows.filter((e) => !deleted.current.has(e.id));
+    flushSync(() => setOlder((o) => ({ session: id, rows: [...kept, ...(o.session === id ? o.rows : [])], more: rows.length === PAGE })));
     if (el) el.scrollTop = el.scrollHeight - fromBottom;
   };
   // Opened from search at one message: history back to it is loaded, then it's scrolled to.
@@ -159,12 +168,16 @@ export function SessionView({ id, at = null, frame }: { id: string; /** A messag
       }
       if (jumpNow.current !== jumpKey) return;
       rows.reverse();
-      setOlder((o) => ({ session: id, rows: [...rows, ...(o.session === id ? o.rows : [])], more: true }));
+      const kept = rows.filter((e) => !deleted.current.has(e.id));
+      setOlder((o) => ({ session: id, rows: [...kept, ...(o.session === id ? o.rows : [])], more: true }));
       setJumpLoad((j) => (j?.key === jumpKey ? { key: jumpKey, stage: 'loaded' } : j));
     })();
   }, [jumpTo, jumpKey, jumpStage, id, session.loading, eventsLive.loading, events.rows, toast]);
   const runs = useLive<Run>(q.runs);
-  const live = useLive<RunLive>(q.live);
+  const run = runs.rows[0];
+  const canStop = !!run && ['queued', 'running', 'waiting', 'paused'].includes(run.status);
+  // A browser image only belongs to the active run. A finished run's last frame can outlive its DELETE.
+  const live = useLive<RunLive>({ table: 'run_live', eq: { run_id: run?.id }, pk: 'run_id', realtimeFilter: run && { column: 'run_id', value: run.id }, enabled: canStop });
   const files = useLive<Artifact>(q.files);
   const changesLive = useLive<RunChanges>(q.changes);
   // Shown once a run rests: while it works, its list is still the one from before.
@@ -195,7 +208,6 @@ export function SessionView({ id, at = null, frame }: { id: string; /** A messag
     // The chat is in its own window now, so the page behind it is free for something else.
     router.push('/app');
   };
-  const run = runs.rows[0];
   // runs.step is only saved when a run stops, so count model turns while it works.
   const turns = new Map<string, number>();
   for (const e of events.rows) if (e.run_id && e.type === 'message' && e.data.role === 'assistant') turns.set(e.run_id, (turns.get(e.run_id) ?? 0) + 1);
@@ -217,12 +229,12 @@ export function SessionView({ id, at = null, frame }: { id: string; /** A messag
     const p = [...latestPlan.rows].sort((a, b) => b.seq - a.seq)[0];
     return (p?.data.items as PlanItem[] | undefined) ?? null;
   }, [latestPlan.rows]);
-  const liveShot = live.rows.find((l) => l.run_id === run?.id) ?? live.rows[0];
+  const liveShot = canStop ? live.rows[0] : undefined;
   const shareable = files.rows.filter((f) => f.kind !== 'screenshot');
   const usage = runs.rows.reduce((n, r) => n + (r.usage?.input_tokens ?? 0) + (r.usage?.output_tokens ?? 0), 0);
   const askingQuestion = !!run && run.status === 'waiting' && events.rows.some((e) => e.type === 'tool' && e.run_id === run.id && e.status === 'awaiting_input');
   const askingSecret = !!run && events.rows.some((e) => e.type === 'tool' && e.run_id === run.id && e.status === 'awaiting_secret');
-  const canDelete = !(run && ['queued', 'running', 'waiting', 'paused'].includes(run.status));
+  const canDelete = !canStop;
   const canRetry = !working && !!agent && (run?.status === 'failed' || run?.status === 'cancelled');
   // Paused by a plan's usage limit (not by the user): the newest limit line of the run says so, and the run
   // says whether it carries on by itself (wake_at) or waits for the user.
@@ -613,7 +625,6 @@ export function SessionView({ id, at = null, frame }: { id: string; /** A messag
   );
 
   const canPause = !!run && ['queued', 'running'].includes(run.status);
-  const canStop = !!run && ['queued', 'running', 'waiting', 'paused'].includes(run.status);
   const titleForm = (
     <form
       data-still

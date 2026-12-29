@@ -26,7 +26,7 @@ export function setChangesDist(dir: string) {
 
 export const changesWorker = () => join(distDir, 'changes-worker.js');
 
-/** Readings happen one after another: they share the notes of what was kept last time. */
+/** Scans and restores run one at a time. They update the same records and reuse the same copies. */
 let line: Promise<unknown> = Promise.resolve();
 
 function inWorker<T>(op: 'begin' | 'finish', runId: string, folders: string[], final = false): Promise<T | null> {
@@ -121,7 +121,22 @@ export function show(c: Change): ShownChange {
 
 /** Rows the server keeps; the computer itself has them all. */
 const REPORTED = 300;
+const reporting = new Map<string, Promise<void>>();
+
+/** Keep an older, retried report from overwriting a more recent undo on another device. */
 async function report(r: ChangeRecord, shared?: boolean): Promise<void> {
+  const prior = reporting.get(r.runId);
+  const send = () => sendReport(r, shared);
+  const pending = prior ? prior.then(send, send) : send();
+  reporting.set(r.runId, pending);
+  try {
+    await pending;
+  } finally {
+    if (reporting.get(r.runId) === pending) reporting.delete(r.runId);
+  }
+}
+
+async function sendReport(r: ChangeRecord, shared?: boolean): Promise<void> {
   const body = { runId: r.runId, total: r.total, partial: r.partial, ...(shared === undefined ? {} : { shared }), files: r.files.slice(0, REPORTED).map(show) };
   for (let i = 0; i < 3; i++) {
     try {
@@ -164,7 +179,8 @@ export function changeDiff(runId: unknown, n: unknown): TextDiff & { binary?: bo
 /** Where a changed file is now, to show it in Finder or Explorer. */
 export function changedPath(runId: unknown, n: unknown): string {
   const c = change(record(runId), n);
-  return confinePath(c.sides[c.sides.length - 1].path, allowedRoots(loadPolicy().folders));
+  const side = c.state === 'before' ? c.sides[0] : c.sides[c.sides.length - 1];
+  return confinePath(side.path, allowedRoots(loadPolicy().folders));
 }
 
 export interface PutBackResult {
@@ -181,7 +197,14 @@ export interface PutBackResult {
  * is neither version any more was changed since: it is left alone unless `force`, which keeps what was there so
  * that putting the change back brings it back. Everything stays inside the folders allowed now.
  */
-export async function putBack(runId: unknown, ns: unknown, to: unknown, force: unknown): Promise<PutBackResult> {
+export function putBack(runId: unknown, ns: unknown, to: unknown, force: unknown): Promise<PutBackResult> {
+  const run = () => restore(runId, ns, to, force);
+  const result = line.then(run, run);
+  line = result.then(() => undefined, () => undefined);
+  return result;
+}
+
+async function restore(runId: unknown, ns: unknown, to: unknown, force: unknown): Promise<PutBackResult> {
   const r = record(runId);
   if (to !== 'before' && to !== 'after') throw new Error('Nothing to do.');
   const wanted = Array.isArray(ns) ? new Set(ns.filter((n): n is number => Number.isInteger(n))) : null;
@@ -227,7 +250,9 @@ async function is(path: string, k: Kept | null, roots: string[]): Promise<boolea
   const st = lstatOrNull(path);
   if (!k || !st) return !k && !st;
   if (!st.isFile() || st.size !== k.size) return false;
-  if (st.mtimeMs === k.mtime && st.ino === k.ino) return true;
+  if (process.platform !== 'win32' && (st.mode & 0o777) !== k.mode) return false;
+  // Editors and sync tools can preserve both size and mtime. A changed ctime calls for a byte comparison.
+  if (st.mtimeMs === k.mtime && st.ctimeMs === k.ctime && st.ino === k.ino) return true;
   return (await readConfined(path, roots, dataDir(), LIMITS.clone)).equals(readFileSync(blobPath(store(), k.blob)));
 }
 

@@ -234,6 +234,12 @@ describe.skipIf(!process.env.WREN_BROWSER_TEST)('browser controller', () => {
       // Enter approved for OK, while the page keeps moving focus to "Delete all": OK is pressed.
       await page.focus('#ok');
       const okTarget = (await ctl.act({ action: 'describe', ref: '@focused', tab: 'T' })).target!;
+      // Losing focus before the first check should explain the same refusal as losing it just before the press.
+      await page.focus('#bad');
+      const moved = await ctl.act({ action: 'press', key: 'Enter', tab: 'T', expect: okTarget });
+      expect(moved.ok).toBe(false);
+      expect(moved.error).toMatch(/Focus is no longer/);
+      expect(await page.title()).toBe('');
       await page.evaluate(() => { setInterval(() => (document.getElementById('bad') as HTMLElement).focus(), 0); });
       await page.waitForTimeout(50);
       await page.focus('#ok');

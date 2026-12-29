@@ -5,8 +5,8 @@ import { Maximize2, Minus, PanelRight, PictureInPicture2, Plus, X } from 'lucide
 import { useCallback, useEffect, useMemo, useRef, useState, type HTMLAttributes, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type SyntheticEvent } from 'react';
 import { onAuthReset, useLive } from '@/lib/client/live';
 import { taskQueries } from '@/lib/client/task-queries';
-import { moveUnsent } from '@/lib/client/unsent';
-import type { Agent, Session } from '@/lib/client/types';
+import { moveUnsent, unsentFor } from '@/lib/client/unsent';
+import type { Session } from '@/lib/client/types';
 import { changeChatWindow, chatWindowToFront, closeAllChatWindows, closeChatWindow, keepWithin, MIN_H, MIN_SIDE, MIN_W, NEW_CHAT, newTaskWindowSent, openChatWindow, RAIL, room, setSideWidth, SIDE_FROM, useChatWindows, useRoomFor, wantsCursor, WINDOWS_FROM, type ChatWindow } from '@/lib/client/windows';
 import { AgentAvatar } from '../agent-avatar';
 import { cx } from '../ui';
@@ -96,9 +96,9 @@ const NEW_BOX = 'new-window';
 function NewTask({ w, header }: InWindow) {
   const { agents, agentsLoading } = useApp();
   const router = useRouter();
-  const [picked, setPicked] = useState<Agent | undefined>();
+  const [picked, setPicked] = useState(() => unsentFor(NEW_BOX)?.agentId);
   const last = useMemo(() => [...agents].sort((a, b) => String(b.last_active_at ?? b.created_at).localeCompare(String(a.last_active_at ?? a.created_at)))[0], [agents]);
-  const agent = agents.find((a) => a.id === picked?.id) ?? last;
+  const agent = picked ? agents.find((a) => a.id === picked) : last;
   // As a page it's Home, with what was written here and for whom.
   const frame = useFrame(w, header, () => {
     moveUnsent(NEW_BOX, 'new');
@@ -118,12 +118,13 @@ function NewTask({ w, header }: InWindow) {
             <p className="mt-2 text-[13.5px] text-muted">{agent.name} starts here, and you stay on this page.</p>
           </>
         ) : (
-          !agentsLoading && <p className="text-sm text-muted">Make your first agent, then give it a task here.</p>
+          !agentsLoading && <p className="text-sm text-muted">{agents.length ? 'Choose another agent to send your task.' : 'Make your first agent, then give it a task here.'}</p>
         )}
       </div>
       <div className="px-3 pb-3">
         <Composer
           agent={agent}
+          selectedAgentId={picked}
           onAgentChange={setPicked}
           box={NEW_BOX}
           compact

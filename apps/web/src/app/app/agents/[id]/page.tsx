@@ -377,7 +377,7 @@ function MemoryTab({ agentId, agentName, userId }: { agentId: string; agentName:
   const [forgetting, setForgetting] = useState<string | null>(null);
   const [fact, setFact] = useState('');
   const [adding, setAdding] = useState(false);
-  const mem = useLive<{ id: string; content: string; created_at: string }>({ table: 'agent_memories', eq: { agent_id: agentId, user_id: userId }, order: { column: 'created_at' } });
+  const mem = useLive<{ id: string; content: string; created_at: string }>({ table: 'agent_memories', eq: { agent_id: agentId, user_id: userId }, order: { column: 'created_at' }, realtimeFilter: { column: 'agent_id', value: agentId } });
   const dialog = importing && <MemoryImport agentId={agentId} agentName={agentName} onClose={() => setImporting(false)} onSaved={() => mem.reload()} />;
   const addMemory = async (e: React.FormEvent) => {
     e.preventDefault();

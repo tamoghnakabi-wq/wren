@@ -69,6 +69,7 @@ const SCAN_MS = 15_000;
 export const ignoredName = (n: string) => n.startsWith('.') || n.startsWith('~$') || /\.(crdownload|download|opdownload|part|partial|tmp|temp|aria2|!ut)$/i.test(n) || /^(Thumbs\.db|desktop\.ini|Icon\r)$/i.test(n);
 
 interface Pending {
+  ino: string;
   size: number;
   mtime: number;
   /** When it last changed, and when it was first noticed. */
@@ -95,6 +96,7 @@ export class FolderWatcher {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private running = false;
   private scanning = false;
+  private generation = 0;
   private readonly now: () => number;
 
   constructor(private readonly d: WatchDeps) {
@@ -107,6 +109,7 @@ export class FolderWatcher {
   }
 
   stop() {
+    this.generation++;
     this.running = false;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
@@ -169,7 +172,13 @@ export class FolderWatcher {
     try {
       const mine = this.mine();
       for (const id of [...this.live.keys()]) if (!mine.some((w) => w.id === id && !w.paused)) this.drop(id);
-      for (const w of mine) if (!w.paused) next = Math.min(next, await this.look(w));
+      const generation = this.generation;
+      for (const watch of mine) {
+        if (generation !== this.generation) break;
+        // An earlier folder's start can take seconds. Recheck the linked account and any edits meanwhile.
+        const w = this.mine().find((current) => current.id === watch.id);
+        if (w && !w.paused) next = Math.min(next, await this.look(w));
+      }
     } catch (e) {
       this.d.log?.((e as Error).message);
     } finally {
@@ -199,7 +208,7 @@ export class FolderWatcher {
     const beginning = l.startedAt !== undefined && now - l.startedAt < BEGIN_MS;
 
     // Names that are gone; and files under a new name, or rewritten in place, which aren't new.
-    const seen = { ...w.seen };
+    const seen: Record<string, string> = Object.assign(Object.create(null), w.seen);
     for (const n of Object.keys(seen)) {
       if (n in here) l.missing.delete(n);
       else if (l.missing.has(n)) {
@@ -214,9 +223,12 @@ export class FolderWatcher {
     for (const n of Object.keys(here)) {
       if (n in seen || ignoredName(n)) continue;
       const s = fileAt(join(w.folder, n));
-      if (!s || !s.size) continue; // a folder, or nothing in it yet
+      if (!s || !s.size) {
+        l.pending.delete(n); // it may have been replaced by a folder or link while settling
+        continue;
+      }
       const p = l.pending.get(n);
-      if (!p) l.pending.set(n, { size: s.size, mtime: s.mtime, since: now, first: now, during: working || beginning || (l.lastWorked !== undefined && now - l.lastWorked < TAIL_MS) });
+      if (!p || p.ino !== here[n]) l.pending.set(n, { ino: here[n], size: s.size, mtime: s.mtime, since: now, first: now, during: working || beginning || (l.lastWorked !== undefined && now - l.lastWorked < TAIL_MS) });
       else if (p.size !== s.size || p.mtime !== s.mtime) Object.assign(p, { size: s.size, mtime: s.mtime, since: now });
     }
 
@@ -259,7 +271,7 @@ export class FolderWatcher {
     }
     // Stopped, changed or removed by the user meanwhile: their word stands.
     const cur = this.mine().find((x) => x.id === w.id);
-    if (cur) this.put({ ...row, paused: cur.paused || row.paused, instructions: cur.instructions });
+    if (cur && this.live.get(w.id) === l) this.put({ ...row, paused: cur.paused || row.paused, instructions: cur.instructions });
     this.d.changed();
     return 5000;
   }

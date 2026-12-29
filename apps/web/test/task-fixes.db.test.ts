@@ -50,6 +50,109 @@ describe.skipIf(!local)('hand-offs, ended tasks, check-ins and app servers (data
   }
   const userMessages = (sessionId: string) => sql`select seq, data->>'text' as text, data->>'context' as context from public.events where session_id = ${sessionId} and type = 'message' and data->>'role' = 'user' order by seq`;
 
+  it('a follow-up cannot write to a different agent’s active or finished task', async () => {
+    const t = await runs.startTask({ userId, agentId: agents.Ada, text: 'For Ada' });
+    const wrong = () => runs.startTask({ userId, agentId: agents.Bo, sessionId: t.sessionId, text: 'For Bo' });
+    await expect(wrong()).rejects.toMatchObject({ status: 404 });
+    await answer(t, 'Done');
+    await expect(wrong()).rejects.toMatchObject({ status: 404 });
+    expect(await userMessages(t.sessionId)).toHaveLength(1);
+  });
+
+  it('keeps a follow-up out of a run that is already stopping', async () => {
+    const agentId = agents.Ada;
+    const t = await runs.startTask({ userId, agentId, text: 'First' });
+    const lease = randomUUID();
+    await sql`update public.runs set status = 'running', lease_id = ${lease}, lease_until = now() + interval '1 minute' where id = ${t.runId}`;
+    expect(await runs.cancelRun(userId, t.runId)).toBe(false);
+    const send = () => runs.startTask({ userId, agentId, sessionId: t.sessionId, text: 'Continue differently' });
+    await expect(send()).rejects.toMatchObject({ status: 409, code: 'task_stopping' });
+    expect(await userMessages(t.sessionId)).toHaveLength(1);
+    await runs.finishRun(t.runId, { kind: 'cancelled', steps: 1 }, lease);
+    expect((await send()).runId).not.toBe(t.runId);
+  });
+
+  it.each(['cancelled', 'paused', 'queued'])('a late answer with an unseen follow-up leaves the task %s', async (status) => {
+    const agentId = agents.Ada;
+    const t = await runs.startTask({ userId, agentId, text: 'Read the file' });
+    const lease = randomUUID();
+    await sql`update public.runs set status = 'running', lease_id = ${lease}, lease_until = now() + interval '1 minute' where id = ${t.runId}`;
+    const seenSeq = Number((await userMessages(t.sessionId))[0].seq);
+    await runs.startTask({ userId, agentId, sessionId: t.sessionId, text: 'Now summarize it' });
+    if (status === 'cancelled') await runs.cancelRun(userId, t.runId);
+    if (status === 'paused') await runs.pauseRun(userId, t.runId);
+    await runs.finishRun(t.runId, { kind: 'completed', result: 'Read it.', steps: 1, seenSeq }, lease);
+    const [row] = await sql`select s.status, r.status as run_status, r.lease_id from public.sessions s join public.runs r on s.id = r.session_id where r.id = ${t.runId}`;
+    expect(row).toMatchObject({ status, run_status: status, lease_id: null });
+  });
+
+  it('drops late notifications after a task or account was deleted', async () => {
+    const { notifyUser } = await import('../src/lib/notify');
+    const notice = { kind: 'run_completed', title: 'Finished', userId };
+    const t = await runs.startTask({ userId, agentId: agents.Ada, text: 'Finished' });
+    await sql`delete from public.sessions where id = ${t.sessionId}`;
+    expect(await notifyUser({ ...notice, sessionId: t.sessionId })).toBe(false);
+    expect(await notifyUser({ ...notice, kind: 'run_failed', userId: randomUUID() })).toBe(false);
+  });
+
+  it('only one worker stops an idle computer, and deleted agents need no stop marker', async () => {
+    const { stopComputersIfIdle } = await import('../src/lib/runner/tick');
+    const stop = vi.fn(async () => {});
+    await stopComputersIfIdle(agents.Ada, { stop: async () => {
+      await stopComputersIfIdle(agents.Ada, { stop });
+      const [mark] = await sql`select stopping from public.agent_computers where agent_id = ${agents.Ada}`;
+      expect(mark.stopping).toBeTruthy();
+    } });
+    await stopComputersIfIdle(randomUUID(), { stop });
+    expect(stop).not.toHaveBeenCalled();
+    expect((await sql`select stopping from public.agent_computers where agent_id = ${agents.Ada}`)[0].stopping).toBeNull();
+  });
+
+  it('cloud workers claim a run once and change the task status atomically', async () => {
+    const { claimCloudRun } = await import('../src/lib/runner/tick');
+    const [s] = await sql`insert into public.sessions (user_id, agent_id, title, status) values (${userId}, ${agents.Ada}, 'Cloud test', 'queued') returning id`;
+    const [r] = await sql`insert into public.runs (user_id, agent_id, session_id, status, runtime)
+      values (${userId}, ${agents.Ada}, ${s.id}, 'queued', 'cloud') returning id`;
+    await sql`insert into public.agent_computers (agent_id, stopping, stopping_since) values (${agents.Ada}, gen_random_uuid(), now())
+      on conflict (agent_id) do update set stopping = excluded.stopping, stopping_since = now()`;
+    expect(await claimCloudRun(r.id, randomUUID())).toBeNull();
+    expect((await sql`select status, lease_id from public.runs where id = ${r.id}`)[0]).toMatchObject({ status: 'queued', lease_id: null });
+    await sql`update public.agent_computers set stopping_since = now() - interval '4 minutes' where agent_id = ${agents.Ada}`;
+    const claims = await Promise.all([claimCloudRun(r.id, randomUUID()), claimCloudRun(r.id, randomUUID())]);
+    expect(claims.filter(Boolean)).toHaveLength(1);
+    const [row] = await sql`select s.status, s.xmin = r.xmin as together from public.sessions s join public.runs r on r.session_id = s.id where r.id = ${r.id}`;
+    expect(row).toMatchObject({ status: 'running', together: true });
+    await sql`update public.runs set status = 'completed', lease_id = null, lease_until = null where id = ${r.id}`;
+    await sql`update public.sessions set status = 'completed' where id = ${s.id}`;
+    expect(await claimCloudRun(r.id, randomUUID())).toBeNull();
+    expect((await sql`select status from public.sessions where id = ${s.id}`)[0].status).toBe('completed');
+  });
+
+  it.each(['cancelled', 'paused', 'yield'])('honors %s when a worker hands off a delayed retry', async (action) => {
+    const { deferCloudRun } = await import('../src/lib/runner/tick');
+    const lease = randomUUID();
+    const t = await runs.startTask({ userId, agentId: agents.Ada, text: 'Continue later' });
+    await sql`update public.runs set runtime = 'cloud', status = 'running', lease_id = ${lease}, lease_until = now() + interval '1 minute',
+      cancel_requested = ${action === 'cancelled'}, pause_requested = ${action === 'paused'} where id = ${t.runId}`;
+    const next = { steps: 2, retries: 3, crashes: 1, wakeMs: 240000 };
+    expect(await deferCloudRun(t.runId, randomUUID(), next)).toBe('lease-lost');
+    expect(await deferCloudRun(t.runId, lease, next)).toBe(action);
+    const [r] = await sql`select lease_id, retry_count, wake_at > now() as deferred from public.runs where id = ${t.runId}`;
+    if (action === 'yield') expect(r).toMatchObject({ lease_id: null, retry_count: 3, deferred: true });
+    else expect(r).toMatchObject({ lease_id: lease, deferred: null });
+  });
+
+  it('a completed task stays on its chosen computer when the agent defaults to the cloud', async () => {
+    const [a] = await sql`insert into public.agents (user_id, name, instructions, model, runtime) values (${userId}, 'Dee', 'I help.', ${sql.json({ source: 'test', model: 'test' })}, 'cloud') returning id`;
+    const t = await runs.startTask({ userId, agentId: a.id, text: 'First', runtime: 'desktop' });
+    await answer(t, 'Ready');
+    const next = await runs.startTask({ userId, agentId: a.id, sessionId: t.sessionId, text: 'Second' });
+    const [original, followUp] = await sql`select runtime, device_id from public.runs where session_id = ${t.sessionId} order by created_at`;
+    expect(next.continued).toBe(false);
+    expect(original.runtime).toBe('desktop');
+    expect(followUp).toEqual(original);
+  });
+
   it('a carried-on task keeps the conversation it was given when a message is edited, and when it’s carried on again', async () => {
     const first = await runs.startTask({ userId, agentId: agents.Ada, text: 'Plan the MARBLE trip' });
     await answer(first, 'Day one is the QUARRY.');
@@ -84,13 +187,18 @@ describe.skipIf(!local)('hand-offs, ended tasks, check-ins and app servers (data
     for (const part of ['MARBLE', 'QUARRY', 'Booked the BUS.', 'Found a HOSTEL.']) expect(t.context).toContain(part);
   });
 
-  it('a task that fails or completes stops asking', async () => {
-    for (const kind of ['failed', 'completed'] as const) {
+  it('a task that ends stops asking and closes any interrupted stream or tool', async () => {
+    for (const kind of ['failed', 'completed', 'cancelled'] as const) {
       const t = await runs.startTask({ userId, agentId: agents.Ada, text: `Clean up ${kind}` });
       const [e] = await sql`insert into public.events (user_id, session_id, run_id, type, status, data) values (${userId}, ${t.sessionId}, ${t.runId}, 'tool', 'awaiting_approval', ${sql.json({ name: 'computer.shell', title: 'Run rm' })}) returning id`;
       await sql`insert into public.approvals (user_id, agent_id, session_id, run_id, event_id, tool, title, detail, risk) values (${userId}, ${agents.Ada}, ${t.sessionId}, ${t.runId}, ${e.id}, 'computer.shell', 'Run rm', '{}'::jsonb, 'high')`;
       await sql`update public.runs set status = 'running' where id = ${t.runId}`;
-      await runs.finishRun(t.runId, kind === 'failed' ? { kind, error: 'It broke.', steps: 1 } : { kind, result: 'Done.', steps: 1 });
+      await sql`insert into public.events (user_id, session_id, run_id, type, status, data) values
+        (${userId}, ${t.sessionId}, ${t.runId}, 'message', 'streaming', '{"role":"assistant","text":"Partial"}'),
+        (${userId}, ${t.sessionId}, ${t.runId}, 'tool', 'running', '{}'),
+        (${userId}, ${t.sessionId}, ${t.runId}, 'tool', 'awaiting_agent', '{}')`;
+      await runs.finishRun(t.runId, kind === 'failed' ? { kind, error: 'It broke.', steps: 1 } : kind === 'cancelled' ? { kind, steps: 1 } : { kind, result: 'Done.', steps: 1 });
+      expect(await sql`select id from public.events where run_id = ${t.runId} and status in ('running', 'streaming', 'awaiting_agent')`).toHaveLength(0);
       const [r] = await sql`select r.status, (select status from public.approvals where run_id = r.id) as approval, (select status from public.events where id = ${e.id}) as step from public.runs r where r.id = ${t.runId}`;
       expect({ ...r }).toEqual({ status: kind, approval: 'cancelled', step: 'cancelled' });
     }

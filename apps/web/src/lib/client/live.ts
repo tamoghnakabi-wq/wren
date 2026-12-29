@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { filtered, firstPage } from '@/lib/live-query';
 import { coalesce } from './coalesce';
 import { deletedRows } from './deleted-rows';
+import { mergeLiveRows, orderLiveRows } from './live-rows';
 import { supabase } from './supabase';
 import { clearUnsent } from './unsent';
 
@@ -21,8 +22,11 @@ export interface LiveOptions {
   order?: { column: string; ascending?: boolean };
   limit?: number;
   pk?: string;
-  /** Realtime filter column (one equality, Supabase limitation). */
-  realtimeFilter?: { column: string; value: string };
+  /**
+   * Realtime filter column (one equality, Supabase limitation); 'mine' is the owner's rows. Deletions come only
+   * through a filter on a column of the table's replica identity (migration 0020), never one that can be null.
+   */
+  realtimeFilter?: { column: string; value: string } | 'mine';
   enabled?: boolean;
   /**
    * Rows stay until they are deleted (the limit applies to each load, not to what is kept), and a reload
@@ -84,6 +88,7 @@ export async function preloadLive(o: LiveOptions): Promise<void> {
   const key = JSON.stringify(o);
   if (lastRows.has(key) || Date.now() - (preloaded.get(key) ?? 0) < 15_000) return;
   preloaded.set(key, Date.now());
+  if (preloaded.size > MAX_REMEMBERED) preloaded.delete(preloaded.keys().next().value!);
   watchAuth();
   const epoch = authEpoch;
   const { data, error } = await firstPage(supabase(), o);
@@ -98,6 +103,7 @@ function watchAuth() {
     if (event === 'SIGNED_OUT' || (rememberedFor !== undefined && user !== rememberedFor)) {
       authEpoch++;
       lastRows.clear();
+      expected.clear();
       preloaded.clear();
       clearUnsent();
       for (const cb of authResetListeners) cb();
@@ -107,7 +113,7 @@ function watchAuth() {
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export function useLive<T extends object = any>(o: LiveOptions): { rows: T[]; loading: boolean; error: string | null; reload: () => void; reset: () => void } {
+export function useLive<T extends object = any>(o: LiveOptions, onDelete?: (id: string) => void): { rows: T[]; loading: boolean; error: string | null; reload: () => void; reset: () => void } {
   const key = JSON.stringify(o);
   // Bind rows/loading/error to the query key so a key change never reads or caches rows under the wrong key.
   const [state, setState] = useState<{ key: string; rows: T[]; loading: boolean; error: string | null }>(() => ({
@@ -155,16 +161,15 @@ export function useLive<T extends object = any>(o: LiveOptions): { rows: T[]; lo
       if (opts.inList && !opts.inList.values.includes(String(r[opts.inList.column]))) return false;
       return true;
     };
-    const sortRows = (list: T[]) => {
-      if (!opts.order) return list;
-      const { column, ascending = false } = opts.order;
-      return [...list].sort((a, b) => {
-        const x = (a as Record<string, unknown>)[column] as string | number;
-        const y = (b as Record<string, unknown>)[column] as string | number;
-        if (x === y) return 0;
-        return (x > y ? 1 : -1) * (ascending ? 1 : -1);
-      });
-    };
+    // A server-rendered list and a browser refresh can both be on their way when Realtime
+    // delivers a newer version. Replay those changes on each response before showing it.
+    const ahead = expected.get(key) as Promise<T[] | null> | undefined;
+    expected.delete(key);
+    let sinceStart = ahead ? new Map<unknown, T | null>() : null;
+    let during: Map<unknown, T | null> | null = null;
+    // A limited list needs its next row when a visible one is removed. Keep the
+    // current page here so a burst of removals can share one catch-up request.
+    let pageRows = (lastRows.get(key) as T[] | undefined) ?? [];
 
     // keepAll: everything seen for this subscription, by primary key (from what this query had last time, if
     // anything: rows loaded again replace theirs).
@@ -183,8 +188,12 @@ export function useLive<T extends object = any>(o: LiveOptions): { rows: T[]; lo
       }
     }
     const keep = (list: T[], done?: { loading?: boolean; error?: string | null }) => {
-      for (const r of list) kept.set((r as R)[pk], r);
-      const next = sortRows([...kept.values()]);
+      for (const r of list) {
+        const id = (r as R)[pk];
+        // A live change already updated (or removed) this row in `kept`.
+        if (!done || !during?.has(id)) kept.set(id, r);
+      }
+      const next = orderLiveRows([...kept.values()], opts);
       setState((prev) => ({
         key,
         rows: next,
@@ -196,14 +205,15 @@ export function useLive<T extends object = any>(o: LiveOptions): { rows: T[]; lo
 
     // One load at a time (initial, after subscribing, after the tab comes back): an older response
     // can't land after a newer one and leave rows in between unfetched.
-    const load = coalesce(async () => {
-      if (stale()) return;
+    const refresh = async (changes: Map<unknown, T | null>) => {
       const before = new Map(kept) as Map<unknown, R>;
       const { data, error } = await firstPage(sb, opts);
       if (stale()) return;
       if (opts.keepAll && opts.order && !error) {
         const page = (data ?? []) as unknown as R[];
-        for (const id of deletedRows(before, page, { pk, column: opts.order.column, full: !!opts.limit && page.length >= opts.limit })) kept.delete(id);
+        for (const id of deletedRows(before, page, { pk, column: opts.order.column, full: !!opts.limit && page.length >= opts.limit })) {
+          if (!changes.has(id)) kept.delete(id);
+        }
       }
       if (error) {
         setState((prev) => ({
@@ -242,7 +252,22 @@ export function useLive<T extends object = any>(o: LiveOptions): { rows: T[]; lo
         fetchedTop = fetchedTop === undefined || pageNewest > fetchedTop ? pageNewest : fetchedTop;
       } else {
         if (opts.keepAll) keep((data ?? []) as unknown as T[], { loading: false, error: null });
-        else setState({ key, rows: (data ?? []) as unknown as T[], loading: false, error: null });
+        else {
+          const page = (data ?? []) as unknown as T[];
+          pageRows = mergeLiveRows(page, changes, opts);
+          sinceStart = null;
+          setState({ key, rows: pageRows, loading: false, error: null });
+          if (opts.limit && page.length >= opts.limit && pageRows.length < opts.limit) void load();
+        }
+      }
+    };
+    const load = coalesce(async () => {
+      if (stale()) return;
+      during = new Map();
+      try {
+        await refresh(during);
+      } finally {
+        during = null;
       }
     });
 
@@ -252,47 +277,33 @@ export function useLive<T extends object = any>(o: LiveOptions): { rows: T[]; lo
       const { data } = await sb.auth.getSession();
       if (data.session) await sb.realtime.setAuth(data.session.access_token);
       if (stale()) return;
+      const only = opts.realtimeFilter === 'mine' ? data.session && { column: 'user_id', value: data.session.user.id } : opts.realtimeFilter;
       channel = sb
         .channel(`live:${opts.table}:${Math.random().toString(36).slice(2)}`)
         .on(
           'postgres_changes',
-          { event: '*', schema: 'public', table: opts.table, ...(opts.realtimeFilter ? { filter: `${opts.realtimeFilter.column}=eq.${opts.realtimeFilter.value}` } : {}) },
+          { event: '*', schema: 'public', table: opts.table, ...(only ? { filter: `${only.column}=eq.${only.value}` } : {}) },
           (payload) => {
             if (stale()) return;
+            const gone = payload.eventType === 'DELETE';
+            const id = ((gone ? payload.old : payload.new) as Row)[pk];
+            if (gone && typeof id === 'string') onDelete?.(id);
+            const row = !gone && matches(payload.new as Row) ? (payload.new as T) : null;
+            during?.set(id, row);
+            sinceStart?.set(id, row);
             if (opts.keepAll) {
-              if (payload.eventType === 'DELETE') {
-                kept.delete((payload.old as Row)[pk]);
-                const next = sortRows([...kept.values()]);
-                setState((prev) => ({
-                  key,
-                  rows: next,
-                  loading: prev.key === key ? prev.loading : false,
-                  error: prev.key === key ? prev.error : null,
-                }));
-              } else if (matches(payload.new as R)) {
-                const row = payload.new as T;
-                const old = kept.get((row as R)[pk]);
+              if (row) {
+                const old = kept.get(id);
                 keep([old ? ({ ...old, ...row } as T) : row]);
-              }
+              } else if (kept.delete(id)) keep([]);
               return;
             }
-            setState((prev) => {
-              const cur = prev.key === key ? prev.rows : ((lastRows.get(key) as T[] | undefined) ?? []);
-              let next: T[];
-              if (payload.eventType === 'DELETE') {
-                next = cur.filter((r) => (r as R)[pk] !== (payload.old as Row)[pk]);
-              } else {
-                const row = payload.new as T;
-                const exists = cur.some((r) => (r as R)[pk] === (row as R)[pk]);
-                if (!matches(row as R)) next = exists ? cur.filter((r) => (r as R)[pk] !== (row as R)[pk]) : cur;
-                else {
-                  const merged = exists ? cur.map((r) => ((r as R)[pk] === (row as R)[pk] ? { ...r, ...row } : r)) : [...cur, row];
-                  const sorted = sortRows(merged);
-                  next = opts.limit && sorted.length > opts.limit && !opts.order?.ascending ? sorted.slice(0, opts.limit) : sorted;
-                }
-              }
-              return { key, rows: next, loading: prev.key === key ? prev.loading : false, error: prev.key === key ? prev.error : null };
-            });
+            if (!row && !pageRows.some((r) => (r as R)[pk] === id)) return;
+            const refill = !row && opts.limit && pageRows.length >= opts.limit;
+            const next = mergeLiveRows(pageRows, new Map([[id, row]]), opts);
+            pageRows = next;
+            setState((prev) => ({ key, rows: next, loading: prev.key === key ? prev.loading : false, error: prev.key === key ? prev.error : null }));
+            if (refill) void load();
           },
         )
         .subscribe((status) => {
@@ -302,8 +313,6 @@ export function useLive<T extends object = any>(o: LiveOptions): { rows: T[]; lo
     // Catch up after the tab was hidden (mobile browsers drop sockets).
     const onVisible = () => document.visibilityState === 'visible' && load();
     document.addEventListener('visibilitychange', onVisible);
-    const ahead = expected.get(key) as Promise<T[] | null> | undefined;
-    expected.delete(key);
     if (!ahead) load();
     else
       void ahead
@@ -311,15 +320,20 @@ export function useLive<T extends object = any>(o: LiveOptions): { rows: T[]; lo
         .then((rows) => {
           if (stale()) return;
           // Loaded again once subscribed, so what happened on the way isn't missed.
-          if (rows) setState((prev) => (prev.key === key && !prev.loading ? prev : { key, rows, loading: false, error: null }));
-          else load();
+          if (!sinceStart) return;
+          if (rows) {
+            const next = mergeLiveRows(rows, sinceStart, opts);
+            pageRows = next;
+            setState((prev) => (prev.key === key && !prev.loading ? prev : { key, rows: next, loading: false, error: null }));
+          } else load();
+          sinceStart = null;
         });
     return () => {
       cancelled = true;
       document.removeEventListener('visibilitychange', onVisible);
       if (channel) sb.removeChannel(channel);
     };
-  }, [key, nonce]);
+  }, [key, nonce, onDelete]);
 
   return { rows, loading, error, reload, reset };
 }

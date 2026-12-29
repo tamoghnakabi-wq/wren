@@ -3,6 +3,7 @@
 import { ArchiveRestore, ArrowUp, ChevronDown, Cloud, Columns2, Laptop, Link2, Loader2, Paperclip, Square, X } from 'lucide-react';
 import { useEffect, useRef, useState, useSyncExternalStore, type ClipboardEvent, type ComponentProps, type ReactNode, type RefObject } from 'react';
 import { api } from '@/lib/client/api';
+import { isUuid } from '@/lib/markdown-rules';
 import { MAX_MESSAGE_CHARS, PASTE_AS_FILE_CHARS, pastedFileName, READABLE_TEXT_BYTES } from '@/lib/client/paste';
 import { droppedFiles, FOLDER_DROPPED, uploadFile, type Attachment } from '@/lib/client/upload';
 import { sourceInfo } from '@/lib/client/sources';
@@ -35,6 +36,7 @@ const stashKeys = () => (/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘S' : '
 
 export function Composer({
   agent,
+  selectedAgentId,
   onAgentChange,
   sessionId,
   placeholder,
@@ -52,7 +54,9 @@ export function Composer({
   box = 'new',
 }: {
   agent?: Agent;
-  onAgentChange?: (a: Agent) => void;
+  /** Keep the intended recipient with a draft even if the agent is no longer available. */
+  selectedAgentId?: string;
+  onAgentChange?: (id: string) => void;
   sessionId?: string;
   placeholder?: string;
   /** Asked when the box appears, if it's a function (a stable one: a new one asks again). */
@@ -79,7 +83,7 @@ export function Composer({
   // What was typed here before looking at another page comes back (a prompt link's draft goes first).
   const boxKey = sessionId ?? (onAgentChange ? box : undefined);
   const unsentKey = initialText ? undefined : boxKey;
-  const [text, setText] = useState(() => (initialText ?? unsentFor(unsentKey)?.text ?? '').slice(0, MAX_MESSAGE_CHARS));
+  const [text, setText] = useState(() => initialText?.slice(0, MAX_MESSAGE_CHARS) ?? unsentFor(unsentKey)?.text ?? '');
   // A draft someone else may have written (a link can come from anywhere): said so until it's sent.
   const [fromLink, setFromLink] = useState(() => !!initialText?.trim() || !!unsentFor(unsentKey)?.fromLink);
   const [busy, setBusy] = useState(false);
@@ -95,7 +99,13 @@ export function Composer({
   // Where it runs, if that was chosen: another agent starts from its own default.
   const [runs, setRuns] = useState(() => unsentFor(unsentKey)?.runs);
   const runtime = runs && runs.agent === agent?.id ? runs.on : undefined;
-  useEffect(() => keepUnsent(unsentKey, holding ? { text: '', files: [] } : { text, files, ...(fromLink ? { fromLink: true } : {}), also: alsoId, runs }), [unsentKey, holding, text, files, fromLink, alsoId, runs]);
+  // Docking, putting away and opening as a page all remount the box. Keep its recipient as well as
+  // the message. Once writing starts, activity in another chat mustn't change the default under it.
+  const agentId = onAgentChange && (box !== 'new' || text.trim() || files.length || alsoId || runs) ? (agent?.id ?? selectedAgentId) : undefined;
+  useEffect(() => {
+    if (agentId && agent && agentId !== selectedAgentId) onAgentChange?.(agentId);
+  }, [agentId, agent, selectedAgentId, onAgentChange]);
+  useEffect(() => keepUnsent(unsentKey, holding ? { text: '', files: [] } : { text, files, ...(fromLink ? { fromLink: true } : {}), agentId, also: alsoId, runs }), [unsentKey, holding, text, files, fromLink, agentId, alsoId, runs]);
   // A message that couldn't be sent, or a file still uploading, may come back when this box has gone (giveBack).
   const mounted = useRef(false);
   useEffect(() => {
@@ -153,6 +163,7 @@ export function Composer({
     setText((cur) => mergeUnsent(d, { text: cur, files: [] }).text);
     updateFiles((cur) => mergeUnsent(d, { text: '', files: cur }).files);
     if (d.fromLink) setFromLink(true);
+    if (d.agentId) onAgentChange?.(d.agentId);
     setAlsoId((cur) => mergeUnsent(d, { text: '', files: [], also: cur }).also);
     setRuns((cur) => mergeUnsent(d, { text: '', files: [], runs: cur }).runs);
   }
@@ -160,7 +171,7 @@ export function Composer({
 
   // Long text pasted in becomes an attached file; an image pasted on its own (a screenshot) is attached too.
   function paste(e: ClipboardEvent<HTMLTextAreaElement>) {
-    if (holding || !agent) return;
+    if (holding || (!agent && !agents.length)) return;
     const pasted = e.clipboardData.getData('text/plain');
     if (!pasted) {
       const images = Array.from(e.clipboardData.files).filter((f) => f.type.startsWith('image/'));
@@ -206,7 +217,7 @@ export function Composer({
 
   // ⌘S / Ctrl+S puts the draft aside and empties the box; in an empty box it brings back the newest one.
   function stash() {
-    if (holding || !agent) return;
+    if (holding || (!agent && !agents.length)) return;
     const keys = stashKeys();
     try {
       if (text.trim() || files.length) {
@@ -241,7 +252,7 @@ export function Composer({
         .split('\n')
         .map((l) => `> ${l}`.trimEnd())
         .join('\n')}\n\n`;
-      setText((cur) => (cur.trim() ? `${cur.trimEnd()}\n\n${block}` : block).slice(0, MAX_MESSAGE_CHARS));
+      setText((cur) => cur.trim() ? `${cur.trimEnd()}\n\n${block}` : block);
       caretToEnd(ta);
     });
   }, [sessionId, holding]);
@@ -304,6 +315,10 @@ export function Composer({
       return false;
     }
     if (tapped === null && !text.trim() && !files.length) return false;
+    if (tapped === null && files.length > MAX_FILES) {
+      toast(`This draft has ${files.length} files. Remove ${files.length - MAX_FILES} before sending, or put the draft aside.`, 'error');
+      return false;
+    }
     if (tapped === null && text.length > MAX_MESSAGE_CHARS) {
       toast(`A message can be up to ${MAX_MESSAGE_CHARS.toLocaleString()} characters. Paste longer text and it’s attached as a file.`, 'error');
       return false;
@@ -324,6 +339,9 @@ export function Composer({
       const r = await api<{ sessionId: string; runId: string; compareId?: string }>('/api/tasks', {
         body: { agentId: agent.id, sessionId, text: sentText, attachments: sentFiles, runtime: sessionId ? undefined : runtime, compareWith: sessionId ? undefined : also?.id },
       });
+      if (!isUuid(r.sessionId) || !isUuid(r.runId) || (also && !isUuid(r.compareId))) {
+        throw new Error('Wren didn’t confirm the task. Check your tasks before sending again.');
+      }
       if (!sessionId) {
         setText('');
         updateFiles([]);
@@ -339,7 +357,7 @@ export function Composer({
     } catch (e) {
       if (localId) onSendFailed?.(localId);
       if (tapped === null) {
-        const back: Unsent = { text: sentText, files: sentFiles, ...(fromLink ? { fromLink: true } : {}), also: alsoId, runs };
+        const back: Unsent = { text: sentText, files: sentFiles, ...(fromLink ? { fromLink: true } : {}), agentId, also: alsoId, runs };
         if (!mounted.current) giveBack(boxKey, back, since);
         else if (sessionId) takeBackUnsent(back);
       }
@@ -425,10 +443,10 @@ export function Composer({
           }
         }}
         rows={compact ? 1 : 2}
-        placeholder={placeholder ?? (agent ? (also ? `What should ${agent.name} and ${also.name} answer?` : `What should ${agent.name} do?`) : 'Create an agent to get started')}
+        placeholder={placeholder ?? (agent ? (also ? `What should ${agent.name} and ${also.name} answer?` : `What should ${agent.name} do?`) : agents.length ? 'Choose an agent to send your task' : 'Create an agent to get started')}
         className="block w-full resize-none overflow-y-auto bg-transparent px-2 py-1.5 text-[15px] leading-relaxed text-text scrollbar-thin placeholder:text-faint focus:outline-none"
         aria-label="Task description"
-        disabled={!agent}
+        disabled={!agent && !agents.length}
         readOnly={holding}
         aria-busy={holding || undefined}
       />
@@ -437,7 +455,10 @@ export function Composer({
           <AgentPicker
             agents={agents}
             value={agent?.id}
-            onPick={onAgentChange}
+            onPick={(a) => {
+              if (a.id === alsoId) setAlsoId(undefined);
+              onAgentChange(a.id);
+            }}
             label={agent ? `Agent: ${agent.name}. Change agent` : 'Choose agent'}
             className="flex h-8 items-center gap-1.5 rounded-full border border-border px-1.5 pr-2.5 text-[13px] font-medium whitespace-nowrap transition-colors hover:bg-bg-subtle"
           >

@@ -50,7 +50,7 @@ export async function api<T = unknown>(path: string, opts: { method?: string; bo
   } catch {
     // Not Wren's own answer: the hosting platform's or a proxy's error page. Its text isn't for the user
     // ("Request Entity Too Large FUNCTION_PAYLOAD_TOO_LARGE syd1::…" was shown as it came).
-    data = res.ok ? { error: text } : null;
+    data = null;
   }
   if (!res.ok) {
     const d = data as { error?: string; code?: string } | null;
@@ -69,5 +69,8 @@ export async function api<T = unknown>(path: string, opts: { method?: string; bo
     }
     throw new ApiError(d?.error ?? outsideError(res.status), res.status, d?.code);
   }
+  // A captive portal or a proxy can answer with a login page and HTTP 200.
+  // Don't clear a draft or report a successful change without a JSON reply.
+  if (!data || typeof data !== 'object') throw new ApiError('Wren didn’t confirm the request. Check your connection.', res.status, 'invalid_response');
   return data as T;
 }

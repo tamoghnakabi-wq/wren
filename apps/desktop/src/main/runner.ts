@@ -9,6 +9,7 @@ import {
   resolveOpenAIRoute,
   withAttachedText,
   runLoop,
+  waitForRetry,
   ScriptedModel,
   toolCatalog,
   type AgentTools,
@@ -38,7 +39,7 @@ import { engineImages, withSkipped } from '../engines/images';
 import { detect, type Capabilities } from './capabilities';
 import * as chatgpt from './chatgpt';
 import { loadDevice, loadPolicy, saveDevice, type Policy } from './config';
-import { pendingAsks } from './asks';
+import { pendingTurn } from './asks';
 import { closeRunTab, killRunJobs, LocalHost } from './host';
 import { allowedRoots, isConfined } from './paths';
 import { ProxyModelClient, RemoteStore } from './remote';
@@ -137,6 +138,8 @@ export class DeviceRunner {
   private prompts = new Map<string, AbortController>();
   /** When this computer last looked up the plan limits for the morning summary. */
   private limitsAt = 0;
+  /** Incremented on stop so responses and channel callbacks cannot outlive their link. */
+  private generation = 0;
   private ticking = false;
   private again = false;
   /** Set while an update is being installed: no new work is picked up. */
@@ -162,15 +165,18 @@ export class DeviceRunner {
     const d = loadDevice();
     if (!d) return;
     this.stop();
+    const generation = this.generation;
     this.sb = createClient(d.supabase.url, d.supabase.key, { auth: { persistSession: false, autoRefreshToken: false } });
     this.channel = this.sb
       .channel(d.channel, { config: { broadcast: { self: false } } })
       .on('broadcast', { event: 'wake' }, () => {
+        if (generation !== this.generation) return;
         log('wake');
         this.checkRuns();
         void this.tick();
       })
       .subscribe((status, err) => {
+        if (generation !== this.generation) return;
         log(`realtime ${status}${err ? ` ${err.message}` : ''}`);
         this.state.connected = status === 'SUBSCRIBED';
         this.onChange();
@@ -181,6 +187,12 @@ export class DeviceRunner {
   }
 
   stop() {
+    this.generation++;
+    this.again = false;
+    this.limitsAt = 0;
+    this.state.account = undefined;
+    this.state.deviceName = undefined;
+    this.state.lastError = undefined;
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
     if (this.channel && this.sb) void this.sb.removeChannel(this.channel);
@@ -244,25 +256,32 @@ export class DeviceRunner {
       this.again = true;
       return;
     }
+    const signIn = loadDevice()?.token;
+    if (!signIn) return;
+    const generation = this.generation;
+    const current = () => generation === this.generation && loadDevice()?.token === signIn;
     this.ticking = true;
-    let signIn: string | undefined;
     try {
       const policy = loadPolicy();
       const caps = await detect(policy);
+      if (!current()) return;
       this.state.capabilities = caps;
-      signIn = loadDevice()?.token; // the sign-in the request below uses (read with nothing in between)
       const hb = await deviceJson<Heartbeat>('/api/device/heartbeat', {
         appVersion: app.getVersion(),
         capabilities: caps,
         policy: { folders: policy.folders, shell: policy.shell, browser: policy.browser, screen: policy.screen, remoteApprovals: policy.remoteApprovals },
-      });
+      }, { signal: AbortSignal.timeout(30_000) });
+      if (!current()) return;
       this.state.account = hb.account;
       this.state.deviceName = hb.device.name;
       this.state.lastError = undefined;
       // With remote approvals off, approvals already waiting for this computer's runs become
       // approvable here only (each heartbeat, so it also happens after a failed attempt).
-      if (!policy.remoteApprovals) await deviceJson('/api/device/approvals/local-only', {}).catch((e) => log(`local-only approvals: ${(e as Error).message}`));
-      if (hb.wants?.planLimits) void this.sendLimits();
+      if (!policy.remoteApprovals) {
+        await deviceJson('/api/device/approvals/local-only', {}, { signal: AbortSignal.timeout(30_000) }).catch((e) => log(`local-only approvals: ${(e as Error).message}`));
+        if (!current()) return;
+      }
+      if (hb.wants?.planLimits) void this.sendLimits(current);
       if (hb.work.length) log(`work: ${hb.work.map((w) => `${w.id.slice(0, 8)}:${w.status}${w.leased ? ':leased' : ''}`).join(', ')}`);
       for (const w of hb.work) {
         const running = this.active.get(w.id);
@@ -279,12 +298,13 @@ export class DeviceRunner {
         if (!running && !w.cancel && !this.suspended && room && (w.status === 'queued' || !w.leased)) void this.execute(w.id, hb.settings);
       }
     } catch (e) {
+      if (!current()) return;
       this.state.lastError = (e as Error).message;
       log(`heartbeat failed: ${(e as Error).message}`);
       // Only Wren's own answer (401 device_revoked), for the sign-in this request used: a link made
       // meanwhile is left alone.
       const err = e as { status?: number; code?: string };
-      if (err.status === 401 && err.code === 'device_revoked' && signIn && loadDevice()?.token === signIn) this.removed();
+      if (err.status === 401 && err.code === 'device_revoked') this.removed();
     } finally {
       this.ticking = false;
       this.onChange();
@@ -299,19 +319,22 @@ export class DeviceRunner {
    * Tell Wren how much of the plans is used, for the morning summary: only the windows' names, percentages and reset
    * times, and only when the server asks (the user has that switch on). At most every half hour, also when it failed.
    */
-  private async sendLimits() {
+  private async sendLimits(current: () => boolean) {
     if (Date.now() - this.limitsAt < 30 * 60_000) return;
     this.limitsAt = Date.now();
     try {
       const r = await planLimits(loadPolicy().folders);
+      if (!current()) return;
       const apps = r.apps.filter((a) => a.state === 'ok' && a.windows.length).map((a) => ({ app: a.app, plan: a.plan, windows: a.windows.slice(0, 12).map((w) => ({ id: w.id, label: w.label, minutes: w.minutes === null ? null : Math.round(w.minutes), used: w.used, resetsAt: w.resetsAt === null ? null : Math.round(w.resetsAt) })) }));
-      await deviceJson('/api/device/plan-limits', { apps });
+      await deviceJson('/api/device/plan-limits', { apps }, { signal: AbortSignal.timeout(30_000) });
     } catch (e) {
       log(`plan limits: ${(e as Error).message}`);
     }
   }
 
   private async execute(runId: string, settings: Heartbeat['settings']) {
+    const signIn = loadDevice()?.token;
+    if (!signIn) return;
     const abort = new AbortController();
     this.active.set(runId, abort);
     this.state.running = this.active.size;
@@ -327,11 +350,9 @@ export class DeviceRunner {
     // Noted while the server is asked for the task, and before the agent does anything.
     const noted = beginChanges(runId, loadPolicy().folders).catch((e) => log(`noting files: ${(e as Error).message}`));
     try {
-      const c = await deviceJson<Claim>(`/api/device/runs/${runId}/claim`, {});
+      const c = await deviceJson<Claim>(`/api/device/runs/${runId}/claim`, {}, { signal: AbortSignal.timeout(45_000) });
       if (!c.claimed) return;
       lease = c.leaseId;
-      const policy = loadPolicy();
-      await noted;
       const store = new RemoteStore(runId, lease);
       // Keep the lease while long actions run (shell commands, model calls) and
       // notice Stop/Pause/lease loss promptly; the loop also checks between actions.
@@ -352,11 +373,19 @@ export class DeviceRunner {
       };
       this.checks.set(runId, check);
       keepalive = setInterval(check, 45_000);
+      // Multiple scans can queue behind one another for longer than a lease.
+      // Keep it alive and notice Stop while waiting. Start with the latest policy.
+      const engine = ENGINE_SOURCES.includes(c.run.model.source);
+      if (engine) this.engineRuns.add(runId);
+      await noted;
+      if (abort.signal.aborted || loadDevice()?.token !== signIn) {
+        outcome = { kind: 'cancelled', steps: c.run.step ?? 0 };
+        return;
+      }
+      const policy = loadPolicy();
       store.localOnlyApprovals = () => !loadPolicy().remoteApprovals;
       store.onApproval = (id, req) => this.approvalPrompt(id, req, c, abort.signal, settings.notifyOnApproval !== false);
-      const model = c.run.model;
-      if (ENGINE_SOURCES.includes(model.source)) {
-        this.engineRuns.add(runId);
+      if (engine) {
         outcome = await this.runEngine(c, store, policy, abort.signal);
       } else {
         outcome = await this.runAgentLoop(c, store, policy, settings, abort.signal);
@@ -400,7 +429,9 @@ export class DeviceRunner {
         await Promise.race([listed, new Promise((r) => setTimeout(r, 2500))]);
       }
       if (final) this.overlapped.delete(runId);
-      if (lease) await deviceJson(`/api/device/runs/${runId}/finish`, outcome, { lease }).catch(() => {});
+      if (lease && loadDevice()?.token === signIn) {
+        await deviceJson(`/api/device/runs/${runId}/finish`, outcome, { lease, signal: AbortSignal.timeout(45_000) }).catch((e) => log(`finish: ${(e as Error).message}`));
+      }
       this.active.delete(runId);
       this.state.running = this.active.size;
       this.onChange();
@@ -437,12 +468,10 @@ export class DeviceRunner {
     const seenSeq = all.reduce((m, e) => Math.max(m, e.seq ?? 0), 0);
     // A turn cut short in another engine is new to this one, whose session never held the request.
     const events = all.filter((e) => !(e.type === 'reasoning' && (e.data as { interrupted?: boolean }).interrupted === true && (e.data as { engine?: string }).engine !== engine));
-    const asks = pendingAsks(events);
+    const { asks, cut } = pendingTurn(events);
     const firstAsk = (asks[0]?.data ?? {}) as MessageData & { context?: string };
     // A usage limit, or the user's Pause or Stop, cut the last turn short after the engine had started on it: its
     // session holds the request, so carrying on asks it to finish rather than giving it the request again.
-    const cursor = [...events].reverse().find((e) => e.type === 'reasoning' && typeof (e.data as { consumedSeq?: unknown }).consumedSeq === 'number');
-    const cut = cursor?.data as { interrupted?: boolean; stopped?: boolean; turn?: number } | undefined;
     const interrupted = cut?.interrupted === true;
     // Attached text files go in the prompt (images go with it as images).
     const given = await withAttachedText(asks, attachments(c.run.id, store.lease, signal), signal);
@@ -602,13 +631,7 @@ export class DeviceRunner {
       // The loop fails the run once the model provider has failed too many times in a row.
       modelRetries = outcome.retries ?? (outcome.steps > step ? 0 : modelRetries);
       step = outcome.steps;
-      if (outcome.wakeInMs) {
-        const ms = Math.min(outcome.wakeInMs, 120_000);
-        await new Promise<void>((r) => {
-          const t = setTimeout(r, ms);
-          signal.addEventListener('abort', () => (clearTimeout(t), r()), { once: true });
-        });
-      }
+      if (outcome.wakeInMs) await waitForRetry(Math.min(outcome.wakeInMs, 120_000), signal);
       if (signal.aborted) return { kind: 'cancelled', steps: step };
     }
   }

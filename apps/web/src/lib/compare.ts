@@ -1,6 +1,6 @@
 import { db } from './db';
 import { HttpError } from './auth';
-import { cancelRun, startTask, type StartTaskInput } from './runs';
+import { cancelRun, startTaskPair, type StartTaskInput } from './runs';
 
 // "Ask two agents": the same task goes to two of the user's agents at once, as two ordinary tasks that share a
 // `compare_id`, and /app/compare/<id> shows both answers side by side. While comparing, both are told to answer
@@ -15,19 +15,13 @@ export async function startCompare(i: Pick<StartTaskInput, 'userId' | 'agentId' 
   const [one, two] = [nameOf(i.agentId), nameOf(withAgentId)];
   if (!one || !two) throw new HttpError(404, 'Agent not found.', 'not_found');
   const compareId = crypto.randomUUID();
-  const first = await startTask({ ...i, compare: { id: compareId, withAgent: two } });
-  try {
-    // Where the first one runs was the user's choice for that agent; the other runs where it usually does.
-    await startTask({ userId: i.userId, agentId: withAgentId, text: i.text, attachments: i.attachments, compare: { id: compareId, withAgent: one } });
-  } catch (e) {
-    const sql = db();
-    const ended = await cancelRun(i.userId, first.runId).catch(() => false);
-    if (ended) await sql`delete from public.sessions where id = ${first.sessionId} and user_id = ${i.userId}`;
-    else await sql`update public.sessions set archived_at = now(), compare_id = null where id = ${first.sessionId} and user_id = ${i.userId}`;
-    if (e instanceof HttpError) throw new HttpError(e.status, `${two} couldn’t start, so neither did. ${e.message}`, e.code);
-    throw e;
-  }
-  return { sessionId: first.sessionId, runId: first.runId, compareId };
+  // The user's computer choice is for the first agent only.
+  const shared = { userId: i.userId, text: i.text, attachments: i.attachments };
+  const first = await startTaskPair(
+    { ...shared, agentId: i.agentId, runtime: i.runtime, deviceId: i.deviceId, compare: { id: compareId, withAgent: two } },
+    { ...shared, agentId: withAgentId, compare: { id: compareId, withAgent: one } },
+  );
+  return { ...first, compareId };
 }
 
 /** Keep one answer (the others are stopped and archived), or with `null` bring them all back. */

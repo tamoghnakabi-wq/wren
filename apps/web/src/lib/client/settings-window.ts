@@ -61,6 +61,15 @@ export function openSettings(href = '/app/settings'): boolean {
 export const showSettingsPart = (part: string) => set(part);
 export const closeSettings = () => set(null);
 
+/** Consume the floating window once on a narrow screen, including a tab restored at a different width. */
+export function takeSettingsPage(): string | null {
+  const part = read();
+  if (part === null || roomForWindows()) return null;
+  closeSettings();
+  // An explicit Settings URL takes precedence over a window saved in this tab.
+  return window.location.pathname === '/app/settings' ? null : `/app/settings${part}`;
+}
+
 export function useSettingsAt(): string | null {
   return useSyncExternalStore(
     (cb) => {

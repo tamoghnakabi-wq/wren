@@ -245,22 +245,38 @@ export class DbRunStore implements RunStore {
   memory = {
     add: async (fact: string) => {
       const sql = db();
-      const clean = await this.scrub(fact);
-      const [row] = await sql`insert into public.agent_memories (user_id, agent_id, content)
-        select ${this.r.userId}::uuid, ${this.r.agentId}::uuid, ${clean}
-        where ${this.holds(sql)}
-          and (select count(*) from public.agent_memories where agent_id = ${this.r.agentId}::uuid) < 200
-        returning id`;
-      if (!row) {
-        await this.assertLease();
-        throw new Error('This agent already has 200 memories (the limit). Ask the user to remove some first.');
-      }
-      return String(row.id).slice(0, 8);
+      // Match the Memory tab's single-line facts and case-insensitive duplicate check.
+      const clean = (await this.scrub(fact)).replace(/\s+/g, ' ').trim();
+      if (!clean) throw new HttpError(400, 'Nothing to remember.', 'invalid');
+      const key = clean.toLowerCase();
+      return sql.begin(async (tx) => {
+        // The Memory tab locks this same row. Count only after a concurrent saver has committed.
+        const [agent] = await tx`select id from public.agents where id = ${this.r.agentId} and user_id = ${this.r.userId}
+          and archived_at is null and ${this.holds(sql)} for no key update`;
+        if (!agent) {
+          // Removed while this task still holds its lease: said as it is, so the run can end instead of being left leased.
+          const [held] = await tx`select 1 where ${this.holds(sql)}`;
+          throw held ? new HttpError(404, 'This agent was removed.', 'not_found') : new LeaseLostError();
+        }
+        const memories = await tx`select id, content from public.agent_memories where agent_id = ${this.r.agentId}`;
+        const existing = memories.find((m) => m.content.replace(/\s+/g, ' ').trim().toLowerCase() === key);
+        if (!existing && memories.length >= 200) throw new Error('This agent already has 200 memories (the limit). Ask the user to remove some first.');
+        const row = existing ?? (await tx`insert into public.agent_memories (user_id, agent_id, content)
+          values (${this.r.userId}, ${this.r.agentId}, ${clean}) returning id`)[0];
+        const id = String(row.id);
+        const prefix = id.slice(0, 8);
+        return memories.some((m) => m.id !== id && m.id.startsWith(prefix)) ? id : prefix;
+      });
     },
     remove: async (id: string) => {
       if (!/^[a-f0-9-]{6,36}$/i.test(id)) return false;
       const sql = db();
-      const rows = await sql`delete from public.agent_memories where agent_id = ${this.r.agentId} and id::text like ${id.replace(/[^a-f0-9-]/gi, '') + '%'} and ${this.holds(sql)} returning id`;
+      const rows = await sql`with matches as (
+          select id from public.agent_memories where agent_id = ${this.r.agentId} and user_id = ${this.r.userId}
+            and id::text like ${id.toLowerCase() + '%'} limit 2
+        )
+        delete from public.agent_memories where id in (select id from matches)
+          and (select count(*) from matches) = 1 and ${this.holds(sql)} returning id`;
       if (!rows.length) await this.assertLease();
       return rows.length > 0;
     },

@@ -12,6 +12,7 @@ import { SessionList } from '@/components/app/session-list';
 import { Card, cx, Skeleton, SkeletonList, LoadFailed } from '@/components/ui';
 import { onAuthReset, useLive } from '@/lib/client/live';
 import { useStageLight } from '@/lib/client/stage-light';
+import { unsentFor } from '@/lib/client/unsent';
 import type { Agent, Connection } from '@/lib/client/types';
 import { TEMPLATES } from '@/lib/client/templates';
 import { suggestionsFor } from '@/lib/client/suggestions';
@@ -36,7 +37,7 @@ function Home() {
   const digest = notifications.find((n) => n.kind === 'digest' && !n.read_at);
   const router = useRouter();
   const params = useSearchParams();
-  const [picked, setAgent] = useState<Agent | undefined>();
+  const [picked, setAgent] = useState(() => (params.get('agent') ? undefined : unsentFor('new')?.agentId));
   // "New task with …" names an agent: it goes before one picked here earlier. A link's marks (`compose`, `prompt`)
   // are taken off the address once used, so the same one works again.
   const compose = params.get('compose') === '1';
@@ -51,7 +52,7 @@ function Home() {
   const fallback = useMemo(() => {
     const pref = params.get('agent')?.trim().toLowerCase();
     const byLast = [...agents].sort((a, b) => String(b.last_active_at ?? b.created_at).localeCompare(String(a.last_active_at ?? a.created_at)));
-    return (pref && (agents.find((a) => a.id === pref) ?? agents.find((a) => a.name.trim().toLowerCase() === pref))) || byLast[0];
+    return pref ? agents.find((a) => a.id === pref) ?? agents.find((a) => a.name.trim().toLowerCase() === pref) : byLast[0];
   }, [agents, params]);
   // A prompt link (`/app?prompt=…&agent=…`) fills in a draft; it never runs on its own. Read once per link
   // (including when already on /app), then dropped from the address so reload/back doesn't bring it back.
@@ -63,6 +64,7 @@ function Home() {
   }));
   if (promptParam !== linked.param) {
     setLinked(promptParam !== null ? { key: linked.key + 1, param: promptParam, text: promptParam } : { ...linked, param: null });
+    if (promptParam !== null && params.get('agent')) setAgent(undefined);
   }
   useEffect(() => {
     if (promptParam === null && !compose) return;
@@ -71,7 +73,8 @@ function Home() {
     url.searchParams.delete('compose');
     window.history.replaceState(null, '', url.pathname + url.search + url.hash); // null: Next follows along
   }, [promptParam, compose]);
-  const agent = picked && agents.some((a) => a.id === picked.id) ? picked : fallback;
+  // A removed recipient needs an explicit replacement, even if another agent is available.
+  const agent = picked ? agents.find((a) => a.id === picked) : fallback;
   useStageLight(agent?.color);
   // What the agent you're writing to is doing: its face says it here too.
   const mine = active.filter((s) => s.agent_id === agent?.id && !s.archived_at);
@@ -97,7 +100,7 @@ function Home() {
           {greeting()}
           {name ? `, ${name}` : ''}.
         </h1>
-        <p className="mt-2.5 text-[15px] text-muted">{agent ? `Give ${agent.name} a task. It keeps working while you’re away.` : 'Create your first agent to get started.'}</p>
+        <p className="mt-2.5 text-[15px] text-muted">{agent ? `Give ${agent.name} a task. It keeps working while you’re away.` : agents.length ? 'Choose another agent to send your task.' : 'Create your first agent to get started.'}</p>
         {digest && (
           <Link href="/app/summary" className="mt-6 flex items-center gap-3 rounded-2xl border border-border bg-surface px-4 py-3 text-left shadow-card transition-colors hover:border-border-strong">
             <Sunrise className="h-5 w-5 shrink-0 text-warning" aria-hidden />
@@ -110,7 +113,7 @@ function Home() {
         <div className="mt-7 text-left">
           {agents.length ? (
             <>
-              <Composer key={linked.key} agent={agent} onAgentChange={setAgent} autoFocus={composing.times > 0 || !!linked.text} focusKey={composing.times} initialText={linked.text} onSent={(r) => router.push(r.compareId ? `/app/compare/${r.compareId}` : `/app/s/${r.sessionId}`)} />
+              <Composer key={linked.key} agent={agent} selectedAgentId={picked ?? params.get('agent') ?? undefined} onAgentChange={setAgent} autoFocus={composing.times > 0 || !!linked.text} focusKey={composing.times} initialText={linked.text} onSent={(r) => router.push(r.compareId ? `/app/compare/${r.compareId}` : `/app/s/${r.sessionId}`)} />
               {/* Something waiting for you goes before ideas for more. */}
               {agent && hasModel && !needsYou && <Suggestions agent={agent} github={connections.rows.some((c) => c.provider === 'github')} />}
             </>
@@ -196,7 +199,7 @@ function Suggestions({ agent, github }: { agent: Agent; github: boolean }) {
   }, []);
   const hidden = useSyncExternalStore(subscribeHide, readHidden, () => true);
   const mounted = useSyncExternalStore(subscribeHide, () => true, () => false);
-  const memories = useLive<{ id: string }>({ table: 'agent_memories', select: 'id', eq: { agent_id: agent.id, user_id: userId }, limit: 1, enabled: !hidden });
+  const memories = useLive<{ id: string }>({ table: 'agent_memories', select: 'id', eq: { agent_id: agent.id, user_id: userId }, limit: 1, realtimeFilter: { column: 'agent_id', value: agent.id }, enabled: !hidden });
   const goals = useLive<{ id: string }>({ table: 'goals', select: 'id', eq: { user_id: userId }, limit: 1, enabled: !hidden });
   if (!mounted) return null;
   if (hidden) {

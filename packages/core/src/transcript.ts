@@ -24,6 +24,25 @@ export function splitName(qualifiedName: string): { namespace: string; name: str
   return i < 0 ? { namespace: 'tools', name: qualifiedName } : { namespace: qualifiedName.slice(0, i), name: qualifiedName.slice(i + 1) };
 }
 
+// A message can arrive after we read the prompt but before we open its answer
+// (e.g. while reading attachments). To the next model turn it is a follow-up.
+// Keep the event log and the cursor used by finishRun in their original order.
+export function promptHistory(events: SessionEvent[], throughSeq?: number): SessionEvent[] {
+  const ordered: SessionEvent[] = [];
+  for (const ev of events) {
+    // A desktop calling the model proxy has already read its copy of the log.
+    if (throughSeq !== undefined && (ev.seq ?? 0) > throughSeq) continue;
+    const data = ev.data as MessageData;
+    let at = ordered.length;
+    if (ev.type === 'message' && data.role === 'assistant' && typeof data.consumedSeq === 'number') {
+      while (at && (ordered[at - 1].seq ?? 0) > data.consumedSeq) at--;
+    }
+    if (at === ordered.length) ordered.push(ev);
+    else ordered.splice(at, 0, ev);
+  }
+  return ordered;
+}
+
 export function buildTurns(events: SessionEvent[]): NeutralTurn[] {
   const turns: NeutralTurn[] = [];
   const byId = new Map<string, Extract<NeutralTurn, { kind: 'assistant' }>>();

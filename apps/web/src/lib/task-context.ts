@@ -42,12 +42,15 @@ export async function putBackSince(sql: Sql, sessionId: string): Promise<string[
 }
 
 /**
- * For the first message after an answer given alongside another agent (lib/compare.ts): that agent's name. The
- * comparison told this one not to change anything, and this message is where that ends.
+ * A comparison applies to the opening answer. The first separate follow-up releases it. Count only the
+ * runs still represented in this conversation, since editing removes messages but keeps run history.
  */
-export async function comparedWith(sql: Sql, sessionId: string): Promise<string | undefined> {
+export async function comparisonContext(sql: Sql, sessionId: string): Promise<{ compare?: { withAgent: string }; compared?: string }> {
   const [r] = await sql`
-    select coalesce((select a.name from public.sessions o join public.agents a on a.id = o.agent_id where o.compare_id = s.compare_id and o.id <> s.id limit 1), 'another agent') as name
-    from public.sessions s where s.id = ${sessionId} and s.compare_id is not null and (select count(*) from public.runs r where r.session_id = s.id) = 1`;
-  return r?.name;
+    select coalesce((select a.name from public.sessions o join public.agents a on a.id = o.agent_id where o.compare_id = s.compare_id and o.id <> s.id limit 1), 'another agent') as name,
+      (select count(distinct e.run_id)::int from public.events e where e.session_id = s.id and e.type = 'message' and e.data->>'role' = 'user') as turns
+    from public.sessions s where s.id = ${sessionId} and s.compare_id is not null`;
+  if (!r) return {};
+  if (!r.turns) return { compare: { withAgent: r.name } };
+  return r.turns === 1 ? { compared: r.name } : {};
 }

@@ -2,6 +2,15 @@ import { describe, expect, it } from 'vitest';
 import { runContext } from '../src/prompt';
 
 describe('the run context', () => {
+  it('identifies memories unambiguously even if a note outside the visible list shares the short id', () => {
+    const memories = Array.from({ length: 61 }, (_, i) => ({ id: String(i).padStart(8, '0') + '-abc', content: 'Fact ' + i }));
+    memories[60].id = '00000000-def';
+    const text = runContext({ now: new Date(0), timezone: 'UTC', runtime: 'cloud', trigger: 'user', memories });
+    expect(text).not.toContain('Fact 0');
+    expect(text).toContain('00000000-def: Fact 60');
+    expect(text).toContain('00000001: Fact 1');
+  });
+
   it('shows saved notes as notes, one line each, that cannot end the context or pose as the user', () => {
     const text = runContext({
       now: new Date('2026-10-16T00:00:00Z'),
