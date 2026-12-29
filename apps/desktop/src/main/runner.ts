@@ -1,6 +1,7 @@
 import { app, dialog, Notification } from 'electron';
 import { createClient, type RealtimeChannel, type SupabaseClient } from '@supabase/supabase-js';
 import {
+  messageForAgent,
   approvalNotice,
   approvalText,
   cachedLoader,
@@ -477,7 +478,7 @@ export class DeviceRunner {
     // Attached text files go in the prompt (images go with it as images).
     const given = await withAttachedText(asks, attachments(c.run.id, store.lease, signal), signal);
     if (signal.aborted) return { kind: 'cancelled', steps: 0 };
-    const said = given.map((e) => (e.data as MessageData).text ?? '').filter(Boolean).join('\n\n');
+    const said = given.map((e) => messageForAgent(e.data as MessageData)).filter(Boolean).join('\n\n');
     const text = !interrupted ? said : said ? `${cut?.stopped ? FOLLOW_AFTER_STOP : CONTINUE_WITH_MESSAGE}\n\n${said}` : cut?.stopped ? CONTINUE_AFTER_STOP : CONTINUE_AFTER_LIMIT;
     // Attached images go with the prompt; the server only hands out this run's account's images.
     // Stop or a lost lease ends the loading too, and no engine starts for a run that has ended (W-122).
@@ -611,6 +612,8 @@ export class DeviceRunner {
         effort: ref.effort,
         instructions: c.agent.instructions,
         tools,
+        // An agent answering another's question may ask none itself, also not one named in a message meanwhile.
+        askable: c.run.trigger === 'agent' ? undefined : (c.askable ?? []),
         hosted: c.agent.tools.web && source !== 'local' && source !== 'test' ? [{ type: 'web_search' }] : [],
         runId: c.run.id,
         autonomy: c.agent.autonomy,

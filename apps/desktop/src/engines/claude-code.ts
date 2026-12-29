@@ -9,8 +9,9 @@ import { allowedRoots } from '../main/paths';
 import { toolEnv } from '../main/shellenv';
 import { approvalServerProfile, autorunPaths, enginePrivatePaths, hasSeatbelt } from '../main/sandbox';
 import { checkPage, cleanLesson, describeCall, goalProgress, goalUpdate } from '@wren/core';
-import { appPaths, askThroughWren, claudeSupportsRestricted, cliHelpKnown, decide, effortFlag, finishEngine, removeRunSecrets, secretThroughWren, spawnClaude, startApprovalBridge, stopEngine, TimelineWriter, type EngineRun } from './common';
+import { answersThroughWren, appPaths, askThroughWren, claudeSupportsRestricted, cliHelpKnown, decide, effortFlag, finishEngine, removeRunSecrets, secretThroughWren, spawnClaude, startApprovalBridge, stopEngine, TimelineWriter, type EngineRun } from './common';
 import { engineProgram } from './program';
+import { askArgs } from './wren-mcp';
 
 // Claude Code engine: runs Anthropic's own, unmodified `claude` CLI on this
 // computer, signed in by the user through Anthropic's login. Wren never sees
@@ -19,6 +20,8 @@ import { engineProgram } from './program';
 
 /** Wren's ask_agent tool as Claude Code names it. */
 export const ASK_TOOL = 'mcp__wren__ask_agent';
+/** Wren's agent_answers tool (what the agents it asked in the background said). */
+export const ANSWERS_TOOL = 'mcp__wren__agent_answers';
 /** Wren's show_page tool as Claude Code names it. */
 export const PAGE_TOOL = 'mcp__wren__show_page';
 /** Wren's open tool (computer.open) as Claude Code names it. */
@@ -46,7 +49,8 @@ const TOOL_MAP: Record<string, (input: Record<string, unknown>) => { name: strin
   WebFetch: (i) => ({ name: 'web.fetch', args: { url: String(i.url ?? '') }, paths: [] }),
   WebSearch: (i) => ({ name: 'web.fetch', args: { url: `search: ${String(i.query ?? '')}` }, paths: [] }),
   // Wren's own tool (its MCP helper): asking another of the user's agents, shown like the agent loop's.
-  [ASK_TOOL]: (i) => ({ name: 'task.ask_agent', args: { agent: String(i.agent ?? ''), question: String(i.question ?? '') }, paths: [] }),
+  [ASK_TOOL]: (i) => ({ name: 'task.ask_agent', args: askArgs(i), paths: [] }),
+  [ANSWERS_TOOL]: (i) => ({ name: 'task.agent_answers', args: i.wait === false ? { wait: false } : {}, paths: [] }),
   // Showing a page: the step keeps the title and the page's size; the page itself is kept as a file.
   [PAGE_TOOL]: (i) => ({ name: 'task.show_page', args: { title: String(i.title ?? '').slice(0, 120), html: `[${Math.ceil(String(i.html ?? '').length / 1024)} KB of HTML]` }, paths: [] }),
   // A task for later: approved every time, like the agent loop's.
@@ -151,6 +155,8 @@ function titleFor(name: string, input: Record<string, unknown>): string {
     case 'Task':
     case 'Agent':
       return `Delegate: ${String(input.description ?? '').slice(0, 80)}`;
+    case ANSWERS_TOOL:
+      return describeCall('task.agent_answers', {});
     case ASK_TOOL:
       return describeCall('task.ask_agent', { agent: String(input.agent ?? ''), question: String(input.question ?? '') });
     case PAGE_TOOL:
@@ -247,7 +253,7 @@ export async function runClaudeCode(run: EngineRun, inFolders: (p: string) => bo
   const bridge = await startApprovalBridge(
     async ({ tool_name, input, tool_use_id, signal }) => {
       // Wren's own ask_agent needs no approval: the server decides which agents this one may ask.
-      if (tool_name === ASK_TOOL) return run.askable?.length ? { allow: true } : { allow: false, message: 'Asking other agents isn’t available here.' };
+      if (tool_name === ASK_TOOL || tool_name === ANSWERS_TOOL) return run.askable?.length ? { allow: true } : { allow: false, message: 'Asking other agents isn’t available here.' };
       // Showing a page needs none either: it runs sandboxed in Wren, with nothing of the user's.
       if (tool_name === PAGE_TOOL) return { allow: true };
       // Asking for a secret is the user's own card: they answer it there.
@@ -292,6 +298,7 @@ export async function runClaudeCode(run: EngineRun, inFolders: (p: string) => bo
       return { text: r.output, isError: !!r.isError };
     },
     {
+      onAnswers: run.askable?.length ? (req) => answersThroughWren(run, writer, req) : undefined,
       onSchedule: async ({ when, task, title, signal }) => {
         const m = mapTool(SCHEDULE_TOOL, { when, task, title });
         const at = allowedSchedules.indexOf(scheduleKey(m.args));

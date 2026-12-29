@@ -5,13 +5,13 @@ import { checkPage, cleanLesson, describeCall, goalProgress, goalUpdate } from '
 import { dataDir } from '../main/config';
 import { performOpen, planOpen } from '../main/open';
 import { allowedRoots } from '../main/paths';
-import { askThroughWren, decide, secretThroughWren, startApprovalBridge, type EngineRun, type TimelineWriter } from './common';
+import { answersThroughWren, askThroughWren, decide, secretThroughWren, startApprovalBridge, type EngineRun, type TimelineWriter } from './common';
 
 const isLink = (t: string) => /^[a-z][a-z0-9+.-]+:/i.test(t) && !/^[a-z]:[\\/]/i.test(t);
 
 /**
  * Shared tools-only Wren MCP bridge for engines that route approvals through their own protocol
- * (Codex, Grok Build, OpenCode). Exposes ask_agent, show_page, open, schedule, request_secret,
+ * (Codex, Grok Build, OpenCode). Exposes ask_agent, agent_answers, show_page, open, schedule, request_secret,
  * add_lesson, and update_goal — never `approve` (so nothing inside the engine sandbox can
  * self-approve a tool call, W-121).
  */
@@ -54,6 +54,7 @@ export async function startWrenMcpTools(run: EngineRun, writer: TimelineWriter, 
       return { text: r.output, isError: !!r.isError };
     },
     {
+      onAnswers: run.askable?.length ? (req) => answersThroughWren(run, writer, req) : undefined,
       onSchedule: async ({ when, task, title, signal }) => {
         const args = { when, task, ...(title ? { title } : {}) };
         const d = await decide(run, writer, { callId: `perm-${randomBytes(6).toString('hex')}`, name: 'task.schedule', args, title: describeCall('task.schedule', args), paths: [] }, inFolders, signal);
@@ -129,13 +130,20 @@ export async function startWrenMcpTools(run: EngineRun, writer: TimelineWriter, 
   }
 }
 
+/** An ask_agent call's arguments as the timeline keeps them. */
+export function askArgs(input: Record<string, unknown>): Record<string, unknown> {
+  return { agent: String(input.agent ?? ''), question: String(input.question ?? ''), ...(input.follow_up === true ? { follow_up: true } : {}), ...(input.background === true ? { background: true } : {}) };
+}
+
 /** Map a Wren MCP tool call (from Codex, Grok Build, or OpenCode) into Wren's standard timeline name/args/title. */
 export function mapWrenMcpTool(tool: string, input: Record<string, unknown>): { name: string; args: Record<string, unknown>; title: string } | null {
   switch (tool) {
     case 'ask_agent': {
-      const args = { agent: String(input.agent ?? ''), question: String(input.question ?? '') };
+      const args = askArgs(input);
       return { name: 'task.ask_agent', args, title: describeCall('task.ask_agent', args) };
     }
+    case 'agent_answers':
+      return { name: 'task.agent_answers', args: input.wait === false ? { wait: false } : {}, title: describeCall('task.agent_answers', {}) };
     case 'show_page': {
       const args = { title: String(input.title ?? '').slice(0, 120), html: `[${Math.ceil(String(input.html ?? '').length / 1024)} KB of HTML]` };
       return { name: 'task.show_page', args, title: describeCall('task.show_page', { title: args.title }) };
@@ -171,10 +179,10 @@ export function wrenEngineNotes(run: EngineRun, hasMcp: boolean): string[] {
   if (run.folders.length > 1) notes.push(`You may also work in these allowed folders: ${run.folders.slice(1).join(', ')}.`);
   if (hasMcp) {
     notes.push("You have Wren's MCP tools on the `wren` server: `open` (show a file or web page on the user's screen), `show_page` (render a self-contained HTML chart/table/dashboard in the task), `request_secret` (ask the user for an API key/password in a private card — never ask in chat), `schedule` (set a one-off task for later, after approval), and `add_lesson` (save a durable playbook note).");
-    if (run.askable?.length) notes.push('You can also ask other Wren agents with `ask_agent`.');
+    if (run.askable?.length) notes.push('You can also work with other Wren agents: `ask_agent` (set `follow_up` to write back to one you asked before, `background` to carry on meanwhile) and `agent_answers`.');
     if (run.goal) notes.push("Keep the user's goal steps current with `update_goal`.");
   }
   return notes;
 }
 
-export const WREN_MCP_TOOL_NAMES = new Set(['ask_agent', 'show_page', 'open', 'schedule', 'request_secret', 'add_lesson', 'update_goal']);
+export const WREN_MCP_TOOL_NAMES = new Set(['ask_agent', 'agent_answers', 'show_page', 'open', 'schedule', 'request_secret', 'add_lesson', 'update_goal']);

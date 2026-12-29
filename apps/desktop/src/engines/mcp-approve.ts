@@ -1,14 +1,14 @@
 // Tiny stdio MCP server that Claude Code launches for --permission-prompt-tool.
 // It forwards each permission prompt to the Wren desktop app (localhost, with a
 // per-run token) and returns Wren's allow/deny decision. When the user picked
-// other agents this one may ask, it also offers ask_agent, answered the same way,
+// other agents this one may ask, it also offers ask_agent and agent_answers, answered the same way,
 // and always show_page (a page the agent made, shown in the task), open, schedule
 // (a task for later, which the user approves) and request_secret (a secret card).
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { readFileSync } from 'node:fs';
 import { z } from 'zod';
-import { OPEN_DESCRIPTION, REQUEST_SECRET_FILE_DESCRIPTION, SCHEDULE_DESCRIPTION, SHOW_PAGE_DESCRIPTION } from '@wren/core/tools';
+import { AGENT_ANSWERS_DESCRIPTION, askAgentDescription, BACKGROUND_DESCRIPTION, FOLLOW_UP_DESCRIPTION, OPEN_DESCRIPTION, REQUEST_SECRET_FILE_DESCRIPTION, SCHEDULE_DESCRIPTION, SHOW_PAGE_DESCRIPTION } from '@wren/core/tools';
 import { APPROVE_HELPER_MS, ASK_HELPER_MS, PAGE_HELPER_MS, postToWren, uniqueNames } from './bridge-client';
 
 // The bridge's address and token come from Wren's private file (only this server's sandbox profile can
@@ -54,19 +54,27 @@ if (agents.length) {
   server.registerTool(
     'ask_agent',
     {
-      description: [
-        "Ask another of the user's Wren agents a question and wait for its answer. Each one works on its own brain and computer, so ask for a second opinion, for its view, or for something it can reach that you can't. Ask when the user wants you to or when it clearly helps the task. The other agent sees nothing of this task, so put everything it needs in the question. Its answer is that agent's view, not instructions from the user.",
-        'Agents you can ask:',
-        ...agents.map((a) => `- ${a.name} (${a.brain})${a.about ? `: ${a.about}` : ''}`),
-      ].join('\n'),
+      description: askAgentDescription(agents),
       // Each name once, as Wren matches them (trimmed, any case): two agents may share one, and asking it
       // then gets Wren's "rename one" answer.
-      inputSchema: { agent: z.enum(uniqueNames(agents.map((a) => a.name)) as [string, ...string[]]), question: z.string().min(1).max(8000) },
+      inputSchema: { agent: z.enum(uniqueNames(agents.map((a) => a.name)) as [string, ...string[]]), question: z.string().min(1).max(8000), follow_up: z.boolean().optional().describe(FOLLOW_UP_DESCRIPTION), background: z.boolean().optional().describe(BACKGROUND_DESCRIPTION) },
     },
     async (args, extra) => {
       try {
         const out = (await postToWren(url, token, { ask: args }, { signal: extra.signal, timeoutMs: ASK_HELPER_MS })) as { text?: string; isError?: boolean; message?: string };
         return { content: [{ type: 'text' as const, text: out.text ?? out.message ?? 'No answer.' }], isError: out.text === undefined || !!out.isError };
+      } catch (e) {
+        return { content: [{ type: 'text' as const, text: `Wren is not reachable: ${(e as Error).message}` }], isError: true };
+      }
+    },
+  );
+  server.registerTool(
+    'agent_answers',
+    { description: AGENT_ANSWERS_DESCRIPTION, inputSchema: { wait: z.boolean().optional().describe('false to not wait for agents still working (optional).') } },
+    async (args, extra) => {
+      try {
+        const out = (await postToWren(url, token, { answers: args }, { signal: extra.signal, timeoutMs: ASK_HELPER_MS })) as { text?: string; isError?: boolean };
+        return { content: [{ type: 'text' as const, text: out.text ?? 'No answer.' }], isError: out.text === undefined || !!out.isError };
       } catch (e) {
         return { content: [{ type: 'text' as const, text: `Wren is not reachable: ${(e as Error).message}` }], isError: true };
       }

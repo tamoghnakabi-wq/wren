@@ -160,7 +160,7 @@ export async function runGrokBuild(run: EngineRun, inFolders: (p: string) => boo
     const wrenMatch = wrenMcp ? /^(?:mcp__)?wren__([a-z_]+)$/.exec(rawName) : null;
     if (wrenMatch && WREN_MCP_TOOL_NAMES.has(wrenMatch[1]!)) {
       if (run.signal.aborted || signal.aborted) return { allow: false, message: 'Stopped by the user.' };
-      if (wrenMatch[1] === 'ask_agent' && !run.askable?.length) return { allow: false, message: 'Asking other agents isn’t available here.' };
+      if ((wrenMatch[1] === 'ask_agent' || wrenMatch[1] === 'agent_answers') && !run.askable?.length) return { allow: false, message: 'Asking other agents isn’t available here.' };
       if (wrenMatch[1] === 'update_goal' && !run.goal) return { allow: false, message: 'This task isn’t for one of the user’s goals.' };
       return { allow: true };
     }

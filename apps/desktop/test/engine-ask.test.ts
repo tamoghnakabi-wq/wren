@@ -7,7 +7,7 @@ import type { AgentAnswer, AskAgentRequest } from '@wren/core';
 
 vi.mock('electron', () => ({ app: { getPath: () => tmpdir(), getVersion: () => '0.0.0' }, safeStorage: {} }));
 process.env.WREN_DATA_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'wren-data-')));
-const { askThroughWren, pause, startApprovalBridge, TimelineWriter } = await import('../src/engines/common');
+const { answersThroughWren, askThroughWren, pause, startApprovalBridge, TimelineWriter } = await import('../src/engines/common');
 
 // Claude Code asking another of the user's agents (its ask_agent tool, through Wren's MCP helper): the call
 // waits for the answer like an approval, and Stop stops the agent it asked (0.1.44).
@@ -20,6 +20,8 @@ function askStore(script: AgentAnswer[] = []) {
     usageSource: '',
     asks: [] as AskAgentRequest[],
     cancelled: [] as string[],
+    /** By key, once a test gives one: what `agentAnswer` says instead of the script. */
+    answers: new Map<string, AgentAnswer>(),
     polls: 0,
     refuse: '',
     async append(_type: string, data: Record<string, unknown>, status?: string) {
@@ -37,9 +39,12 @@ function askStore(script: AgentAnswer[] = []) {
       this.asks.push(req);
       return { sessionId: `child-${this.asks.length}`, agent: 'Claude' };
     },
-    async agentAnswer(): Promise<AgentAnswer> {
+    async events() {
+      return [...rows].map(([id, r], i) => ({ id, seq: i + 1, runId: 'run-1', type: r.data?.callId ? 'tool' : 'message', status: r.status, data: structuredClone(r.data) }));
+    },
+    async agentAnswer(key: string): Promise<AgentAnswer> {
       this.polls++;
-      return script.shift() ?? { state: 'pending', agent: 'Claude' };
+      return this.answers.get(key) ?? script.shift() ?? { state: 'pending', agent: 'Claude' };
     },
     async cancelAsk(key: string) {
       this.cancelled.push(key);
@@ -192,5 +197,81 @@ describe('an engine asking another agent', () => {
     const r = await fetch(plain.url, { method: 'POST', headers: { authorization: `Bearer ${plain.token}` }, body: JSON.stringify({ ask: { agent: 'Claude', question: 'Q?' } }) }).then((x) => x.json());
     expect(r).toEqual({ text: 'Asking other agents isn’t available here.', isError: true });
     plain.close();
+  });
+
+  it('asks in the background: the call ends at once, and the answers come later, each once', async () => {
+    const store = askStore();
+    const writer = new TimelineWriter(store as never, 'claude-code', 'Claude Code');
+    const r = engineRun(store);
+    const signal = new AbortController().signal;
+    const seen = new Map<string, number>();
+    const bg = async (id: string, question: string) => {
+      await writer.toolStart(id, 'task.ask_agent', { agent: 'Claude', question, background: true }, `Ask Claude: ${question}`);
+      const out = await askThroughWren(r, writer, { agent: 'Claude', question, background: true, signal }, seen, { pollMs: 1 });
+      await writer.toolEnd(id, out.text, false);
+      return out;
+    };
+    expect(await bg('t1', 'Tests?')).toEqual({ text: expect.stringContaining('Asked Claude, which is working on it now') });
+    await bg('t2', 'Docs?');
+    expect(store.polls).toBe(0);
+    const steps = () => [...store.rows.values()].filter((x) => x.data?.name === 'task.ask_agent');
+    const [one, two] = store.asks.map((a) => a.key);
+    expect(steps()[0]).toMatchObject({ status: 'done', data: { ask: { sessionId: 'child-1', agent: 'Claude', key: one, background: true } } });
+
+    store.answers.set(one, { state: 'answered', agent: 'Claude', answer: 'Tests are fine.' });
+    const now = await answersThroughWren(r, writer, { wait: false, signal }, { pollMs: 1 });
+    expect(now.text).toContain('Tests are fine.');
+    expect(now.text).toContain('Still working: Claude.');
+    expect(steps().map((x) => (x.data!.ask as { collected?: boolean }).collected)).toEqual([true, undefined]);
+    // The step stays done, with its result.
+    expect(steps()[0]).toMatchObject({ status: 'done', data: { result: { output: expect.stringContaining('Asked Claude') } } });
+
+    // Waiting shows on the step, and ends when the last one is in. A new writer: as after a restart.
+    const later = new TimelineWriter(store as never, 'claude-code', 'Claude Code');
+    await later.toolStart('t3', 'task.agent_answers', {});
+    const waiting = answersThroughWren(r, later, { wait: true, signal }, { pollMs: 5 });
+    const step = () => [...store.rows.values()].find((x) => x.data?.name === 'task.agent_answers')!;
+    await vi.waitFor(() => expect(step()).toMatchObject({ status: 'awaiting_agent', data: { waitsFor: [two], waitsOn: ['Claude'] } }));
+    store.answers.set(two, { state: 'answered', agent: 'Claude', answer: 'Docs need work.' });
+    const rest = await waiting;
+    expect(rest.text).toContain('Docs need work.');
+    expect(rest.text).not.toContain('Tests are fine.');
+    expect((await answersThroughWren(r, later, { wait: true, signal }, { pollMs: 1 })).text).toContain('No questions are open');
+  });
+
+  it('keeps a background question even when the engine’s stream never showed the call', async () => {
+    const store = askStore();
+    const writer = new TimelineWriter(store as never, 'codex', 'Codex');
+    const signal = new AbortController().signal;
+    await askThroughWren(engineRun(store), writer, { agent: 'claude', question: 'Quiet?', background: true, signal }, new Map(), { stepWaitMs: 0 });
+    store.answers.set(store.asks[0].key, { state: 'answered', agent: 'Claude', answer: 'Heard.' });
+    expect((await answersThroughWren(engineRun(store), writer, { wait: true, signal }, { pollMs: 1 })).text).toContain('Heard.');
+  });
+
+  it('writes back in the same conversation, and stops waiting for answers with the task', async () => {
+    const store = askStore([{ state: 'answered', agent: 'Claude', answer: 'ok' }]);
+    const writer = new TimelineWriter(store as never, 'claude-code', 'Claude Code');
+    const stop = new AbortController();
+    const run = engineRun(store, stop.signal);
+    const signal = new AbortController().signal;
+    await askThroughWren(run, writer, { agent: 'Claude', question: 'And why?', followUp: true, signal }, new Map(), { pollMs: 1 });
+    expect(store.asks[0]).toMatchObject({ followUp: true });
+    await askThroughWren(run, writer, { agent: 'Claude', question: 'Long?', background: true, signal }, new Map(), { stepWaitMs: 0 });
+    const waiting = answersThroughWren(run, writer, { wait: true, signal }, { pollMs: 60_000 });
+    await vi.waitFor(() => expect(store.polls).toBeGreaterThan(1));
+    stop.abort();
+    expect(await waiting).toMatchObject({ isError: true, text: expect.stringContaining('stopped') });
+  });
+
+  it('passes follow_up, background and agent_answers through the bridge', async () => {
+    const got: unknown[] = [];
+    const b = await startApprovalBridge(async () => ({ allow: true }), undefined, async ({ signal: _s, ...req }) => (got.push(req), { text: 'ok' }), undefined, undefined, { onAnswers: async ({ wait }) => (got.push({ wait }), { text: 'all in' }) });
+    const post = (body: unknown) => fetch(b.url, { method: 'POST', headers: { authorization: `Bearer ${b.token}` }, body: JSON.stringify(body) }).then((r) => r.json());
+    await post({ ask: { agent: 'Claude', question: 'Q?', follow_up: true, background: true } });
+    await post({ ask: { agent: 'Claude', question: 'Q?', follow_up: 'yes' } });
+    expect(await post({ answers: {} })).toEqual({ text: 'all in' });
+    await post({ answers: { wait: false } });
+    expect(got).toEqual([{ agent: 'Claude', question: 'Q?', followUp: true, background: true }, { agent: 'Claude', question: 'Q?', followUp: false, background: false }, { wait: true }, { wait: false }]);
+    b.close();
   });
 });

@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { agentAnswerText, ALWAYS_ASK, assessCall, clipMiddle, deniedText, describeCall, MAX_TOOL_OUTPUT, needsApproval, secretNameProblem, taskSecretEnv, type AskableAgent, type Autonomy, type Effort, type LoopOutcome, type MessageData, type PlanItem, type Risk, type ScheduleRequest, type StatusData, type TaskSecret, type ToolCallData } from '@wren/core';
+import { agentAnswerText, ALWAYS_ASK, askedInBackgroundText, assessCall, clipMiddle, collectedAsk, deniedText, describeCall, MAX_TOOL_OUTPUT, gatherAnswers, needsApproval, openAsks, secretNameProblem, taskSecretEnv, type AskableAgent, type OpenAsk, type Autonomy, type Effort, type LoopOutcome, type MessageData, type PlanItem, type Risk, type ScheduleRequest, type StatusData, type TaskSecret, type ToolCallData } from '@wren/core';
 import type { RemoteStore } from '../main/remote';
 import type { EngineImage } from './images';
 import { APPROVAL_WAIT_MS, ASK_WAIT_MS, ENGINE_MCP_TIMEOUT_MS } from './bridge-client';
@@ -503,6 +503,12 @@ export class TimelineWriter {
     await this.store.update(t.id, { status, data: t.data });
   }
 
+  /** Add to a step's data, leaving its status as it is (it may have ended already). */
+  async patchStep(t: { id: string; data: ToolCallData }, patch: Partial<ToolCallData>) {
+    t.data = { ...t.data, ...patch };
+    await this.store.update(t.id, { data: t.data });
+  }
+
   async toolEnd(callId: string, output: string, isError: boolean, meta?: Record<string, unknown>) {
     const t = this.tools.get(callId);
     // A denied or withdrawn step has already ended: the engine's refusal mustn't turn it into a failure.
@@ -605,7 +611,9 @@ export async function decide(
 
 export type BridgeHandler = (req: { tool_name: string; input: Record<string, unknown>; tool_use_id?: string; signal: AbortSignal }) => Promise<{ allow: boolean; message?: string }>;
 /** An engine's ask_agent call (through Wren's MCP helper): the answer, or why there is none. */
-export type AskHandler = (req: { agent: string; question: string; signal: AbortSignal }) => Promise<{ text: string; isError?: boolean }>;
+export type AskHandler = (req: { agent: string; question: string; followUp?: boolean; background?: boolean; signal: AbortSignal }) => Promise<{ text: string; isError?: boolean }>;
+/** An engine getting the answers to what it asked in the background (its agent_answers call). */
+export type AnswersHandler = (req: { wait: boolean; signal: AbortSignal }) => Promise<{ text: string; isError?: boolean }>;
 /** An engine showing the user a page it made (Claude Code's show_page tool): what to tell the engine. */
 export type PageHandler = (req: { title: unknown; html: unknown; signal: AbortSignal }) => Promise<{ text: string; isError?: boolean }>;
 /** An engine showing the user a file or link on their screen (Claude Code's open tool, computer.open). */
@@ -714,13 +722,14 @@ export async function secretThroughWren(
  * an approval: polling the server while the CLI's call stays open. Stop (or the CLI going away) stops the
  * asked agent too. The ask's key is the turn and the question, so a turn run again after a crash finds the
  * task it already started; the same question asked again in one turn (`seen`) or in a later turn is a new ask.
+ * With `background` the call ends at once and the step keeps the question's key, for answersThroughWren.
  */
 export async function askThroughWren(
   run: EngineRun,
   writer: TimelineWriter,
-  req: { agent: string; question: string; signal: AbortSignal },
+  req: { agent: string; question: string; followUp?: boolean; background?: boolean; signal: AbortSignal },
   seen: Map<string, number>,
-  opts: { pollMs?: number; waitMs?: number } = {},
+  opts: { pollMs?: number; waitMs?: number; stepWaitMs?: number } = {},
 ): Promise<{ text: string; isError?: boolean }> {
   const agent = req.agent.trim();
   const question = req.question.trim().slice(0, 8000);
@@ -730,13 +739,35 @@ export async function askThroughWren(
   seen.set(hash, n);
   const key = n === 1 ? `engine:${hash}` : `engine:${hash}:${n}`;
   const over = () => req.signal.aborted || run.signal.aborted;
-  const started = await run.store.askAgent({ key, agent, question });
+  const started = await run.store.askAgent({ key, agent, question, ...(req.followUp ? { followUp: true } : {}) });
   if ('error' in started) return { text: started.error, isError: true };
   // The step the engine's stream showed for this call links to the asked task.
   const title = describeCall('task.ask_agent', { agent, question });
-  const shown = writer.matchOpen('task.ask_agent', title, false) ?? writer.matchOpen('task.ask_agent', describeCall('task.ask_agent', { agent: started.agent, question }), false);
+  const find = () => writer.matchOpen('task.ask_agent', title, false) ?? writer.matchOpen('task.ask_agent', describeCall('task.ask_agent', { agent: started.agent, question }), false);
+  const ask = { sessionId: started.sessionId, agent: started.agent, key, ...(req.followUp ? { followUp: true } : {}) };
+  if (req.background) {
+    // The step is what remembers the question, so one is needed: the stream's can come a moment after the call.
+    let id = find();
+    for (let waited = 0; !id && waited < (opts.stepWaitMs ?? 3000) && !over(); waited += 100) {
+      await pause(100, req.signal, run.signal);
+      id = find();
+    }
+    if (over()) {
+      await run.store.cancelAsk(key).catch(() => {});
+      return { text: 'Stopped: the task was stopped.', isError: true };
+    }
+    const text = askedInBackgroundText(started.agent);
+    if (id) await writer.patchStep(writer.tools.get(id)!, { ask: { ...ask, background: true } });
+    else {
+      const own = `perm-${randomBytes(6).toString('hex')}`;
+      await writer.toolStart(own, 'task.ask_agent', { agent: started.agent, question, background: true }, title, true);
+      await writer.setStep(writer.tools.get(own)!, 'done', { ask: { ...ask, background: true }, endedAt: Date.now(), result: { output: text } });
+    }
+    return { text };
+  }
+  const shown = find();
   const step = shown ? writer.tools.get(shown) : undefined;
-  if (step) await writer.setStep(step, 'awaiting_agent', { ask: { sessionId: started.sessionId, agent: started.agent } }).catch(() => {});
+  if (step) await writer.setStep(step, 'awaiting_agent', { ask }).catch(() => {});
   const giveUpAt = Date.now() + (opts.waitMs ?? ASK_WAIT_MS);
   for (;;) {
     if (over()) {
@@ -754,6 +785,48 @@ export async function askThroughWren(
     // As long as any other tool's output may be (an asked agent's answer has no limit of its own).
     if (a.state === 'answered') return { text: agentAnswerText(a.agent, clipMiddle(a.answer, MAX_TOOL_OUTPUT)) };
     if (a.state === 'failed') return { text: a.error, isError: true };
+    await pause(opts.pollMs ?? 2000, req.signal, run.signal);
+  }
+}
+
+/**
+ * The answers to what an engine asked in the background (its agent_answers tool): waits, unless told not to, until
+ * every one is in, like an ask. The task's steps say what was asked, so this also works after Wren restarted.
+ */
+export async function answersThroughWren(
+  run: EngineRun,
+  writer: TimelineWriter,
+  req: { wait: boolean; signal: AbortSignal },
+  opts: { pollMs?: number; waitMs?: number } = {},
+): Promise<{ text: string; isError?: boolean }> {
+  const over = () => req.signal.aborted || run.signal.aborted;
+  const stopped = { text: 'Stopped: the task was stopped while waiting for the answers.', isError: true };
+  const title = describeCall('task.agent_answers', {});
+  const giveUpAt = Date.now() + (opts.waitMs ?? ASK_WAIT_MS);
+  let asks: OpenAsk[] | undefined;
+  let step: { id: string; data: ToolCallData; status?: string } | undefined;
+  for (;;) {
+    if (over()) {
+      if (step) await writer.setStep(step, 'cancelled', { endedAt: Date.now(), result: { output: 'Stopped while waiting for the answers.', isError: true } }).catch(() => {});
+      return stopped;
+    }
+    asks ??= await run.store.events().then((e) => openAsks(e, run.runId)).catch(() => undefined);
+    if (asks) {
+      const late = Date.now() > giveUpAt;
+      const r = await gatherAnswers(asks, (key) => run.store.agentAnswer(key).catch(() => ({ state: 'pending' as const, agent: '' })), MAX_TOOL_OUTPUT);
+      if (!r.pending.length || !req.wait || late) {
+        for (const a of r.given) {
+          const live = [...writer.tools.values()].find((t) => t.id === a.id);
+          await (live ? writer.patchStep(live, { ask: { ...a.step.ask!, collected: true } }) : run.store.update(a.id, { data: collectedAsk(a.step) })).catch(() => {});
+        }
+        return { text: r.text, isError: r.isError };
+      }
+      if (!step) {
+        const shown = writer.matchOpen('task.agent_answers', title, false);
+        step = shown ? writer.tools.get(shown) : undefined;
+        if (step) await writer.setStep(step, 'awaiting_agent', { waitsFor: r.pending.map((p) => p.key), waitsOn: r.pending.map((p) => p.agent) }).catch(() => {});
+      }
+    }
     await pause(opts.pollMs ?? 2000, req.signal, run.signal);
   }
 }
@@ -803,7 +876,7 @@ export async function startApprovalBridge(
   onAsk?: AskHandler,
   onPage?: PageHandler,
   onOpen?: OpenHandler,
-  more: { onSchedule?: ScheduleHandler; onSecret?: SecretHandler; onLesson?: LessonHandler; onGoal?: GoalHandler } = {},
+  more: { onAnswers?: AnswersHandler; onSchedule?: ScheduleHandler; onSecret?: SecretHandler; onLesson?: LessonHandler; onGoal?: GoalHandler } = {},
 ): Promise<{ url: string; token: string; close: () => void }> {
   const token = randomBytes(24).toString('hex');
   const expected = Buffer.from(`Bearer ${token}`);
@@ -914,9 +987,15 @@ export async function startApprovalBridge(
           res.end(JSON.stringify(out));
           return;
         }
+        if (r && typeof r.answers === 'object' && r.answers) {
+          // The helper's agent_answers tool: what the agents it asked in the background said.
+          const out = more.onAnswers && !gone.signal.aborted ? await more.onAnswers({ wait: r.answers.wait !== false, signal: gone.signal }) : { text: 'Asking other agents isn’t available here.', isError: true };
+          res.end(JSON.stringify(out));
+          return;
+        }
         if (r && typeof r.ask === 'object' && r.ask) {
           // The helper's ask_agent tool: answered with the other agent's answer (or why there is none).
-          const out = onAsk && !gone.signal.aborted ? await onAsk({ agent: String(r.ask.agent ?? ''), question: String(r.ask.question ?? ''), signal: gone.signal }) : { text: 'Asking other agents isn’t available here.', isError: true };
+          const out = onAsk && !gone.signal.aborted ? await onAsk({ agent: String(r.ask.agent ?? ''), question: String(r.ask.question ?? ''), followUp: r.ask.follow_up === true, background: r.ask.background === true, signal: gone.signal }) : { text: 'Asking other agents isn’t available here.', isError: true };
           res.end(JSON.stringify(out));
           return;
         }
