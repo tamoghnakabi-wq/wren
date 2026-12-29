@@ -136,6 +136,8 @@ export interface MessageData {
   /** `pinned`: one of the files the agent always has (added by Wren, not attached by the user this time). */
   attachments?: { artifactId: string; name: string; mime: string; size: number; pinned?: boolean }[];
   raw?: RawTurn;
+  /** Last event included in this answer's prompt. A user message can arrive before the answer is saved. */
+  consumedSeq?: number;
   model?: string;
   source?: string;
   /** Tool calls parsed from this turn, so a crash before they were saved can be repaired. */

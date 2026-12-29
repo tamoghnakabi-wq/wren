@@ -35,6 +35,28 @@ beforeEach(() => {
   h.runs = [];
 });
 
+describe('switching to a CLI engine', () => {
+  it('keeps a follow-up that Wren’s last answer had not seen and discards an older interruption', async () => {
+    user('Read this');
+    await store.append('reasoning', { engine: 'claude-code', consumedSeq: 1, interrupted: true, stopped: true, turn: 1 }, 'done');
+    user('Now summarize it');
+    await store.append('message', { role: 'assistant', text: 'Read it.', source: 'openai', consumedSeq: 2 }, 'done');
+    user('In Spanish');
+    h.outcome = { kind: 'completed', result: 'Done.', steps: 1 };
+    await runEngine();
+    expect(h.runs[0]).toEqual({ prompt: 'Now summarize it\n\nIn Spanish', turn: 3 });
+  });
+
+  it('keeps the old answer boundary for earlier Wren versions', async () => {
+    user('Read this');
+    await store.append('message', { role: 'assistant', text: 'Read it.', source: 'openai' }, 'done');
+    user('Now summarize it');
+    h.outcome = { kind: 'completed', result: 'Done.', steps: 1 };
+    await runEngine();
+    expect(h.runs[0]).toEqual({ prompt: 'Now summarize it', turn: 3 });
+  });
+});
+
 describe('a CLI engine after a usage limit', () => {
   it('carries on the cut-short turn after the reset, as the same turn', async () => {
     user('Tidy the notes folder');

@@ -2,7 +2,7 @@ import { cleanLesson, goalProgress, goalUpdate, type GoalUpdate } from './goals'
 import { assessCall, isReadOnlyCommand, needsApproval, type BrowserTarget, type ProgramTrust, type RiskContext } from './policy';
 import { ALWAYS_ASK } from './rules';
 import { describeCall } from './tools';
-import { clipMiddle } from './transcript';
+import { clipMiddle, promptHistory } from './transcript';
 import type {
   Autonomy,
   Effort,
@@ -10,6 +10,7 @@ import type {
   MessageData,
   ModelClient,
   ModelError,
+  ModelTurn,
   ModelUsage,
   PlanItem,
   Risk,
@@ -186,9 +187,23 @@ export type LoopOutcome =
 
 const OPEN_STATUSES = new Set(['pending', 'awaiting_approval', 'awaiting_input', 'awaiting_secret', 'awaiting_agent', 'running']);
 
+/** Model backoff should end as soon as a worker stops, even between requests. */
+export function waitForRetry(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(done, ms);
+    function done() {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', done);
+      resolve();
+    }
+    signal?.addEventListener('abort', done, { once: true });
+  });
+}
+
 export async function runLoop(o: LoopOptions): Promise<LoopOutcome> {
   let steps = o.step;
-  const sleep = o.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
+  const sleep = o.sleep ?? ((ms: number) => waitForRetry(ms, o.signal));
   const log = o.log ?? (() => {});
 
   for (let guard = 0; guard < 500; guard++) {
@@ -359,7 +374,8 @@ export async function runLoop(o: LoopOptions): Promise<LoopOutcome> {
     }
 
     // ---------------------------------------------------------- model turn
-    const last = [...events].reverse().find((e) => e.type === 'message' && e.status !== 'failed');
+    const history = promptHistory(events);
+    const last = [...history].reverse().find((e) => e.type === 'message' && e.status !== 'failed');
     const lastIsFinalAnswer =
       last && (last.data as MessageData).role === 'assistant' && last.runId === o.runId && !events.some((e) => e.type === 'tool' && (e.data as ToolCallData).turnId === last.id);
     if (lastIsFinalAnswer && (last!.data as MessageData).raw?.items !== undefined && !(last!.data as { paused?: boolean }).paused) {
@@ -372,16 +388,17 @@ export async function runLoop(o: LoopOptions): Promise<LoopOutcome> {
     if (Date.now() >= (o.modelDeadline ?? o.deadline)) return { kind: 'yield', steps };
 
     // Attached text files go to the model with their messages: read for this call, never saved.
-    let given = events;
+    let given = history;
     if (o.loadAttachment) {
       try {
-        given = await withAttachedText(events, o.loadAttachment, o.signal);
+        given = await withAttachedText(history, o.loadAttachment, o.signal);
       } catch (e) {
         if (o.signal?.aborted) return { kind: 'cancelled', steps };
         throw e;
       }
     }
-    const turn = await modelTurn(o, given, sleep, log);
+    const turn = await modelTurn(o, given, seenSeq, sleep, log);
+    if ('interrupted' in turn) return { kind: turn.interrupted, steps };
     if ('error' in turn) {
       if (o.signal?.aborted || turn.code === 'aborted') return { kind: 'cancelled', steps };
       if (turn.retryLater) {
@@ -677,9 +694,10 @@ interface TurnSummary {
 async function modelTurn(
   o: LoopOptions,
   events: SessionEvent[],
+  consumedSeq: number,
   sleep: (ms: number) => Promise<void>,
   log: (m: string, e?: unknown) => void,
-): Promise<TurnSummary | { error: string; code?: string; retryLater?: number; resetAt?: number }> {
+): Promise<TurnSummary | { interrupted: 'cancelled' | 'paused' } | { error: string; code?: string; retryLater?: number; resetAt?: number }> {
   const msg = await o.store.append<MessageData>('message', { role: 'assistant', text: '', model: o.modelName, source: o.source }, 'streaming');
   let text = '';
   let lastFlush = 0;
@@ -697,10 +715,18 @@ async function modelTurn(
 
   const delays = [2000, 6000, 15000];
   for (let attempt = 0; ; attempt++) {
+    if (attempt || o.signal?.aborted) {
+      const ctl = o.signal?.aborted ? { cancel: true, pause: false } : await o.store.control();
+      if (ctl.cancel || ctl.pause || o.signal?.aborted) {
+        await o.store.update(msg.id, { status: 'failed', data: { role: 'assistant', text, model: o.modelName, source: o.source } });
+        return { interrupted: ctl.cancel || o.signal?.aborted ? 'cancelled' : 'paused' };
+      }
+    }
+    let turn: ModelTurn;
     try {
       text = '';
       thinking = '';
-      const turn = await o.model.stream(
+      turn = await o.model.stream(
         {
           model: o.modelName,
           instructions: o.instructions,
@@ -720,35 +746,38 @@ async function modelTurn(
           }
         },
       );
-      if (flushing) await flushing;
-      await o.store.recordUsage(turn.usage, o.modelName).catch(() => {});
-      const finalData: MessageData & { paused?: boolean; webSearches?: number } = {
-        role: 'assistant',
-        text: turn.text,
-        raw: turn.raw,
-        model: o.modelName,
-        source: o.source,
-        ...(turn.stopReason === 'other' ? { paused: true } : {}),
-        ...(turn.webSearches ? { webSearches: turn.webSearches } : {}),
-        ...(turn.toolCalls.length ? { calls: turn.toolCalls.map((c) => ({ callId: c.callId, namespace: c.namespace, name: c.name, args: c.args, ...(c.argsError ? { argsError: c.argsError } : {}) })) } : {}),
-      };
-      await o.store.update(msg.id, { status: 'done', data: finalData });
-      for (const c of turn.toolCalls) await appendCall(o, msg.id, c);
-      return { text: turn.text, calls: turn.toolCalls.length, stop: turn.stopReason };
     } catch (e) {
       const err = e as ModelError;
       const aborted = !!o.signal?.aborted || err.code === 'aborted' || (e as { name?: string })?.name === 'AbortError';
       log('model error', { message: err.message, status: err.status, code: aborted ? 'aborted' : err.code });
+      if (flushing) await flushing;
       if (!aborted && err.retryable && attempt < delays.length && Date.now() + delays[attempt] < o.deadline) {
         await sleep(delays[attempt]);
         continue;
       }
-      if (flushing) await flushing;
       await o.store.update(msg.id, { status: 'failed', data: { role: 'assistant', text, model: o.modelName, source: o.source } });
       if (aborted) return { error: 'Request aborted.', code: 'aborted' };
       if (err.retryable) return { error: err.message, code: err.code, retryLater: 60_000 };
       return { error: friendlyModelError(err), code: err.code, ...(err.resetAt ? { resetAt: err.resetAt } : {}) };
     }
+    // A failed store write is a worker failure. Keep a saved turn intact so a
+    // replacement worker can recover its missing calls without asking again.
+    if (flushing) await flushing;
+    await o.store.recordUsage(turn.usage, o.modelName).catch(() => {});
+    const finalData: MessageData & { paused?: boolean; webSearches?: number } = {
+      role: 'assistant',
+      text: turn.text,
+      consumedSeq,
+      raw: turn.raw,
+      model: o.modelName,
+      source: o.source,
+      ...(turn.stopReason === 'other' ? { paused: true } : {}),
+      ...(turn.webSearches ? { webSearches: turn.webSearches } : {}),
+      ...(turn.toolCalls.length ? { calls: turn.toolCalls.map((c) => ({ callId: c.callId, namespace: c.namespace, name: c.name, args: c.args, ...(c.argsError ? { argsError: c.argsError } : {}) })) } : {}),
+    };
+    await o.store.update(msg.id, { status: 'done', data: finalData });
+    for (const c of turn.toolCalls) await appendCall(o, msg.id, c);
+    return { text: turn.text, calls: turn.toolCalls.length, stop: turn.stopReason };
   }
 }
 

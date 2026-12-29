@@ -123,11 +123,13 @@ export class ProxyModelClient implements ModelClient {
   }
 
   async stream(req: ModelRequest, onEvent: (e: ModelStreamEvent) => void): Promise<ModelTurn> {
+    // The server loads the transcript again. Keep follow-ups that arrive in between for the next turn.
+    const throughSeq = req.events.reduce((max, e) => Math.max(max, e.seq ?? 0), 0);
     const res = await deviceFetch(`/api/device/runs/${this.runId}/model`, {
       method: 'POST',
       lease: this.lease,
       signal: req.signal,
-      body: JSON.stringify({ source: this.source, model: req.model, connectionId: this.connectionId, effort: req.effort, instructions: req.instructions, tools: req.tools, hosted: req.hosted }),
+      body: JSON.stringify({ source: this.source, throughSeq, model: req.model, connectionId: this.connectionId, effort: req.effort, instructions: req.instructions, tools: req.tools, hosted: req.hosted }),
     });
     if (!res.ok || !res.body) {
       const t = await res.text().catch(() => '');

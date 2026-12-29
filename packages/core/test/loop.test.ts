@@ -4,7 +4,7 @@ import { toolCatalog } from '../src/tools';
 import { assessCall, needsApproval } from '../src/policy';
 import { checkPage, pageFileName } from '../src/pages';
 import { DEFAULT_TOOLS, ModelError, PAGE_MAX_BYTES, type ModelClient, type ModelRequest, type ModelTurn, type SessionEvent, type ToolCallData } from '../src/types';
-import { buildTurns, type NeutralTurn } from '../src/transcript';
+import { buildTurns, promptHistory, type NeutralTurn } from '../src/transcript';
 
 class MemStore implements RunStore {
   events_: SessionEvent[] = [];
@@ -340,6 +340,29 @@ describe('agent loop', () => {
     expect((store.events_[0].data as { text: string }).text).toBe('Summarise this\n\n[Attached files: notes.txt]');
   });
 
+  it('answers a follow-up that arrived during attachment loading, even though the first answer was saved later', async () => {
+    const store = new MemStore();
+    await store.append('message', { role: 'user', text: 'Read this', attachments: [{ artifactId: 'a1', name: 'notes.txt', mime: 'text/plain', size: 5 }] }, 'done');
+    const model = new ScriptModel([{ text: 'Read it.' }, { text: 'Summary.' }]);
+    const host = new FakeHost();
+    const first = await base(store, model, host, {
+      loadAttachment: async () => {
+        await store.userSays('Now summarize it');
+        return new TextEncoder().encode('hello');
+      },
+    });
+    expect(first).toMatchObject({ kind: 'completed', result: 'Read it.', seenSeq: 1 });
+    // finishRun sees the late message and requeues the same run.
+    const resumed = await base(store, model, host, { step: first.steps });
+    expect(resumed).toMatchObject({ kind: 'completed', result: 'Summary.' });
+    expect(buildTurns(model.calls[1].events).map((turn) => turn.text)).toEqual(['Read this', 'Read it.', 'Now summarize it']);
+    // A retry after saving the second answer must not answer it a second time.
+    expect(await base(store, model, host)).toMatchObject({ kind: 'completed', result: 'Summary.' });
+    expect(model.calls).toHaveLength(2);
+    expect(promptHistory(await store.events(), 1).map((e) => e.seq)).toEqual([1]);
+    expect(promptHistory(await store.events(), 3).map((e) => e.seq)).toEqual([1, 3, 2]);
+  });
+
   it('ends cancelled when Stop comes while attached files load', async () => {
     const store = new MemStore();
     await store.append('message', { role: 'user', text: 'Read it', attachments: [{ artifactId: 'a1', name: 'notes.txt', mime: 'text/plain', size: 11 }] }, 'done');
@@ -613,6 +636,23 @@ describe('agent loop', () => {
     expect((store.events_.find((e) => e.type === 'tool')!.data as ToolCallData).result?.output).toMatch(/Couldn't identify/);
   });
 
+  it('keeps the saved turn when persisting its tool calls fails partway through', async () => {
+    const store = new MemStore();
+    await store.userSays('list both folders');
+    const model = new ScriptModel([{ calls: ['a', 'b'].map((path) => ({ name: 'computer.list_files', args: { path } })) }, { text: 'Listed.' }]);
+    const host = new FakeHost();
+    const append = store.append.bind(store);
+    let calls = 0;
+    store.append = async (type, data, status) => {
+      if (type === 'tool' && ++calls === 2) throw new Error('Store unavailable');
+      return append(type, data, status);
+    };
+    await expect(base(store, model, host)).rejects.toThrow('Store unavailable');
+    expect(store.events_[1]).toMatchObject({ status: 'done', data: { calls: [{ callId: 'c1_0' }, { callId: 'c1_1' }] } });
+    expect(await base(store, model, host)).toMatchObject({ kind: 'completed', result: 'Listed.' });
+    expect(host.ran).toEqual(['computer.list_files:{"path":"a"}', 'computer.list_files:{"path":"b"}']);
+  });
+
   it('re-creates tool calls a crash left unsaved', async () => {
     const store = new MemStore();
     await store.userSays('list');
@@ -673,6 +713,25 @@ describe('agent loop', () => {
     expect(out.kind).toBe('completed');
     expect([...store.mem.values()]).toEqual(['Likes tea']);
     expect(store.events_.some((e) => e.type === 'plan')).toBe(true);
+  });
+
+  it.each(['cancel', 'pause', 'abort'])('honors %s during backoff before making another model request', async (action) => {
+    const store = new MemStore();
+    const ctrl = new AbortController();
+    await store.userSays('hello');
+    let calls = 0;
+    const model: ModelClient = { label: 'busy', async stream() {
+      calls++;
+      throw new ModelError('Busy', 503, 'overloaded', true);
+    } };
+    const sleep = async () => {
+      if (action === 'abort') ctrl.abort();
+      else store.control = async () => ({ cancel: action === 'cancel', pause: action === 'pause' });
+    };
+    const out = await base(store, model, new FakeHost(), { signal: ctrl.signal, sleep });
+    expect(calls).toBe(1);
+    expect(out.kind).toBe(action === 'pause' ? 'paused' : 'cancelled');
+    expect(store.events_.some((ev) => ev.status === 'streaming')).toBe(false);
   });
 
   it('retries a failing provider later, with a limit that survives across ticks', async () => {

@@ -30,12 +30,13 @@ export async function deviceJson<T>(path: string, body?: unknown, opts: { lease?
   try {
     data = text ? JSON.parse(text) : null;
   } catch {
-    data = { error: text };
+    data = null;
   }
   if (!res.ok) {
     const d = data as { error?: string; code?: string } | null;
     throw new ApiError(d?.error ?? `Request failed (${res.status})`, res.status, d?.code);
   }
+  if (!data || typeof data !== 'object') throw new ApiError('Wren didn’t confirm the request. Check your connection.', res.status, 'invalid_response');
   return data as T;
 }
 
