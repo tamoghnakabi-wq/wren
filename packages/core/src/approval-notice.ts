@@ -15,23 +15,25 @@ export interface ApprovalNotice {
 const FITS = 140;
 /** Line breaks and invisible or direction-changing characters could hide what is really being approved. */
 const ODD = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+/** What a title is made of: not said again when the title has it. Anything else is always named (a "true" in a command isn't `background: true`). */
+const IN_TITLE = new Set(['command', 'path', 'url', 'target']);
 
 export function approvalNotice(req: { tool: string; title: string; risk: Risk | string; reason?: string | null; args?: Record<string, unknown> }): ApprovalNotice {
   const reason = req.reason ? ` — ${req.reason}` : '';
   const parts = details(req.args);
-  const missing = parts?.filter((p) => !req.title.includes(p.value)).map((p) => (p.label ? `${p.label} ${p.value}` : p.value));
+  const missing = parts?.filter((p) => !(IN_TITLE.has(p.name) && req.title.includes(p.value))).map((p) => (p.label ? `${p.label} ${p.value}` : p.value));
   const all = `${req.title}${missing?.length ? ` · ${missing.join(' · ')}` : ''}${reason}`;
-  const whole = !!parts && req.risk !== 'critical' && !ALWAYS_ASK.has(req.tool) && all.length <= FITS && !ODD.test(all) && !req.title.includes('…');
+  const whole = !!parts && req.risk !== 'critical' && !ALWAYS_ASK.has(req.tool) && all.length <= FITS && !ODD.test(all) && visible(all) === all && !req.title.includes('…');
   return { body: whole ? all : visible(`${req.title}${reason}`), whole };
 }
 
 /** Every argument as short text, or null when one isn't plain enough to read in a line. */
-function details(args: Record<string, unknown> | undefined): { label: string; value: string }[] | null {
-  const out: { label: string; value: string }[] = [];
+function details(args: Record<string, unknown> | undefined): { name: string; label: string; value: string }[] | null {
+  const out: { name: string; label: string; value: string }[] = [];
   for (const [k, v] of Object.entries(args ?? {})) {
     if (v === undefined || v === null || v === '') continue;
     if (typeof v !== 'string' && typeof v !== 'number' && typeof v !== 'boolean') return null;
-    out.push({ label: k === 'command' || k === 'path' || k === 'url' ? '' : k === 'cwd' ? 'in' : `${k}:`, value: String(v) });
+    out.push({ name: k, label: k === 'command' || k === 'path' || k === 'url' ? '' : k === 'cwd' ? 'in' : `${k}:`, value: String(v) });
   }
   return out;
 }

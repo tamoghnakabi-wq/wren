@@ -27,7 +27,7 @@ import { changeDiff, changedPath, changesWorker, putBack, setChangesDist, taskCh
 import { localUsage, workerPath as localUsageWorker } from './local-usage';
 import { planLimits } from './plan-limits';
 import { dropHandover, takeHandover } from './handover';
-import { approvalText } from '@wren/core';
+import { approvalText, visible } from '@wren/core';
 
 const DIST = __dirname;
 setApproveScript(approveScriptPath(DIST));
@@ -1032,8 +1032,8 @@ function registerIpc() {
       const opts: Electron.MessageBoxOptions = {
         type: 'warning',
         title: 'Wren approval',
-        message: `${a.agentName} wants to: ${a.title}`,
-        detail: `${a.reason ? `This ${a.reason}.\n\n` : ''}${approvalText(a.args, 800)}`,
+        message: `${a.agentName} wants to: ${visible(a.title)}`,
+        detail: `${a.reason ? `This ${visible(a.reason)}.\n\n` : ''}${approvalText(a.args, 800)}`,
         buttons: ['Deny', 'Approve'],
         defaultId: 0,
         cancelId: 0,

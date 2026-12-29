@@ -17,6 +17,10 @@ describe('an approval as a notification', () => {
     expect(shell('ls\nrm -rf ~').whole).toBe(false);
     expect(shell('ls \u202Ehs.x').whole).toBe(false);
     expect(shell('ls\u200B').whole).toBe(false);
+    // A wide gap pushes the rest out of sight.
+    expect(shell(`ls${' '.repeat(60)}; rm x`).whole).toBe(false);
+    // A value that merely occurs in the command doesn't count as said.
+    expect(shell('true && ls', { args: { command: 'true && ls', background: true } }).body).toBe('Run `true && ls` · background: true');
     // An argument that isn't in the title is said, and one that can't be said in a line means opening Wren.
     const mail = approvalNotice({ tool: 'mcp_mail.send', title: 'Send an email', risk: 'high', args: { to: ['a@b.c', 'd@e.f'] } });
     expect(mail).toEqual({ body: 'Send an email', whole: false });

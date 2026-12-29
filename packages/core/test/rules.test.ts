@@ -13,6 +13,9 @@ describe('approvalRule ("Always allow")', () => {
     expect(a?.label).toBe('Run `npm test`');
     expect(b?.label).toBe('Run `npm test` in /w/app');
     expect(approvalRule('computer.shell', { command: 'npm test && rm -rf build' }, 'medium')?.key).not.toBe(a?.key);
+    // What tries to stay out of sight is written out in the question, not just on the card.
+    expect(approvalRule('computer.shell', { command: `git status${'\u00a0'.repeat(400)};rm -rf ~/Documents` }, 'medium')?.label).toBe('Run `git status ⟨400 spaces⟩ ;rm -rf ~/Documents`');
+    expect(approvalRule('computer.edit_file', { path: '/w/a\u202Efdp.sh' }, 'medium')?.label).toBe('Edit /w/a⟨U+202E⟩fdp.sh');
     // A line that holds several lines can't be said in one label.
     expect(approvalRule('computer.shell', { command: 'echo a\nrm x' }, 'medium')).toBeNull();
     expect(approvalRule('computer.shell', { command: '' }, 'medium')).toBeNull();

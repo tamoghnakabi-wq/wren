@@ -20,6 +20,8 @@ export interface ApprovalRule {
 const MAX_KEY_BYTES = 2000;
 const utf8Len = (s: string) => new TextEncoder().encode(s).length;
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+/** For a rule's name: a disguised part is written out before anything is cut, so the cut can't hide that it is there. */
+const shown = (s: string, n: number) => clip(visible(s), n);
 const text = (v: unknown) => (typeof v === 'string' ? v : '');
 
 /** A web address's host, if it is plain http(s); else nothing. */
@@ -173,20 +175,20 @@ export function approvalRule(tool: string, args: Record<string, unknown>, risk: 
       const cwd = text(args.cwd).trim();
       if (/[\r\n]/.test(cwd)) return null;
       // A newline separates them: a command or folder holding one is never remembered (above).
-      return out(`shell:${cwd}\n${command}`, `Run \`${clip(command, 160)}\`${cwd ? ` in ${clip(cwd, 80)}` : ''}`);
+      return out(`shell:${cwd}\n${command}`, `Run \`${shown(command, 160)}\`${cwd ? ` in ${shown(cwd, 80)}` : ''}`);
     }
     case 'computer.write_file':
     case 'computer.edit_file': {
       const path = text(args.path).trim();
       if (!path) return null;
-      return out(`file:${tool}:${path}`, `${tool === 'computer.write_file' ? 'Write' : 'Edit'} ${clip(path, 200)}`);
+      return out(`file:${tool}:${path}`, `${tool === 'computer.write_file' ? 'Write' : 'Edit'} ${shown(path, 200)}`);
     }
     case 'computer.open': {
       const target = text(args.target).trim();
       if (!target) return null;
       const isUrl = /^https?:\/\//i.test(target);
       const reveal = !isUrl && args.reveal === true;
-      return out(reveal ? `reveal:${target}` : `open:${target}`, `${reveal ? 'Show' : 'Open'} ${clip(target, 200)}`);
+      return out(reveal ? `reveal:${target}` : `open:${target}`, `${reveal ? 'Show' : 'Open'} ${shown(target, 200)}`);
     }
     case 'web.fetch': {
       const h = webHost(text(args.url));

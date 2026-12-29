@@ -12,6 +12,7 @@ import {
   waitForRetry,
   ScriptedModel,
   toolCatalog,
+  visible,
   type AgentTools,
   type ApprovalRequest,
   type AskableAgent,
@@ -656,8 +657,8 @@ export class DeviceRunner {
       .showMessageBox({
         type: 'warning',
         title: 'Wren approval',
-        message: `${c.agent.name} wants to: ${req.title}`,
-        detail: `${req.reason ? `This ${req.reason}.\n\n` : ''}${approvalText(req.args, 800)}`,
+        message: `${c.agent.name} wants to: ${visible(req.title)}`,
+        detail: `${req.reason ? `This ${visible(req.reason)}.\n\n` : ''}${approvalText(req.args, 800)}`,
         buttons: ['Deny', 'Approve'],
         defaultId: 0,
         cancelId: 0,
