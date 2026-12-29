@@ -418,8 +418,8 @@ export function SidebarContent({ collapsible = false }: { collapsible?: boolean 
   const rail = usePaneCollapsed('sidebar') && collapsible;
   const settingsOpen = useSettingsAt() !== null;
   const isOn = (n: (typeof NAV)[number]) => (n.exact ? pathname === n.href : pathname.startsWith(n.href));
-  // Open while the page you're on is one of them.
-  const more = useMore() || NAV.some((n) => n.more && isOn(n));
+  // Only as the user left it: held open by the page you're on, "Less" did nothing there. That page keeps its own row.
+  const more = useMore();
   const [menu, setMenu] = useState<{ row: ChatRow; at: { x: number; y: number } } | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
 
@@ -475,7 +475,7 @@ export function SidebarContent({ collapsible = false }: { collapsible?: boolean 
               prefetch
               aria-current={isOn(n) ? 'page' : undefined}
               data-tip={n.label}
-              className={cx('glass-row relative h-[33px] gap-3 px-2.5 text-[13.5px] rail:mx-auto rail:h-9 rail:w-9 rail:justify-center rail:px-0 rail:[@media(max-height:760px)]:h-7', n.more && !more && 'hidden rail:flex')}
+              className={cx('glass-row relative h-[33px] gap-3 px-2.5 text-[13.5px] rail:mx-auto rail:h-9 rail:w-9 rail:justify-center rail:px-0 rail:[@media(max-height:760px)]:h-7', n.more && !more && !isOn(n) && 'hidden rail:flex')}
             >
               <n.icon className="h-4 w-4 shrink-0" aria-hidden />
               <span className="flex-1 rail:sr-only">{n.label}</span>
