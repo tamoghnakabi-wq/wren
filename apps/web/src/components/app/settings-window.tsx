@@ -4,7 +4,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { X } from 'lucide-react';
 import { lazy, Suspense, useEffect, useRef, useState, type ComponentType, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { onAuthReset } from '@/lib/client/live';
-import { backToOpener, closeSettings, openSettings, showSettingsPart, useSettingsAt } from '@/lib/client/settings-window';
+import { backToOpener, closeSettings, openSettings, showSettingsPart, takeSettingsPage, useSettingsAt } from '@/lib/client/settings-window';
 import { roomForWindows, useChatWindows, useRoomFor, WINDOWS_FROM } from '@/lib/client/windows';
 import { Button, Skeleton } from '../ui';
 
@@ -151,8 +151,16 @@ export function pageUnder(): string {
 /** Links to Settings open its window, wherever they are; a window made too narrow for it shows it as a page instead. */
 export function useSettingsWindow() {
   const router = useRouter();
+  const pathname = usePathname();
+  const wide = useRoomFor(WINDOWS_FROM);
   const at = useSettingsAt();
-  useEffect(() => onAuthReset(closeSettings), []);
+  useEffect(() => onAuthReset(() => {
+    under = null;
+    closeSettings();
+  }), []);
+  useEffect(() => {
+    if (pathname !== '/app/settings') under = null;
+  }, [pathname]);
   useEffect(() => {
     const link = (e: Event) => (e.target instanceof Element ? e.target.closest<HTMLAnchorElement>('a[href^="/app/settings"]') : null);
     const click = (e: MouseEvent) => {
@@ -174,16 +182,12 @@ export function useSettingsWindow() {
     };
   }, []);
   useEffect(() => {
-    if (at === null) return;
-    const mq = matchMedia(`(min-width: ${WINDOWS_FROM}px)`);
-    const on = () => {
-      if (mq.matches) return;
-      under = window.location.pathname + window.location.search;
-      closeSettings();
-      router.push(`/app/settings${at}`);
-    };
-    mq.addEventListener('change', on);
-    return () => mq.removeEventListener('change', on);
-  }, [at, router]);
-  return at !== null;
+    if (at === null || wide) return;
+    const to = takeSettingsPage();
+    if (!to) return;
+    under = window.location.pathname + window.location.search + window.location.hash;
+    router.push(to);
+  }, [at, wide, router]);
+  // Never make the page inert unless the dialog can actually be drawn over it.
+  return wide && at !== null;
 }

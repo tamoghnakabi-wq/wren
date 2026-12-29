@@ -20,6 +20,7 @@ const KEY = 'sb_publishable_ACJWlzQHlZjBrEguHvfOxg_3BJgxAaH';
 const WEB = 'http://localhost:5310';
 const MAILPIT = 'http://127.0.0.1:54324';
 const shots = process.argv[2];
+const security = '/app/settings?tab=security';
 
 const results = [];
 const check = (name, ok, extra = '') => {
@@ -87,22 +88,22 @@ try {
   await A.c.auth.mfa.challengeAndVerify({ factorId: en.data.id, code: await freshCode(totp) });
   const codes = (await A.c.auth.mfa.recoveryCodes.generate()).data.codes;
   let page = await fresh();
-  await login(page, A, '/app/settings');
+  await login(page, A, security);
   await page.waitForURL(/\/auth\/mfa/);
-  check('sign-in: an authenticator account lands on the two-step page', page.url().includes('next=%2Fapp%2Fsettings'));
+  check('sign-in: an authenticator account lands on the two-step page', new URL(page.url()).searchParams.get('next') === security);
   check('two-step page: no serious accessibility problems', (await a11y(page)).length === 0);
   if (shots) await page.screenshot({ path: `${shots}/mfa-totp.png` });
   await page.goto(`${WEB}/app`); // typing an app URL doesn't skip it
   await page.waitForURL(/\/auth\/mfa/);
   check('the app itself redirects back to the two-step page', true);
-  await page.goto(`${WEB}/auth/mfa?next=${encodeURIComponent('/app/settings')}`);
+  await page.goto(`${WEB}/auth/mfa?next=${encodeURIComponent(security)}`);
   await page.getByLabel('Code from your authenticator app').fill('000000');
   await page.getByRole('button', { name: 'Continue' }).click();
   check('a wrong code shows an error', await seen(page.getByRole('alert').filter({ hasText: 'isn’t right' })));
   await page.getByLabel('Code from your authenticator app').fill(await freshCode(totp));
   await page.getByRole('button', { name: 'Continue' }).click();
   await page.waitForURL(/\/app\/settings/, { timeout: 15000 });
-  check('the right code continues to the page that was asked for', page.url().endsWith('/app/settings'));
+  check('the right code continues to the page that was asked for', page.url().endsWith(security));
   await page.getByText('Recovery codes').first().waitFor();
   check('settings show the authenticator and 10 recovery codes left', await seen(page.getByText('10 of 10 left')));
   if (shots) await page.screenshot({ path: `${shots}/security-on.png`, fullPage: true });
@@ -135,7 +136,7 @@ try {
   await page.getByRole('button', { name: 'Continue' }).click();
   await page.waitForURL(/\/app(\/)?$/, { timeout: 15000 });
   check('sign-in with a recovery code works', true);
-  await page.goto(`${WEB}/app/settings`);
+  await page.goto(`${WEB}${security}`);
   check('…and spends that code (9 left)', await seen(page.getByText('9 of 10 left')));
   await page.context().close();
 
@@ -161,7 +162,7 @@ try {
   page = await fresh();
   await login(page, S);
   await page.waitForURL(/\/app/);
-  await page.goto(`${WEB}/app/settings`);
+  await page.goto(`${WEB}${security}`);
   const t0 = Date.now() - 1000;
   await page.getByRole('button', { name: 'Set up an authenticator app' }).click();
   await page.getByRole('dialog', { name: 'Confirm it’s you' }).waitFor();
@@ -195,7 +196,7 @@ try {
   page = await fresh();
   await login(page, E);
   await page.waitForURL(/\/app/);
-  await page.goto(`${WEB}/app/settings`);
+  await page.goto(`${WEB}${security}`);
   const t1 = Date.now() - 1000;
   await page.getByRole('button', { name: 'Turn on email codes' }).click();
   await page.getByLabel('Code from the email').fill(await emailCode(E.email, t1));
@@ -224,7 +225,7 @@ try {
   E.password = `${E.password}-new`;
 
   // --- an authenticator added while email codes can't be turned off: email codes stay visible (W-95)
-  await page.goto(`${WEB}/app/settings`);
+  await page.goto(`${WEB}${security}`);
   await page.route('**/api/mfa/email', (r) => (r.request().method() === 'DELETE' ? r.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"down","code":"internal"}' }) : r.continue()));
   await page.getByRole('button', { name: 'Set up an authenticator app' }).click();
   const enrollE = page.getByRole('dialog', { name: 'Set up an authenticator app' });
@@ -239,9 +240,11 @@ try {
   if (shots) await page.screenshot({ path: `${shots}/security-email-still-on.png`, fullPage: true });
   await page.unroute('**/api/mfa/email');
   await page.getByRole('button', { name: 'Turn off email codes' }).click();
-  await page.getByRole('dialog', { name: 'Turn off email codes?' }).getByRole('button', { name: 'Turn off' }).click();
+  const turnOff = page.getByRole('dialog', { name: 'Turn off email codes?' });
+  check('turning off email codes explains that the authenticator still applies', await seen(turnOff.getByText(/from your authenticator app instead/)));
+  await turnOff.getByRole('button', { name: 'Turn off' }).click();
   await page.getByRole('dialog', { name: 'Turn off email codes?' }).waitFor({ state: 'hidden' }).catch(() => {});
-  check('email-off failure: turning them off afterwards works', await seen(page.getByText('Email codes turned off.')) && psql(`select count(*) from public.mfa_email e join auth.users u on u.id = e.user_id where u.email = '${E.email}'`) === '0');
+  check('email-off failure: turning them off afterwards works', await seen(page.getByText('Email codes turned off', { exact: true })) && psql(`select count(*) from public.mfa_email e join auth.users u on u.id = e.user_id where u.email = '${E.email}'`) === '0');
   await page.context().close();
 
   // --- a session revoked on the server: the app sends the browser to sign in (W-89)
@@ -250,7 +253,7 @@ try {
   await login(page, R);
   await page.waitForURL(/\/app/);
   psql(`delete from auth.sessions where user_id = (select id from auth.users where email = '${R.email}')`);
-  await page.goto(`${WEB}/app/settings`);
+  await page.goto(`${WEB}${security}`);
   await page.waitForURL(/\/login/, { timeout: 15000 }).catch(() => {});
   check('revoked session: opening the app leads to sign-in (no redirect loop)', new URL(page.url()).pathname === '/login', page.url());
   await page.context().close();
@@ -260,7 +263,7 @@ try {
   page = await fresh();
   await login(page, D);
   await page.waitForURL(/\/app/);
-  await page.goto(`${WEB}/app/settings`);
+  await page.goto(`${WEB}${security}`);
   await page.getByRole('button', { name: 'Delete', exact: true }).click();
   await page.getByLabel(/Type DELETE/i).fill('DELETE');
   const t3 = Date.now() - 1000;

@@ -9,6 +9,7 @@ import { supabase } from '@/lib/client/supabase';
 import { desktop, type DesktopStatus } from '@/lib/client/desktop';
 import { safeNext } from '@/lib/next-path';
 import type { Agent, Approval, Device, Notification, Profile, Session } from '@/lib/client/types';
+import { watchAccount } from './sign-out';
 
 interface AppState {
   userId: string;
@@ -36,6 +37,17 @@ interface AppState {
 }
 
 const Ctx = createContext<AppState | null>(null);
+
+function setInboxBadge(count: number) {
+  const d = desktop();
+  if (d?.setBadge) {
+    void d.setBadge(count).catch(() => {});
+    return;
+  }
+  const nav = navigator as Navigator & { setAppBadge?: (n?: number) => Promise<void>; clearAppBadge?: () => Promise<void> };
+  if (count > 0) void nav.setAppBadge?.(count).catch(() => {});
+  else void nav.clearAppBadge?.().catch(() => {});
+}
 
 /** What an approval asks for, as its notification says it: null when it can't be answered from there. */
 async function askedFor(id: string): Promise<{ id: string; body: string; whole: boolean } | null> {
@@ -147,16 +159,8 @@ export function AppProvider({ userId, email, start, children }: { userId: string
 
   // Sync unread inbox count (approvals + unread notifications) to Dock/taskbar badge and PWA app badge.
   const inboxCount = approvals.rows.length + notifications.rows.filter((n) => !n.read_at).length;
-  useEffect(() => {
-    const d = desktop();
-    if (d?.setBadge) {
-      void d.setBadge(inboxCount);
-      return;
-    }
-    const nav = navigator as Navigator & { setAppBadge?: (n?: number) => Promise<void>; clearAppBadge?: () => Promise<void> };
-    if (inboxCount > 0) void nav.setAppBadge?.(inboxCount).catch(() => {});
-    else void nav.clearAppBadge?.().catch(() => {});
-  }, [inboxCount]);
+  useEffect(() => setInboxBadge(inboxCount), [inboxCount]);
+  useEffect(() => watchAccount(userId, () => setInboxBadge(0)), [userId]);
 
   const value = useMemo<AppState>(
     () => ({

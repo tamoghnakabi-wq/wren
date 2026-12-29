@@ -23,6 +23,7 @@ interface Factor {
 async function loadSecurity() {
   const sb = supabase();
   const [info, f] = await Promise.all([mfaInfo(), sb.auth.mfa.listFactors()]);
+  if (!info || f.error) throw new Error('Couldn’t load your sign-in settings.');
   const factors = ((f.data?.totp ?? []) as (Factor & { status: string })[]).filter((x) => x.status === 'verified');
   let codesLeft: { remaining: number; total: number } | null = null;
   if (info?.recoveryCodes) {
@@ -46,7 +47,11 @@ export function SecuritySettings({ section: Section, row: Row }: { section: Reac
   const [busy, setBusy] = useState<string | null>(null);
 
   const [nonce, setNonce] = useState(0);
-  const reload = useCallback(() => setNonce((n) => n + 1), []);
+  const [failed, setFailed] = useState(false);
+  const reload = useCallback(() => {
+    setFailed(false);
+    setNonce((n) => n + 1);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -55,11 +60,24 @@ export function SecuritySettings({ section: Section, row: Row }: { section: Reac
       setInfo(r.info);
       setFactors(r.factors);
       setCodesLeft(r.codesLeft);
+    }).catch(() => {
+      if (!cancelled) {
+        setInfo(null);
+        setFailed(true);
+      }
     });
     return () => {
       cancelled = true;
     };
   }, [nonce]);
+
+  if (failed) {
+    return (
+      <Section title="Security" subtitle="Couldn’t load your sign-in settings.">
+        <Button size="sm" variant="secondary" onClick={reload}>Try again</Button>
+      </Section>
+    );
+  }
 
   if (!info) {
     return (
@@ -88,7 +106,9 @@ export function SecuritySettings({ section: Section, row: Row }: { section: Reac
     const last = (fresh?.factors ?? factors).filter((x) => x.id !== f.id).length === 0;
     const ok = await confirm({
       title: 'Remove this authenticator app?',
-      body: last ? 'Signing in will only need your password again, and your recovery codes stop working.' : 'You can still sign in with your other authenticator app.',
+      body: (fresh?.info.email ?? info?.email)
+        ? `Signing in will still need a code sent by email.${last ? ' Your recovery codes will stop working.' : ''}`
+        : last ? 'Signing in will only need your password again, and your recovery codes stop working.' : 'You can still sign in with your other authenticator app.',
       confirmLabel: 'Remove',
       danger: true,
     });
@@ -145,7 +165,9 @@ export function SecuritySettings({ section: Section, row: Row }: { section: Reac
   }
 
   async function turnOffEmail() {
-    const ok = await confirm({ title: 'Turn off email codes?', body: 'Signing in will only need your password.', confirmLabel: 'Turn off', danger: true });
+    const body = hasApp ? 'Signing in will ask for a code from your authenticator app instead.'
+      : info?.recoveryCodes ? 'Signing in will ask for a recovery code instead.' : 'Signing in will only need your password.';
+    const ok = await confirm({ title: 'Turn off email codes?', body, confirmLabel: 'Turn off', danger: true });
     if (!ok) return;
     setBusy('email');
     try {
