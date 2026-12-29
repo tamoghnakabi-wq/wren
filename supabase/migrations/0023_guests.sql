@@ -10,6 +10,9 @@
 --  - An account takes an address, a guest only a press, so what guests may store is counted (`guest_usage`) and limited
 --    here, whichever way it gets in: one of them can't fill the database everybody shares.
 
+-- It takes a short lock on every table with someone's rows. If one is busy it gives up as a whole: run it again.
+set lock_timeout = '5s';
+
 drop function if exists public.wren_mfa_state(uuid, uuid);
 create function public.wren_mfa_state(p_user uuid, p_session uuid)
 returns table (factors int, totp int, recovery_codes boolean, email boolean, email_verified_at timestamptz, user_email text, session_alive boolean, guest boolean)
@@ -93,8 +96,8 @@ drop function if exists public.wren_delete_idle_guests(int);
 
 -- ------------------------------------------------------------------ what guests store
 --
--- One row per guest, none for an account: having one is what makes the limits below apply. Kept by triggers on every
--- table with someone's rows in it, so no way of writing goes round it.
+-- One row per guest, none for an account: having one is what makes the limits below apply. Two triggers on every table
+-- with someone's rows in it refuse and count, so no way of writing goes round it.
 
 create table if not exists public.guest_usage (
   user_id uuid primary key references auth.users(id) on delete cascade,
@@ -139,87 +142,157 @@ revoke all on function public.wren_sync_user_email() from public, anon, authenti
 
 insert into public.guest_usage (user_id) select p.id from public.profiles p where coalesce(p.email, '') = '' on conflict (user_id) do nothing;
 
--- The limits. A guest gets at most a quarter of what the others left, so the room for guests shrinks as it fills up
--- instead of running out for whoever comes last. The messages are shown to the person as they are (lib/http.ts).
-create or replace function public.wren_count_guest() returns trigger
-language plpgsql security definer set search_path = '' as $$
+-- Why something more can't be written for a guest now, or null (also for everyone with an account). A guest gets at most
+-- a quarter of what the others left, so the room for guests shrinks as it fills up instead of running out for whoever
+-- comes last. The words are shown to the person as they are (lib/http.ts).
+create or replace function public.wren_guest_refusal(p_user uuid, p_size bigint default 0, p_task boolean default false)
+returns text
+language plpgsql stable security definer set search_path = '' as $$
 declare
   mb constant bigint := 1024 * 1024;
   keep_each constant bigint := 25 * mb;    keep_all constant bigint := 200 * mb;
   write_each constant bigint := 75 * mb;   write_all constant bigint := 300 * mb;
   tasks_each constant int := 300;
-  who uuid;
-  size bigint := pg_column_size(new) + 200; -- its share of the indexes with it
-  grew bigint := size;
-  starts int := case when tg_table_name = 'runs' and tg_op = 'INSERT' then 1 else 0 end;
-  slack bigint := 0;
   mine public.guest_usage;
   kept bigint;
   wrote bigint;
 begin
-  if tg_table_name = 'profiles' then who := new.id;
-  elsif tg_table_name = 'artifact_texts' then select a.user_id into who from public.artifacts a where a.id = new.artifact_id;
-  else who := new.user_id; end if;
-  if tg_op = 'UPDATE' then
-    grew := pg_column_size(new) - pg_column_size(old);
-    if grew = 0 and size < 2000 then return null; end if; -- a time or a status: a computer checking in, say
+  select * into mine from public.guest_usage where user_id = p_user;
+  if not found then return null; end if;
+  if mine.day <> current_date then
+    mine.written := 0;
+    mine.tasks := 0;
   end if;
+  if p_task and mine.tasks >= tasks_each then
+    return format('You can start up to %s tasks a day without an account. Carry on tomorrow, or create an account in Settings.', tasks_each);
+  end if;
+  if mine.bytes + p_size > keep_each then
+    return format('Without an account, Wren keeps up to %s MB of tasks. Delete some you don’t need, or create an account in Settings to carry on.', keep_each / mb);
+  end if;
+  select coalesce(sum(g.bytes), 0), coalesce(sum(g.written) filter (where g.day = current_date), 0) into kept, wrote
+    from public.guest_usage g where g.user_id <> p_user;
+  if mine.bytes + p_size > greatest(0, keep_all - kept) / 4 then
+    return 'There’s no room for more without an account just now. Create an account in Settings to carry on.';
+  end if;
+  if mine.written + p_size > least(write_each, greatest(0, write_all - wrote) / 4) then
+    return 'That’s as much as Wren saves in a day without an account. Carry on tomorrow, or create an account in Settings.';
+  end if;
+  return null;
+end $$;
+revoke all on function public.wren_guest_refusal(uuid, bigint, boolean) from public, anon, authenticated;
+grant execute on function public.wren_guest_refusal(uuid, bigint, boolean) to wren_api;
 
+-- The words read from a file say whose they are, so they are counted and given back like everything else.
+alter table public.artifact_texts add column if not exists user_id uuid;
+update public.artifact_texts t set user_id = a.user_id from public.artifacts a where a.id = t.artifact_id and t.user_id is null;
+
+-- Refuses a row there is no room for, before it is written: one refused afterwards would have taken its space already.
+--
+-- What ends, stops, unlinks or switches off something always goes through, however full it is: otherwise a task could
+-- never end, its computer would start it again and again, and jobs that work for everybody would stop at it. So a change
+-- is refused only for something long it writes anew, never on a run, and the lines a task ends with are let in (the
+-- server asks wren_guest_refusal itself before it takes such lines from a computer).
+create or replace function public.wren_limit_guest() returns trigger
+language plpgsql security definer set search_path = '' as $$
+declare
+  who uuid;
+  size bigint;
+  why text;
+begin
+  if tg_table_name = 'profiles' then who := new.id;
+  else
+    if tg_table_name = 'artifact_texts' and new.user_id is null then
+      select a.user_id into new.user_id from public.artifacts a where a.id = new.artifact_id;
+    end if;
+    who := new.user_id;
+  end if;
+  perform 1 from public.guest_usage g where g.user_id = who;
+  if not found then return new; end if; -- an account
+
+  if tg_op = 'UPDATE' then
+    if tg_table_name in ('runs', 'digests') then return new; end if;
+    why := public.wren_guest_refusal(who);
+    if why is null then return new; end if;
+    perform 1 from jsonb_each(to_jsonb(new)) n where length(n.value::text) > 1000 and n.value is distinct from to_jsonb(old) -> n.key;
+    if not found then return new; end if;
+  else
+    size := pg_column_size(new) + 200; -- its share of the indexes with it
+    if size < 16384 then
+      if tg_table_name in ('notifications', 'usage_records', 'digests') then return new; end if;
+      if tg_table_name = 'events' then
+        if new.type = 'status' then return new; end if;
+      end if;
+    end if;
+    why := public.wren_guest_refusal(who, size, tg_table_name = 'runs');
+    if why is null then return new; end if;
+  end if;
+  raise exception using errcode = 'WRG01', message = why;
+end $$;
+
+-- Counts what was written and what is gone. Deferred to the end of the transaction, so the guest's row is always the
+-- last one locked: counting can't make two tasks wait for each other. It never refuses anything.
+create or replace function public.wren_count_guest() returns trigger
+language plpgsql security definer set search_path = '' as $$
+declare
+  who uuid;
+  size bigint := 0;
+  grew bigint;
+begin
+  if tg_table_name = 'profiles' then who := case when tg_op = 'DELETE' then old.id else new.id end;
+  else who := case when tg_op = 'DELETE' then old.user_id else new.user_id end; end if;
+  perform 1 from public.guest_usage g where g.user_id = who;
+  if not found then return null; end if; -- an account
+
+  if tg_op = 'DELETE' then
+    grew := -(pg_column_size(old) + 200);
+  else
+    size := pg_column_size(new) + 200;
+    grew := size;
+    if tg_op = 'UPDATE' then
+      grew := pg_column_size(new) - pg_column_size(old);
+      if grew = 0 and size < 2000 then return null; end if; -- a time or a status: a computer checking in, say
+    end if;
+  end if;
   update public.guest_usage g set
     bytes = greatest(0, g.bytes + grew),
     written = case when g.day = current_date then g.written else 0 end + size,
-    tasks = case when g.day = current_date then g.tasks else 0 end + starts,
+    tasks = case when g.day = current_date then g.tasks else 0 end + case when tg_table_name = 'runs' and tg_op = 'INSERT' then 1 else 0 end,
     day = current_date
-  where g.user_id = who returning * into mine;
-  if not found then return null; end if; -- an account
-
-  if starts > 0 and mine.tasks > tasks_each then
-    raise exception using errcode = 'WRG01', message = format('You can start up to %s tasks a day without an account. Carry on tomorrow, or create an account in Settings.', tasks_each);
-  end if;
-  select coalesce(sum(g.bytes), 0), coalesce(sum(g.written) filter (where g.day = current_date), 0) into kept, wrote
-    from public.guest_usage g where g.user_id <> who;
-  -- Over a limit, small changes still go through for a while: a task can end and say why, and things can be put away.
-  if starts = 0 and (size < 4096 or (tg_table_name = 'runs' and tg_op = 'UPDATE')) then slack := mb; end if;
-  if grew > 0 and mine.bytes > keep_each + slack then
-    raise exception using errcode = 'WRG01', message = format('Without an account, Wren keeps up to %s MB of tasks. Delete some you don’t need, or create an account in Settings to carry on.', keep_each / mb);
-  elsif grew > 0 and mine.bytes > greatest(0, keep_all - kept) / 4 + slack then
-    raise exception using errcode = 'WRG01', message = 'There’s no room for more without an account just now. Create an account in Settings to carry on.';
-  elsif mine.written > least(write_each, greatest(0, write_all - wrote) / 4) + slack then
-    raise exception using errcode = 'WRG01', message = 'That’s as much as Wren saves in a day without an account. Carry on tomorrow, or create an account in Settings.';
-  end if;
+  where g.user_id = who;
   return null;
 end $$;
-
--- Deleting gives the room back: once per statement, so a long task doesn't take an update per step.
-create or replace function public.wren_uncount_guest() returns trigger
-language plpgsql security definer set search_path = '' as $$
-begin
-  update public.guest_usage g set bytes = greatest(0, g.bytes - d.size)
-  from (select o.user_id, sum(pg_column_size(o) + 200) as size from gone o group by o.user_id) d
-  where g.user_id = d.user_id;
-  return null;
-end $$;
+revoke all on function public.wren_limit_guest() from public, anon, authenticated;
 revoke all on function public.wren_count_guest() from public, anon, authenticated;
-revoke all on function public.wren_uncount_guest() from public, anon, authenticated;
 
 do $$
 declare
   t text;
 begin
   for t in
-    select c.table_name from information_schema.columns c join information_schema.tables b using (table_schema, table_name)
-    where c.table_schema = 'public' and b.table_type = 'BASE TABLE' and c.column_name = 'user_id' and c.table_name <> 'guest_usage'
+    select b.table_name from information_schema.tables b
+    where b.table_schema = 'public' and b.table_type = 'BASE TABLE' and b.table_name <> 'guest_usage'
+      and (b.table_name = 'profiles' or exists (select 1 from information_schema.columns c
+        where c.table_schema = 'public' and c.table_name = b.table_name and c.column_name = 'user_id'))
   loop
+    execute format('drop trigger if exists wren_limit_guest on public.%I', t);
+    execute format('create trigger wren_limit_guest before insert or update on public.%I for each row execute function public.wren_limit_guest()', t);
     execute format('drop trigger if exists wren_count_guest on public.%I', t);
-    execute format('create trigger wren_count_guest after insert or update on public.%I for each row execute function public.wren_count_guest()', t);
-    execute format('drop trigger if exists wren_uncount_guest on public.%I', t);
-    execute format('create trigger wren_uncount_guest after delete on public.%I referencing old table as gone for each statement execute function public.wren_uncount_guest()', t);
-  end loop;
-  foreach t in array array['profiles', 'artifact_texts'] loop
-    execute format('drop trigger if exists wren_count_guest on public.%I', t);
-    execute format('create trigger wren_count_guest after insert or update on public.%I for each row execute function public.wren_count_guest()', t);
+    execute format('create constraint trigger wren_count_guest after insert or update or delete on public.%I deferrable initially deferred for each row execute function public.wren_count_guest()', t);
   end loop;
 end $$;
+
+-- What the sign-in service itself keeps about a person can be written with nothing but their session, so it stays small.
+create or replace function public.wren_limit_user_meta() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  if length(new.raw_user_meta_data::text) > 16384 then
+    raise exception using errcode = 'check_violation', message = 'Too much user metadata.';
+  end if;
+  return new;
+end $$;
+revoke all on function public.wren_limit_user_meta() from public, anon, authenticated;
+drop trigger if exists wren_limit_user_meta on auth.users;
+create trigger wren_limit_user_meta before insert or update of raw_user_meta_data on auth.users for each row execute function public.wren_limit_user_meta();
 
 -- Erasing everything (0002): the count goes first, so the triggers above have nothing to keep.
 create or replace function public.wren_delete_account(p_user uuid) returns void
@@ -231,3 +304,5 @@ end $$;
 
 -- A stored file that is still on its way has a size too (lib/blob.ts), so several at once can't pass a guest's room.
 alter table public.external_cleanups add column if not exists size bigint;
+
+reset lock_timeout;

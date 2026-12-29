@@ -86,6 +86,8 @@ describe('a link opened where someone uses Wren without an account', () => {
     // Saying it keeps the session doesn't make it so.
     expect((await open('token_hash=xyz&type=magiclink&keep=1')).path).toBe('/auth/leave');
     expect((await open('code=abc&token_hash=xyz&type=magiclink&keep=1')).path).toBe('/auth/leave');
+    // Nor does saying there was an error, or leaving something out.
+    for (const q of ['token_hash=xyz&type=signup&error_description=', 'token_hash=xyz&type=signup&error_description=x', 'code=abc&error_description=', 'token_hash=xyz', 'code=&token_hash=xyz&type=magiclink&keep=1']) expect((await open(q)).path).toBe('/auth/leave');
     expect(exchanged).not.toHaveBeenCalled();
   });
 

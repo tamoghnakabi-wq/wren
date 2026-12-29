@@ -15,9 +15,15 @@ export const POST = route(async (req) => {
   const { password } = await body(req, z.object({ password: z.string().min(8).max(200) }));
   const token = await accessToken(req);
   if (!token) throw new HttpError(401, 'Sign in required.', 'unauthenticated');
-  await changePassword(user, token, password, s.facts.email);
   // Signed in with a reset link from the address's mail, not with the password or as the guest this account was.
   const byLink = !!user.amr?.length && !user.amr.some((m) => ['password', 'anonymous', 'email_change'].includes(m.method));
+  try {
+    await changePassword(user, token, password, s.facts.email);
+  } catch (e) {
+    // The new password may have gone through before, and only what comes after it failed: that is made up for here.
+    if (byLink && e instanceof HttpError && e.code === 'same_password') await endGuestsAccess(user.id);
+    throw e;
+  }
   return json({ ok: true, ...(byLink ? await endGuestsAccess(user.id) : { unlinked: 0, paused: 0 }) });
 });
 
@@ -30,6 +36,8 @@ async function endGuestsAccess(userId: string): Promise<{ unlinked: number; paus
   const sql = db();
   const [p] = await sql`select guest_until from public.profiles where id = ${userId}`;
   if (!p?.guest_until) return { unlinked: 0, paused: 0 };
+  // A computer that was allowed but hasn't fetched its sign-in yet: first these, so one fetching it right now is in the list below.
+  await sql`update public.device_pairings set expires_at = now() where user_id = ${userId} and delivered_at is null and expires_at > now()`;
   const links = await sql`update public.start_links set paused = true where user_id = ${userId} and not paused returning id`;
   const devices = await sql`select id from public.devices where user_id = ${userId} and revoked_at is null`;
   for (const d of devices) await revokeDevice(d.id);

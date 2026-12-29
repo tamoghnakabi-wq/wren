@@ -103,6 +103,18 @@ describe.skipIf(!local)('usage limits and search (database)', () => {
     expect(await runs.resumeLimitedRuns()).toBe(0);
   });
 
+  it('carries on for someone without an account who has no room left, too', async () => {
+    const t = await limited(Date.now() + HOUR);
+    await sql`update public.runs set wake_at = now() - interval '1 second' where id = ${t.runId}`;
+    await sql`insert into public.guest_usage (user_id, bytes, tasks) values (${userId}, ${30 * 1024 * 1024}, 900)`;
+    try {
+      expect(await runs.resumeLimitedRuns()).toBe(1);
+      expect(await run(t.runId)).toMatchObject({ status: 'queued', wake_at: null });
+    } finally {
+      await sql`delete from public.guest_usage where user_id = ${userId}`;
+    }
+  });
+
   it('stays paused after "Don’t resume", or when the setting was turned off meanwhile', async () => {
     const held = await limited(Date.now() + HOUR);
     await runs.holdRun(userId, held.runId);

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import postgres from 'postgres';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 // Using Wren without an account (migration 0023) against a real Postgres with Wren's migrations: what a guest may do,
 // what an account adds, and which profiles the clean-up takes. Runs only when WREN_TEST_DB names a local database.
@@ -33,6 +33,11 @@ describe.skipIf(!local)('without an account (database)', () => {
     sql = postgres(URL, { onnotice: () => {} });
     runs = await import('../src/lib/runs');
     guest = await import('../src/lib/guest');
+  });
+
+  // What one test used up isn't gone for the next one's guests (they share it).
+  afterEach(async () => {
+    await sql`update public.guest_usage set bytes = 0, written = 0, tasks = 0 where user_id = any(${made})`;
   });
 
   afterAll(async () => {
@@ -155,11 +160,86 @@ describe.skipIf(!local)('without an account (database)', () => {
     expect(await usage(a)).toBeUndefined();
   });
 
+  it('refuses before writing: what is refused takes no room in the database', async () => {
+    const { randomBytes } = await import('node:crypto');
+    const a = await person();
+    await device(a);
+    const run = await runs.startTask({ userId: a, agentId: await agent(a, 'desktop'), text: 'Hi' });
+    await sql`update public.guest_usage set bytes = ${25 * 1024 * 1024 + 1} where user_id = ${a}`;
+    const size = async () => Number((await sql`select pg_total_relation_size('public.events') as n`)[0].n);
+    const before = await size();
+    for (let i = 0; i < 20; i++)
+      await expect(sql`insert into public.events (user_id, session_id, run_id, type, status, data) values (${a}, ${run.sessionId}, ${run.runId}, 'tool', 'done', ${sql.json({ output: randomBytes(700_000).toString('base64') })})`).rejects.toMatchObject({ code: 'WRG01' });
+    expect((await size()) - before).toBeLessThan(200_000);
+  });
+
+  it('lets a guest with no room left end, stop, unlink and switch off everything', async () => {
+    const { revokeDevice, endOrphanedRuns } = await import('../src/lib/devices');
+    const long = 'x'.repeat(6000);
+    const id = await person();
+    const g = { id, mac: await device(id), agentId: await agent(id, 'desktop') };
+    await sql`update public.agents set instructions = ${long} where id = ${g.agentId}`;
+    const task = () => runs.startTask({ userId: id, agentId: g.agentId, text: long });
+    const [finishing, stopping, left] = [await task(), await task(), await task()];
+    const [sch] = await sql`insert into public.schedules (user_id, agent_id, name, prompt, cron, timezone, enabled) values (${g.id}, ${g.agentId}, 'S', ${long}, '0 9 * * *', 'UTC', true) returning id`;
+    const [ev] = await sql`insert into public.events (user_id, session_id, run_id, type, status, data) values (${g.id}, ${stopping.sessionId}, ${stopping.runId}, 'tool', 'awaiting_approval', ${sql.json({ args: { long } })}) returning id`;
+    const [ap] = await sql`insert into public.approvals (user_id, agent_id, session_id, run_id, event_id, tool, title, detail, risk, expires_at) values (${g.id}, ${g.agentId}, ${stopping.sessionId}, ${stopping.runId}, ${ev.id}, 't', 'T', ${sql.json({ long })}, 'low', now() - interval '1 minute') returning id`;
+    const lease = randomUUID();
+    await sql`update public.runs set status = 'running', lease_id = ${lease}, lease_until = now() + interval '2 minutes' where id = ${finishing.runId}`;
+
+    // Full in every way there is.
+    await sql`update public.guest_usage set bytes = ${30 * 1024 * 1024}, written = ${400 * 1024 * 1024}, tasks = 900, day = current_date where user_id = ${g.id}`;
+    const status = async (t: { runId: string }) => (await sql`select status from public.runs where id = ${t.runId}`)[0].status;
+    expect(await runs.finishRun(finishing.runId, { kind: 'completed', result: long, steps: 2 }, lease)).toBe('ended');
+    await sql`update public.approvals set status = 'expired' where id = ${ap.id}`;
+    expect(await runs.cancelRun(g.id, stopping.runId)).toBe(true);
+    await sql`update public.schedules set enabled = false, next_run_at = null where id = ${sch.id}`;
+    await revokeDevice(g.mac);
+    await endOrphanedRuns(g.mac);
+    expect([await status(finishing), await status(stopping), await status(left)]).toEqual(['completed', 'cancelled', 'cancelled']);
+    await sql`update public.agents set archived_at = now() where id = ${g.agentId}`;
+    // But nothing long is written anew.
+    await expect(sql`update public.schedules set prompt = ${'y'.repeat(6000)} where id = ${sch.id}`).rejects.toMatchObject({ code: 'WRG01' });
+    await expect(sql`update public.events set data = ${sql.json({ args: { long: long + 'more' } })} where id = ${ev.id}`).rejects.toMatchObject({ code: 'WRG01' });
+  });
+
+  it('gives back exactly what was counted, a file’s words too, when everything is deleted', async () => {
+    const a = await person();
+    const bytes = async () => Number((await sql`select bytes from public.guest_usage where user_id = ${a}`)[0].bytes);
+    const start = await bytes();
+    await device(a);
+    const run = await runs.startTask({ userId: a, agentId: await agent(a, 'desktop'), text: 'Hi' });
+    for (let i = 0; i < 3; i++) {
+      const [f] = await sql`insert into public.artifacts (user_id, session_id, name, size, blob_path) values (${a}, ${run.sessionId}, 'a.pdf', 10, ${`u/${a}/${randomUUID()}/a.pdf`}) returning id`;
+      await sql`insert into public.artifact_texts (artifact_id, text) values (${f.id}, ${'words '.repeat(50_000)})`;
+    }
+    expect(await bytes()).toBeGreaterThan(start + 5000);
+    for (const t of ['artifacts', 'sessions', 'agents', 'devices']) await sql`delete from ${sql('public.' + t)} where user_id = ${a}`;
+    expect(await bytes()).toBe(start);
+  });
+
+  it('counting makes no two of a guest’s tasks wait for each other', async () => {
+    const a = await person();
+    await device(a);
+    const id = await agent(a, 'desktop');
+    const run = await runs.startTask({ userId: a, agentId: id, text: 'Hi' });
+    const { DbRunStore } = await import('../src/lib/runner/store');
+    const store = new DbRunStore({ runId: run.runId, sessionId: run.sessionId, userId: a, agentId: id, agentName: 'Pip', source: 'claude-code' } as ConstructorParameters<typeof DbRunStore>[0]);
+    const all = await Promise.allSettled(Array.from({ length: 150 }, (_, i) => (i % 2 ? store.append('tool', { output: 'x'.repeat(500) }) : store.recordUsage({ inputTokens: 1, outputTokens: 1, cachedTokens: 0 }, 'm'))));
+    expect(all.filter((r) => r.status === 'rejected')).toEqual([]);
+  });
+
+  it('keeps what the sign-in service itself stores about a person small', async () => {
+    const a = await person();
+    await expect(sql`update auth.users set raw_user_meta_data = ${sql.json({ x: 'y'.repeat(20_000) })} where id = ${a}`).rejects.toThrow(/Too much user metadata/);
+    await expect(sql`update auth.users set raw_user_meta_data = ${sql.json({ name: 'Robin' })} where id = ${a}`).resolves.toBeTruthy();
+  });
+
   it('watches every table that keeps someone’s rows', async () => {
     const missing = await sql`
       select c.relname from pg_class c join pg_attribute a on a.attrelid = c.oid and a.attname = 'user_id' and not a.attisdropped
       where c.relnamespace = 'public'::regnamespace and c.relkind = 'r' and c.relname <> 'guest_usage'
-        and (select count(*) from pg_trigger t where t.tgrelid = c.oid and t.tgname in ('wren_count_guest', 'wren_uncount_guest')) <> 2`;
+        and (select count(*) from pg_trigger t where t.tgrelid = c.oid and (t.tgname = 'wren_limit_guest' or (t.tgname = 'wren_count_guest' and t.tginitdeferred))) <> 2`;
     // A new table with a user_id needs both triggers (the loop at the end of migration 0023).
     expect(missing.map((m) => m.relname)).toEqual([]);
   });

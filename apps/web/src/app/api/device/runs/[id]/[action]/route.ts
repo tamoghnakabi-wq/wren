@@ -23,7 +23,7 @@ const LEASE_SECONDS = 150;
 type Ctx = { params: Promise<{ id: string; action: string }> };
 
 async function loadRun(device: AuthDevice, runId: string) {
-  const [run] = await db()`select r.*, a.name as agent_name, a.tools as agent_tools from public.runs r join public.agents a on a.id = r.agent_id where r.id = ${runId} and r.device_id = ${device.id} and r.user_id = ${device.userId}`;
+  const [run] = await db()`select r.*, a.name as agent_name, a.tools as agent_tools, exists (select 1 from public.guest_usage g where g.user_id = r.user_id) as guest from public.runs r join public.agents a on a.id = r.agent_id where r.id = ${runId} and r.device_id = ${device.id} and r.user_id = ${device.userId}`;
   if (!run) throw new HttpError(404, 'Run not found for this device.', 'not_found');
   return run;
 }
@@ -39,12 +39,18 @@ const OutcomeSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('failed'), error: z.string().max(10_000), code: z.string().max(100).optional(), steps: z.number().int().min(0).max(10_000) }),
 ]);
 
-/** The most one step may be. What tools say is cut long before this (30,000 characters), so only something broken is bigger. */
-const STEP_CHARS = 2 * 1024 * 1024;
+/** The most one step of someone without an account may be. What tools say is cut long before this (30,000 characters). */
+const GUEST_STEP_CHARS = 1024 * 1024;
+/** What a computer may still say when its guest has no room left: how the task stands, and that it ended. */
+const NEEDS_NO_ROOM = ['events', 'control', 'approval-info', 'approval-state', 'decide', 'agent-answer', 'ask-cancel', 'secrets', 'secret-answer', 'finish'];
 
-async function readStep(req: Request): Promise<unknown> {
+async function readStep(req: Request, guest: { id: string; action: string } | null): Promise<unknown> {
   const text = await req.text().catch(() => '');
-  if (text.length > STEP_CHARS) throw new HttpError(413, 'That step is too big for Wren to keep.', 'too_large');
+  if (guest && !NEEDS_NO_ROOM.includes(guest.action)) {
+    if (text.length > GUEST_STEP_CHARS) throw new HttpError(413, 'That step is too big to keep without an account.', 'too_large');
+    const [r] = await db()`select public.wren_guest_refusal(${guest.id}, ${text.length}) as why`;
+    if (r.why) throw new HttpError(403, r.why, 'account_needed');
+  }
   try {
     return JSON.parse(text);
   } catch {
@@ -110,11 +116,19 @@ export const POST = route<Ctx>(async (req, ctx) => {
   const run = await loadRun(device, runId);
   const sql = db();
   const lease = req.headers.get('x-wren-lease');
-  const raw = p.action === 'model' || p.action === 'claim' ? undefined : await readStep(req);
   if (p.action !== 'claim' && p.action !== 'decide' && p.action !== 'approval-info') requireLease(run, lease);
+  const raw = p.action === 'model' || p.action === 'claim' ? undefined : await readStep(req, run.guest ? { id: run.user_id, action: p.action } : null);
 
   switch (p.action) {
     case 'claim': {
+      if (run.guest) {
+        // No room left to write down what it does: it ends here saying so, rather than working on the person's own plan for nothing.
+        const [r] = await sql`select public.wren_guest_refusal(${run.user_id}) as why`;
+        if (r.why) {
+          await finishRun(runId, { kind: 'failed', error: r.why, code: 'account_needed', steps: 0 }, undefined, { idle: true });
+          return json({ claimed: false });
+        }
+      }
       const leaseId = randomUUID();
       const prevLease = lease && uuid.safeParse(lease).success ? lease : leaseId;
       // One transaction, the session locked first as finishRun does: an unlinked device can't claim (its

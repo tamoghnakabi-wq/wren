@@ -209,7 +209,7 @@ export const POST = route(async (req) => {
     if (open()) await sql`select public.wren_mfa_cleanup()`;
     // Profiles without an account that nobody has opened for months (once an hour is plenty).
     if (open() && new Date().getMinutes() === 23) {
-      const idle = await sql`select public.wren_idle_guests(50) as id`;
+      const idle = await sql`select public.wren_idle_guests(200) as id`;
       for (const { id } of idle) {
         if (!open()) break;
         // Each on its own: one that can't be deleted is reported and holds nobody else up.

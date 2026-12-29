@@ -1080,6 +1080,16 @@ export function formatWhen(ms: number, zone: string, now = Date.now()): string {
   return `on ${new Intl.DateTimeFormat('en-GB', { timeZone: tz, weekday: 'short', day: 'numeric', month: 'short' }).format(ms)} at ${time}`;
 }
 
+/** For the cron's lists of everybody's tasks: one that fails is logged, tried again next time, and holds up none of the others. */
+async function onItsOwn(what: string, runId: string, work: () => Promise<boolean>): Promise<boolean> {
+  try {
+    return await work();
+  } catch (e) {
+    console.error(`[wren] ${what} ${runId}: ${(e as Error).message}`);
+    return false;
+  }
+}
+
 /**
  * The cron's `limits` stage: tasks paused by a usage limit whose reset has come carry on. The account's
  * setting is read again now (turned off meanwhile: the task just stays paused for the user). Runs of removed
@@ -1094,7 +1104,7 @@ export async function resumeLimitedRuns(until = Infinity): Promise<number> {
   let woken = 0;
   for (const r of due) {
     if (Date.now() > until) break; // the cron's time is up
-    const woke = await taskTx(async (tx) => {
+    const woke = await onItsOwn('resume', r.id, () => taskTx(async (tx) => {
       await tx`select id from public.sessions where id = ${r.session_id} for no key update`;
       if (!r.enabled) {
         await tx`update public.runs set wake_at = null where id = ${r.id} and status = 'paused'`;
@@ -1109,7 +1119,7 @@ export async function resumeLimitedRuns(until = Infinity): Promise<number> {
       await tx`insert into public.events (user_id, session_id, run_id, type, status, data)
         values (${run.user_id}, ${r.session_id}, ${r.id}, 'status', 'done', ${tx.json({ text: 'The usage limit has reset, so the task carries on.', level: 'info', code: 'limit_reset' } satisfies StatusData as unknown as Json)})`;
       return true;
-    });
+    }));
     if (woke) {
       woken++;
       await kickRun(r.id);
@@ -1313,7 +1323,7 @@ export async function tidyAsks(until = Infinity): Promise<{ woken: number; stopp
   let woken = 0;
   for (const m of missed) {
     if (Date.now() > until) break;
-    if (await wakeForAnswer(m.run_id)) woken++;
+    if (await onItsOwn('wake', m.run_id, () => wakeForAnswer(m.run_id))) woken++;
   }
   const late = await sql`
     select r.id, r.user_id, r.session_id from public.runs r
@@ -1322,10 +1332,13 @@ export async function tidyAsks(until = Infinity): Promise<{ woken: number; stopp
   let stopped = 0;
   for (const r of late) {
     if (Date.now() > until) break;
-    await sql`insert into public.events (user_id, session_id, run_id, type, status, data)
-      values (${r.user_id}, ${r.session_id}, ${r.id}, 'status', 'done', ${sql.json({ text: `Stopped: the agent that asked waits at most ${ASK_MINUTES} minutes for an answer.`, level: 'warn' } satisfies StatusData as unknown as Json)})`;
-    await cancelRun(r.user_id, r.id);
-    stopped++;
+    const done = await onItsOwn('stop', r.id, async () => {
+      await sql`insert into public.events (user_id, session_id, run_id, type, status, data)
+        values (${r.user_id}, ${r.session_id}, ${r.id}, 'status', 'done', ${sql.json({ text: `Stopped: the agent that asked waits at most ${ASK_MINUTES} minutes for an answer.`, level: 'warn' } satisfies StatusData as unknown as Json)})`;
+      await cancelRun(r.user_id, r.id);
+      return true;
+    });
+    if (done) stopped++;
   }
   return { woken, stopped };
 }

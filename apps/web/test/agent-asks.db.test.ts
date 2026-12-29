@@ -202,8 +202,14 @@ describe.skipIf(!local)('agents asking agents (database)', () => {
     const t2 = await askingTask();
     const { sessionId: s2 } = (await ask(t2.runId, await t2.step())) as { sessionId: string };
     await sql`update public.runs set created_at = now() - make_interval(mins => ${runs.ASK_MINUTES + 1}) where session_id = ${s2}`;
-    expect((await runs.tidyAsks()).stopped).toBeGreaterThanOrEqual(1);
-    expect((await childRun(s2)).status).toBe('cancelled');
+    // Also for someone without an account who has no room left (0023).
+    await sql`insert into public.guest_usage (user_id, bytes, tasks) values (${userId}, ${30 * 1024 * 1024}, 900)`;
+    try {
+      expect((await runs.tidyAsks()).stopped).toBeGreaterThanOrEqual(1);
+      expect((await childRun(s2)).status).toBe('cancelled');
+    } finally {
+      await sql`delete from public.guest_usage where user_id = ${userId}`;
+    }
   });
 
   const askWith = (runId: string, key: string, more: { agent?: string; question?: string; followUp?: boolean } = {}) =>

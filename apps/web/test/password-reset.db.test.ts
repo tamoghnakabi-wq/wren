@@ -8,9 +8,13 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 const URL = process.env.WREN_TEST_DB ?? '';
 const local = /@(127\.0\.0\.1|localhost)[:/]/.test(URL);
 
-const h = vi.hoisted(() => ({ user: { id: '', email: 'x@example.test', amr: [] as { method: string; timestamp: number }[], mfa: { method: 'none', facts: { email: false } } } }));
+const h = vi.hoisted(() => ({ fail: false, user: { id: '', email: 'x@example.test', amr: [] as { method: string; timestamp: number }[], mfa: { method: 'none', facts: { email: false } } } }));
 vi.mock('@/lib/auth', async () => ({ ...(await import('../src/lib/auth')), requireUser: async () => h.user, accessToken: async () => 'token' }));
-vi.mock('@/lib/mfa', () => ({ changePassword: async () => {} }));
+vi.mock('@/lib/mfa', () => ({
+  changePassword: async () => {
+    if (h.fail) throw new (await import('../src/lib/auth')).HttpError(400, 'That’s your current password. Choose a new one.', 'same_password');
+  },
+}));
 vi.mock('@/lib/db', () => import('../src/lib/db'));
 vi.mock('@/lib/http', () => import('../src/lib/http'));
 vi.mock('@/lib/devices', () => import('../src/lib/devices'));
@@ -60,11 +64,21 @@ describe.skipIf(!local)('a new password for an account that began without one (d
     // Whoever began it, from the session they still have or with the password they chose: nothing changes, and it doesn't use it up.
     for (const how of ['anonymous', 'password', 'email_change']) expect(await choose(id, how)).toEqual({ ok: true, unlinked: 0, paused: 0 });
     expect(await left(id)).toEqual({ computers: 1, links: 1 });
-    expect(await choose(id, 'recovery')).toEqual({ ok: true, unlinked: 1, paused: 1 });
+    // One more was allowed, and would fetch its sign-in only afterwards.
+    const [waiting] = await sql`insert into public.device_pairings (user_code, poll_secret_hash, device_name, platform, user_id, approved_at, expires_at) values (${id.slice(0, 9)}, ${id}, 'PC', 'win32', ${id}, now(), now() + interval '15 minutes') returning id`;
+    // The password went through, but what follows failed: trying again says so, and still ends it all.
+    h.fail = true;
+    expect(await choose(id, 'recovery')).toMatchObject({ code: 'same_password' });
+    h.fail = false;
     expect(await left(id)).toEqual({ computers: 0, links: 0 });
+    expect((await sql`select expires_at <= now() as over from public.device_pairings where id = ${waiting.id}`)[0].over).toBe(true);
     // What its owner links from here on stays through another forgotten password.
     await sql`update public.start_links set paused = false where user_id = ${id}`;
     expect(await choose(id, 'recovery')).toEqual({ ok: true, unlinked: 0, paused: 0 });
+  });
+
+  it('says what it ended', async () => {
+    expect(await choose(await person(true), 'recovery')).toEqual({ ok: true, unlinked: 1, paused: 1 });
   });
 
   it('leaves an ordinary account’s computers alone', async () => {

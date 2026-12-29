@@ -2,6 +2,7 @@ import { cleanUp } from './cleanup';
 import { BlobNotFoundError, get, head, put } from '@vercel/blob';
 import { generateClientTokenFromReadWriteToken } from '@vercel/blob/client';
 import { randomUUID } from 'node:crypto';
+import type { Sql, TransactionSql } from 'postgres';
 import { HttpError } from './auth';
 import { db } from './db';
 import { assertGuestRoom, assertRoom, GUEST_PENDING_UPLOADS, isGuest } from './guest';
@@ -35,27 +36,45 @@ export async function saveArtifact(a: ArtifactInput): Promise<{ id: string; name
   // A guest's room is taken before the bytes go out, so many at once can't pass it together.
   const reserved = await isGuest(a.userId);
   if (reserved) await reserve(a.userId, path, a.data.byteLength, true);
-  await put(path, Buffer.isBuffer(a.data) ? a.data : Buffer.from(a.data), { access: 'private', contentType: a.mime, addRandomSuffix: false, allowOverwrite: false });
+  // Gives its place up: the file is recorded, or known to be gone (not when deleting it failed: the cron tries that again).
+  const release = (q: Sql | TransactionSql) => q`delete from public.external_cleanups where kind = 'blob' and ref = ${path} and last_error = ${PENDING_UPLOAD}`;
+  try {
+    await put(path, Buffer.isBuffer(a.data) ? a.data : Buffer.from(a.data), { access: 'private', contentType: a.mime, addRandomSuffix: false, allowOverwrite: false });
+  } catch (e) {
+    // It may arrive all the same, so its place is cleared soon rather than now; then the room is back too.
+    if (reserved) await db()`update public.external_cleanups set next_at = now() + interval '5 minutes' where kind = 'blob' and ref = ${path} and last_error = ${PENDING_UPLOAD}`.catch(() => {});
+    throw e;
+  }
   const size = a.data.byteLength;
   const sql = db();
   // A run's file is recorded only if the worker still holds the run (share-locked, so a takeover
   // waits for this insert and anything after it sees the new owner); otherwise the upload is removed.
-  const rows = await sql`
+  const record = (q: Sql | TransactionSql) => q`
     insert into public.artifacts (id, user_id, agent_id, session_id, run_id, name, mime, size, kind, blob_path, source)
     select ${id}, ${a.userId}, ${a.agentId ?? null}, ${a.sessionId ?? null}, ${a.runId ?? null}, ${name}, ${a.mime}, ${size}, ${a.kind ?? 'file'}, ${path}, ${a.source ?? 'cloud'}
-    where ${a.leaseId && a.runId ? sql`exists (select 1 from public.runs where id = ${a.runId}::uuid and lease_id = ${a.leaseId}::uuid for share)` : sql`true`}
-    returning id`.catch(async (e: unknown) => {
+    where ${a.leaseId && a.runId ? q`exists (select 1 from public.runs where id = ${a.runId}::uuid and lease_id = ${a.leaseId}::uuid for share)` : q`true`}
+    returning id`;
+  // A guest's: recorded and its place given up in one go, so the cron never clears a file that is kept.
+  const saved = reserved
+    ? sql.begin(async (tx) => {
+        const r = await record(tx);
+        if (r.length) await release(tx);
+        return r;
+      })
+    : record(sql);
+  const rows = await saved.catch(async (e: unknown) => {
     // The record failed (e.g. the account is being deleted): nothing stays behind. The record's error is
     // the one reported; a failure to clean up as well is logged.
-    await deleteArtifactBlob(path).catch((ce: Error) => console.error(`[wren] removing unrecorded upload ${path}: ${ce.message}`));
+    await deleteArtifactBlob(path)
+      .then(() => (reserved ? release(sql) : undefined))
+      .catch((ce: Error) => console.error(`[wren] removing unrecorded upload ${path}: ${ce.message}`));
     throw e;
   });
   if (!rows.length) {
     await deleteArtifactBlob(path);
+    if (reserved) await release(sql);
     throw new HttpError(409, 'This worker no longer holds this run.', 'lease_lost');
   }
-  // Recorded: its place is no longer one to clear.
-  if (reserved) await sql`delete from public.external_cleanups where kind = 'blob' and ref = ${path} and last_error = ${PENDING_UPLOAD}`;
   return { id, name, size, mime: a.mime };
 }
 

@@ -20,10 +20,10 @@ import { fromOwnPage } from '@/lib/same-site';
 export async function GET(request: NextRequest) {
   const url = request.nextUrl;
   const q = url.searchParams;
-  const link = q.has('code') || (q.has('token_hash') && q.has('type'));
+  const link = q.has('code') || q.has('token_hash');
   // The link that adds an account to what they have keeps the session. Only as a code, which this browser asked for itself.
   const keeps = q.get('keep') === '1' && q.has('code') && !q.has('token_hash');
-  if (link && !q.has('error_description') && !keeps && (await guestHere())) {
+  if (link && !keeps && (await guestHere())) {
     // A new account's address: it is confirmed by now, so signing in to it can wait until they want to.
     if (q.get('signup') === '1' && q.has('code')) return toLogin(url.origin, q, 'notice', 'confirmed');
     const ask = urlFor(url.origin, '/auth/leave');
