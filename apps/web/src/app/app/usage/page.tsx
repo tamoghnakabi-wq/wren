@@ -137,7 +137,7 @@ function AgentUsage() {
     };
   }, []);
   // The newest usage row (live) only tells us when to re-fetch the totals.
-  const latest = useLive<{ id: string }>({ table: 'usage_records', select: 'id', eq: { user_id: userId }, order: { column: 'created_at' }, limit: 1, realtimeFilter: { column: 'user_id', value: userId } });
+  const latest = useLive<{ id: string }>({ table: 'usage_records', select: 'id,created_at', eq: { user_id: userId }, order: { column: 'created_at' }, limit: 1, realtimeFilter: { column: 'user_id', value: userId } });
   const cacheKey = `${userId}:${range}`;
   const [usage, setUsage] = useState<{ key: string; data: Usage } | null>(() => (lastUsage?.key === cacheKey ? { key: cacheKey, data: lastUsage.usage } : null));
   const changeKey = latest.rows.map((r) => r.id).join();
