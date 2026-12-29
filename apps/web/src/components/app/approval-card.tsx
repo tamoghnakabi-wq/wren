@@ -4,13 +4,13 @@ import Link from 'next/link';
 import { Check, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { api } from '@/lib/client/api';
-import { argsShown } from '@/lib/client/arg-rows';
+import { argsShown, type ArgsShown } from '@/lib/client/arg-rows';
 import { desktop } from '@/lib/client/desktop';
 import type { Approval } from '@/lib/client/types';
 import { AgentAvatar } from '../agent-avatar';
 import { Button, cx, Input, timeAgo, useConfirm, useToast } from '../ui';
-import { approvalRule, otherArgs } from '@wren/core/rules';
-import { ArgRows } from './arg-rows';
+import { approvalRule, ruleReach } from '@wren/core/rules';
+import { ArgsView } from './arg-rows';
 import { useApp } from './provider';
 import { CodeText } from '@/components/app/code-text';
 
@@ -21,16 +21,15 @@ const RISK = {
   critical: { label: 'Critical', cls: 'text-danger' },
 } as const;
 
-function preview(tool: string, args: Record<string, unknown> | undefined): ReturnType<typeof argsShown> {
-  if (!args) return null;
-  // What starts, and when on this device's clock.
-  if (tool === 'task.schedule' && typeof args.task === 'string' && typeof args.when === 'string') {
-    const at = new Date(args.when);
-    const when = Number.isFinite(at.getTime()) ? at.toLocaleString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : args.when;
-    const rest = otherArgs(args, ['task', 'when', 'title']);
-    return { text: `Starts on its own: ${when}\n\n${typeof args.title === 'string' && args.title ? `${args.title}\n\n` : ''}${args.task}${rest && `\n\n${rest}`}` };
-  }
-  return argsShown(args);
+function preview(tool: string, args: Record<string, unknown> | undefined): ArgsShown | null {
+  const shown = argsShown(args);
+  if (!shown || tool !== 'task.schedule' || typeof args?.when !== 'string') return shown;
+  // When it starts, on this device's clock.
+  // Only a plain date and time is put in words: a browser reads more than that, and would leave the rest out.
+  const at = new Date(/^\d{4}-\d\d-\d\d[T ][\d:.]+(Z|[+-]\d\d:?\d\d)?$/.test(args.when) ? args.when : NaN);
+  const when = Number.isFinite(at.getTime()) ? at.toLocaleString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : null;
+  const first = shown.rows.find((r) => r.key === 'when')!;
+  return { ...shown, rows: [{ ...first, label: 'Starts on its own', value: when ?? first.value }, ...shown.rows.filter((r) => r !== first)] };
 }
 
 export function ApprovalCard({ approval, showAgent = true }: { approval: Approval; showAgent?: boolean }) {
@@ -44,14 +43,14 @@ export function ApprovalCard({ approval, showAgent = true }: { approval: Approva
   const [asking, setAsking] = useState(false);
   const [note, setNote] = useState('');
   // The preview scrolls after a few lines, which is easy to miss: a button says how much there is and opens it. Measured,
-  // not counted: how much fits depends on how wide the card is.
+  // not counted: how much fits depends on how wide the card is. (Less than the padding at its end is nothing to open.)
   const [full, setFull] = useState(false);
   const [long, setLong] = useState(false);
   const details = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = details.current?.firstElementChild;
     if (!el || full) return;
-    const seen = new ResizeObserver(() => setLong(el.scrollHeight > el.clientHeight + 1));
+    const seen = new ResizeObserver(() => setLong(el.scrollHeight > el.clientHeight + 14));
     seen.observe(el);
     return () => seen.disconnect();
   }, [full]);
@@ -80,7 +79,7 @@ export function ApprovalCard({ approval, showAgent = true }: { approval: Approva
     const name = agent?.name ?? 'This agent';
     const ok = await confirm({
       title: `Always allow ${name} to do this?`,
-      body: `${rule.label.replace(/`([^`\n]+)`/g, '“$1”')}. ${name} won’t ask again for this exact action. You can take it back in Settings → Permissions.`,
+      body: `${rule.label.replace(/`([^`\n]+)`/g, '“$1”')}. ${name} won’t ask again ${ruleReach(rule)}. You can take it back in Settings → Permissions.`,
       confirmLabel: 'Always allow',
     });
     if (ok) await decide(true, undefined, true);
@@ -96,14 +95,12 @@ export function ApprovalCard({ approval, showAgent = true }: { approval: Approva
     }
   };
   const shown = preview(approval.tool, approval.detail?.args);
-  const text = !shown ? '' : 'text' in shown ? shown.text : shown.rows.map((x) => x.value).join('\n');
-  const lines = text.trimEnd().split('\n').length;
-  const box = cx('overflow-auto p-3 scrollbar-thin', !full && 'scroll-fade max-h-48');
+  const lines = shown ? [shown.block?.text ?? '', ...shown.rows.map((x) => x.value)].filter(Boolean).join('\n').trimEnd().split('\n').length : 0;
   let what: ReactNode = null;
   if (shown)
     what = (
       <div ref={details} className="mt-2.5 overflow-hidden rounded-xl border border-border bg-bg-subtle">
-        {'text' in shown ? <pre className={cx(box, 'font-mono text-[12px] leading-relaxed whitespace-pre-wrap')}>{shown.text}</pre> : <ArgRows rows={shown.rows} className={cx(box, 'text-[13px]')} />}
+        <ArgsView shown={shown} className={cx('p-3', !full && 'scroll-fade max-h-48')} />
       </div>
     );
   return (

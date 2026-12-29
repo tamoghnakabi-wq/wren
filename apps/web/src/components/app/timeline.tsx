@@ -11,7 +11,7 @@ import { api } from '@/lib/client/api';
 import { Button, cx, formatBytes, keepTabIn, OverPage, useToast } from '../ui';
 import { Shimmer } from '../shimmer';
 import { ApprovalCard } from './approval-card';
-import { ArgRows } from './arg-rows';
+import { ArgsView } from './arg-rows';
 import { ChangesCard } from './changes-card';
 import { PageCard } from './page-frame';
 import { CodeText } from '@/components/app/code-text';
@@ -788,7 +788,7 @@ function Step({ ev }: { ev: EventRow }) {
       )}
       {open && (
         <div id={detailsId} className="fade-in space-y-2 border-t border-border bg-bg-subtle/60 px-3.5 py-2.5">
-          {given && ('rows' in given ? <ArgRows rows={given.rows} className="max-h-60 overflow-auto text-[12.5px] scrollbar-thin" /> : <pre className="max-h-40 overflow-auto font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-muted">{given.text}</pre>)}
+          {given && <ArgsView shown={given} small className="max-h-60" />}
           {d.result && <pre className={cx('max-h-72 overflow-auto rounded-lg border border-border bg-surface p-2.5 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap', d.result.isError ? 'text-danger' : 'text-text')}>{d.result.output}</pre>}
         </div>
       )}

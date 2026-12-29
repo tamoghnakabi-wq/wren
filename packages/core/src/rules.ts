@@ -54,37 +54,110 @@ function githubEndpoint(path: string): string | null {
   return prev.replace(/\/$/, '');
 }
 
-/** The arguments a short form of an approval doesn't name itself, one to a line: `[as_root: true]`. */
-export function otherArgs(args: Record<string, unknown>, named: readonly string[]): string {
-  return Object.entries(args)
-    .filter(([k, v]) => v !== undefined && !named.includes(k))
-    .map(([k, v]) => `[${k}: ${JSON.stringify(v)}]`)
-    .join('\n');
+/** Characters that take no room, or turn round the text after them: with one, `invoice_⟨U+202E⟩fdp.sh` reads as a .pdf. */
+const UNSEEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu;
+const code = (c: string) => `⟨U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}⟩`;
+
+/**
+ * Text as an approval shows it: characters that could hide or disguise something are written out, and so is a gap so wide
+ * that what comes after it could be missed. Line breaks stay, and what emoji and scripts such as Persian or Hindi need.
+ */
+export function visible(text: string): string {
+  const spaced = text.replace(/\r\n/g, '\n').replace(/(?<=\S)[\p{Zs}\t]{40,}(?=\S)/gu, (gap) => ` ⟨${gap.length} spaces⟩ `);
+  return spaced.replace(UNSEEN, (c, at: number, all: string) => {
+    if (c === '\n' || c === '\t') return c;
+    const before = all[at - 1] ?? '';
+    const after = all[at + 1] ?? '';
+    if ((c === '\uFE0E' || c === '\uFE0F') && before && !/[\uFE0E\uFE0F]/.test(before)) return c;
+    // Joins two letters or emoji. Beside plain Latin text it does nothing but hide.
+    if ((c === '\u200C' || c === '\u200D') && before > '\u007F' && after > '\u007F' && !UNSEEN_ONE.test(after)) return c;
+    return code(c);
+  });
+}
+const UNSEEN_ONE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+/** The same for what belongs on one line: a line break in a name or a folder could imitate the line below it. */
+const inLine = (text: string) => visible(text).replace(/[\n\t]/g, code);
+
+/** What each may take of `max` when they share it: short ones are whole, the long ones get the same. */
+function share(sizes: number[], max: number): number {
+  let left = max;
+  const sorted = [...sizes].sort((a, b) => a - b);
+  for (let i = 0; i < sorted.length; i++) {
+    const each = Math.floor(left / (sorted.length - i));
+    if (sorted[i] > each) return Math.max(each, 60);
+    left -= sorted[i];
+  }
+  return Infinity;
 }
 
 function cut(text: string, max: number): string {
   const more = text.length - max;
-  return more > 0 ? `${text.slice(0, max)}…\n\n[${more.toLocaleString('en-US')} more characters not shown here]` : text;
+  return more > 0 ? `${text.slice(0, max)}… [${more.toLocaleString('en-US')} more characters not shown here]` : text;
 }
 
+/** A value with its long texts cut, wherever they are in it: every name in it stays. */
+const trimmed = (v: unknown, max: number): unknown =>
+  typeof v === 'string' ? cut(v, max) : Array.isArray(v) ? v.map((x) => trimmed(x, max)) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, trimmed(x, max)])) : v;
+
+/** A value as it was sent, in at most about `max` characters: long texts in it are cut first, each saying by how much. */
+export function valueText(v: unknown, max: number, indent?: number): string {
+  if (typeof v === 'string') return visible(JSON.stringify(cut(v, max)));
+  let text = JSON.stringify(v, null, indent) ?? String(v);
+  for (let each = max; text.length > max && each >= 60; each = Math.floor(each / 2)) text = JSON.stringify(trimmed(v, each), null, indent);
+  return visible(cut(text, max));
+}
+
+/** How long each of an action's arguments may be, so that every one of them is named in `max` characters. */
+export const argShare = (values: unknown[], max: number): number =>
+  share(
+    values.map((v) => (typeof v === 'string' ? v : (JSON.stringify(v) ?? '')).length),
+    max,
+  );
+
+/** More than one line of a command or a file: marked, so nothing in it can pass for a line that Wren wrote. */
+const block = (text: string, empty: string) => (text === '' ? `(${empty})` : visible(text).includes('\n') ? visible(text).replace(/^/gm, '│ ') : visible(text));
+
 /**
- * What an action would do, as an approval shows it: a command in full and where it runs, a file's path and content, else its
- * arguments. Whatever else it was given is listed too (a connected server's tool can take a `command` and a `host`), and where
- * it's longer than `max` it says how much more there is, so nobody approves a part as the whole.
+ * What an action would do, as plain text (the desktop app's own prompts; the web's card has rows, client/arg-rows.ts): a
+ * command in full and where it runs, a file's path and content, else its arguments. Every argument is named, whatever else
+ * a connected server's tool takes beside a `command`; a value too long for `max` says how much more there is. So nobody
+ * approves a part as the whole.
  */
 export function approvalText(args: Record<string, unknown> | undefined, max: number): string {
   if (!args) return '';
-  if (typeof args.command === 'string') {
-    const cwd = typeof args.cwd === 'string' && args.cwd ? args.cwd : null;
-    const rest = cut(otherArgs(args, cwd ? ['command', 'cwd'] : ['command']), max);
-    return [args.command, [cwd && `[in ${cwd}]`, rest].filter(Boolean).join('\n')].filter(Boolean).join('\n\n');
+  const given = Object.entries(args).filter(([, v]) => v !== undefined);
+  const lines = (those: [string, unknown][], each: number) => those.map(([k, v]) => `[${/^[\w.$-]+$/.test(k) ? k : inLine(JSON.stringify(k))}: ${valueText(v, each)}]`);
+  const { command, cwd, path, content } = args;
+  if (typeof command === 'string') {
+    const folder = typeof cwd === 'string' && cwd ? cwd : null;
+    const rest = given.filter(([k]) => k !== 'command' && !(folder && k === 'cwd'));
+    const added = [...(folder ? [`[in ${/[\]"]/.test(folder) ? inLine(JSON.stringify(folder)) : inLine(folder)}]`] : []), ...lines(rest, argShare(rest.map(([, v]) => v), max))];
+    return [block(command, 'an empty command'), added.join('\n')].filter(Boolean).join('\n\n');
   }
-  if (typeof args.path === 'string' && typeof args.content === 'string') {
-    // Above the content, which can be long: a branch or a repository must not be in the part that's cut.
-    const rest = otherArgs(args, ['path', 'content']);
-    return cut(`${args.path}${rest && `\n${rest}`}\n\n${args.content}`, max);
+  if (typeof path === 'string' && typeof content === 'string') {
+    const rest = given.filter(([k]) => k !== 'path' && k !== 'content');
+    const each = argShare([...rest.map(([, v]) => v), content], max);
+    return `${[inLine(path), ...lines(rest, each)].join('\n')}\n\n${block(cut(content, each), 'empty')}`;
   }
-  return cut(JSON.stringify(args, null, 2), max);
+  const whole = JSON.stringify(args, null, 2);
+  return whole.length <= max ? visible(whole) : lines(given, argShare(given.map(([, v]) => v), max)).join('\n');
+}
+
+/** What a rule goes on to allow, for the question before it's saved: often more than the one action that was asked about. */
+export function ruleReach(rule: ApprovalRule): string {
+  switch (rule.key.slice(0, rule.key.indexOf(':') + 1)) {
+    case 'tool:':
+      return 'when it uses this tool, whatever it does with it';
+    case 'file:':
+      return 'when it changes this file, whatever it changes';
+    case 'fetch:':
+    case 'navigate:':
+      return 'when it opens a page of this site, whichever it is';
+    case 'github:':
+      return 'when it does this on GitHub, whatever it sends';
+    default:
+      return rule.key === 'screen' ? 'when it captures the screen' : 'for this exact action';
+  }
 }
 
 /** The rule that would cover this action, or null when it can't be always allowed. */

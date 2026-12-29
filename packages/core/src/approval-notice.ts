@@ -1,4 +1,4 @@
-import { ALWAYS_ASK } from './rules';
+import { ALWAYS_ASK, visible } from './rules';
 import type { Risk } from './types';
 
 // An approval as a notification: what it says, and whether "Approve" may be a button on it. Only when the
@@ -22,7 +22,7 @@ export function approvalNotice(req: { tool: string; title: string; risk: Risk | 
   const missing = parts?.filter((p) => !req.title.includes(p.value)).map((p) => (p.label ? `${p.label} ${p.value}` : p.value));
   const all = `${req.title}${missing?.length ? ` · ${missing.join(' · ')}` : ''}${reason}`;
   const whole = !!parts && req.risk !== 'critical' && !ALWAYS_ASK.has(req.tool) && all.length <= FITS && !ODD.test(all) && !req.title.includes('…');
-  return { body: whole ? all : `${req.title}${reason}`, whole };
+  return { body: whole ? all : visible(`${req.title}${reason}`), whole };
 }
 
 /** Every argument as short text, or null when one isn't plain enough to read in a line. */

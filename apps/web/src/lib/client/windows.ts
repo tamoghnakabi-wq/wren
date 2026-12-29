@@ -62,6 +62,8 @@ const EDGE = 12;
 const HEADER = 48;
 /** How far a window on top of another is moved to its left, so an edge of each stays in sight whichever is in front. */
 const STEP = 28;
+/** The least of a window that stays in sight behind another one: enough to see and to click. */
+const PEEK = 13;
 
 const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(n, Math.max(lo, hi)));
 
@@ -91,9 +93,12 @@ function within(s: WindowsState, room: Room): WindowsState {
 
 type Box = Pick<ChatWindow, 'x' | 'y' | 'w' | 'h' | 'own'>;
 const coversHeader = (box: Box, of: Box) => box.x < of.x + of.w && of.x < box.x + box.w && box.y < of.y + HEADER && of.y < box.y + box.h;
-/** All of `box` is within `of`: with `of` in front, nothing of it can be seen or clicked. */
-const hidden = (box: Box, of: Box) => box.x >= of.x && box.x + box.w <= of.x + of.w && box.y >= of.y && box.y + box.h <= of.y + of.h;
-const floats = (s: WindowsState) => s.list.filter((w) => w.mode === 'float');
+/** With `of` in front, less than `by` of `box` can be seen or clicked at any of its edges. */
+const hidden = (box: Box, of: Box, by = PEEK) => box.x > of.x - by && box.x + box.w < of.x + of.w + by && box.y > of.y - by && box.y + box.h < of.y + of.h + by;
+/** Beside each other, or on top of each other with an edge and the name of the lower one in sight. */
+const clearOf = (box: Box, others: ChatWindow[]) => !others.some((o) => coversHeader(box, o) || hidden(box, o) || hidden(o, box));
+/** The windows over the page: in a narrow one, the chat at the side too, which floats there. */
+const floats = (s: WindowsState, room: Room) => s.list.filter((w) => w.mode === 'float' || (w.mode === 'side' && room.w < SIDE_FROM));
 /** Where the chat at the side starts, if there is one. */
 const dock = (s: WindowsState, room: Room) => (room.w >= SIDE_FROM && s.list.some((w) => w.mode === 'side') ? room.w - rail(s) - s.side - 8 : Infinity);
 /** How far right a window goes: up to the chat at the side, or to those put away. */
@@ -102,8 +107,9 @@ const limit = (s: WindowsState, room: Room) => Math.min(dock(s, room), room.w - 
 /**
  * Where a window goes that isn't put somewhere by hand: bottom right (left of a chat at the side and of those put away,
  * above the page's message box), the next one beside it, and once the row is full on top of one, lower by its header and
- * a little to the left. So every chat's name and buttons stay in sight, and none is hidden whole when an older one comes
- * to the front. `free` is false when each of those places has another one's name in it.
+ * a little to the left. So every chat's name and buttons stay in sight, and none is hidden when an older one comes to the
+ * front. When those places are taken (by windows moved by hand, say), anywhere else on the page where that's so. `free` is
+ * false when there is no such place.
  */
 function spot(s: WindowsState, room: Room, size: Pick<ChatWindow, 'w' | 'h'> = { w: 440, h: 640 }): { at: Box; free: boolean } {
   const foot = room.foot ? room.foot + 12 : 28;
@@ -118,21 +124,27 @@ function spot(s: WindowsState, room: Room, size: Pick<ChatWindow, 'w' | 'h'> = {
   // Every row its own step, and between those once they're used up: equally wide windows never lie wholly over each other.
   const spare = Math.max(0, right - left - across * (w + EDGE) + EDGE);
   const steps = [0, STEP / 2, STEP / 4, (STEP * 3) / 4].flatMap((from) => Array.from({ length: Math.max(0, Math.floor((spare - from) / STEP) + 1) }, (_, i) => from + i * STEP));
-  const others = floats(s);
-  const put = (n: number, step: number): Box => {
-    const down = Math.floor(n / across) * HEADER;
-    return { x: right - w - (n % across) * (w + EDGE) - step, y: y + down, w, h: h - down, ...((w < size.w || h - down < size.h) && { own: { w: size.w, h: size.h } }) };
+  const others = floats(s, room);
+  const box = (x: number, down: number): Box => {
+    const tall = Math.min(h, h - down);
+    return { x, y: y + down, w, h: tall, ...((w < size.w || tall < size.h) && { own: { w: size.w, h: size.h } }) };
   };
-  let second: Box | undefined;
+  const put = (n: number, step: number) => box(right - w - (n % across) * (w + EDGE) - step, Math.floor(n / across) * HEADER);
   for (let n = 0; n < across * MAX_WINDOWS && h - Math.floor(n / across) * HEADER >= MIN_H; n++) {
     for (const step of [steps[Math.floor(n / across)] ?? 0, ...steps]) {
       const at = put(n, step);
-      if (others.some((o) => coversHeader(at, o))) continue;
-      if (!others.some((o) => hidden(at, o) || hidden(o, at))) return { at, free: true };
-      second ??= at;
+      if (clearOf(at, others)) return { at, free: true };
     }
   }
-  return { at: second ?? put(0, 0), free: !!second };
+  const downs = [];
+  for (let up = 0; y - up >= room.top + EDGE; up += STEP) downs.push(-up);
+  for (let down = STEP; h - down >= MIN_H; down += STEP) downs.push(down);
+  for (const down of downs)
+    for (let x = right - w; x >= left; x -= STEP / 2) {
+      const at = box(x, down);
+      if (clearOf(at, others)) return { at, free: true };
+    }
+  return { at: put(0, 0), free: false };
 }
 
 /** These windows taken away and put down again, the one in front last. */
@@ -158,10 +170,15 @@ function restack(s: WindowsState, room: Room, moving: ChatWindow[]): { s: Window
 function tidy(s: WindowsState, room: Room, moving: ChatWindow[]): WindowsState {
   let to = restack(s, room, moving);
   if (to.free || !moving.length) return to.s;
-  const best = spot({ ...s, list: s.list.filter((w) => w.mode !== 'float') }, room).at;
-  to = restack(s, room, floats(s).filter((w) => moving.includes(w) || coversHeader(best, w)));
+  const over = floats(s, room);
+  const best = spot({ ...s, list: s.list.filter((w) => !over.includes(w)) }, room).at;
+  to = restack(
+    s,
+    room,
+    over.filter((w) => moving.includes(w) || coversHeader(best, w)),
+  );
   for (let next = s; !to.free; ) {
-    const all = floats(next).sort((a, b) => a.z - b.z);
+    const all = floats(next, room).sort((a, b) => a.z - b.z);
     to = restack(next, room, all);
     if (all.length < 2) break;
     next = { ...next, list: next.list.map((w) => (w === all[0] ? { ...w, mode: 'away' as const } : w)) };
@@ -171,20 +188,33 @@ function tidy(s: WindowsState, room: Room, moving: ChatWindow[]): WindowsState {
 
 /**
  * The room got smaller at the right (chats put away wait there now, the chat at the side is wider, or the whole window is
- * narrower): the windows that were clear of it move left together, as they stand. Without the room for that, the ones in
- * the way are put down again. One that was moved over the chat at the side by hand stays.
+ * narrower): the windows in the way move left as they stand, with those they would come to cover, or be hidden by. The
+ * others stay. Without the room for that, the ones in the way are put down again. One that was moved over the chat at the
+ * side by hand stays.
  */
 function giveWay(s: WindowsState, room: Room, before: number): WindowsState {
   const edge = limit(s, room);
-  const clear = floats(s).filter((w) => w.x + w.w <= before + EDGE);
-  const by = Math.max(0, ...clear.map((w) => w.x + w.w - edge));
-  if (!by) return s;
-  if (clear.every((w) => w.x - by >= (room.left ?? 0) + EDGE)) return { ...s, list: s.list.map((w) => (clear.includes(w) ? { ...w, x: w.x - by } : w)) };
-  return tidy(
-    s,
-    room,
-    clear.filter((w) => w.x + w.w > edge),
-  );
+  const over = floats(s, room).filter((w) => w.x + w.w <= before + EDGE);
+  const inWay = over.filter((w) => w.x + w.w > edge);
+  if (!inWay.length) return s;
+  const by = Math.max(...inWay.map((w) => w.x + w.w - edge));
+  // What's wrong between two windows; moving one may not add to it.
+  const wrong = (a: ChatWindow, b: ChatWindow) => [coversHeader(a, b), coversHeader(b, a), hidden(a, b), hidden(b, a)];
+  const spoils = (w: ChatWindow, o: ChatWindow) => {
+    const now = wrong(w, o);
+    return wrong({ ...w, x: w.x - by }, o).some((x, i) => x && !now[i]);
+  };
+  const going = new Set(inWay);
+  for (let more = true; more; ) {
+    more = false;
+    for (const o of over) {
+      if (going.has(o) || ![...going].some((w) => spoils(w, o))) continue;
+      going.add(o);
+      more = true;
+    }
+  }
+  if ([...going].every((w) => w.x - by >= (room.left ?? 0) + EDGE)) return { ...s, list: s.list.map((w) => (going.has(w) ? { ...w, x: w.x - by } : w)) };
+  return tidy(s, room, inWay);
 }
 
 /** Room for one more: too many floating and the oldest is put away, too many away and the oldest is closed. */
@@ -209,20 +239,22 @@ export function open(s: WindowsState, id: string, mode: Exclude<WindowMode, 'awa
   // One more may have been put away for it: the others make way for that first, and it still comes out in front.
   next = giveWay({ ...next, list: next.list.filter((w) => w !== one) }, room, limit(s, room));
   next = { ...next, list: [...next.list, { ...one, z: top(next) + 1 }] };
-  if (mode === 'side') {
+  if (mode === 'side' && room.w >= SIDE_FROM) {
     // Where it goes if it leaves the side again.
     if (!known) next = { ...next, list: next.list.map((w) => (w.id === id ? { ...w, ...spot(next, room).at } : w)) };
-    if (room.w >= SIDE_FROM)
-      next = tidy(
-        next,
-        room,
-        floats(next).filter((w) => w.id === out?.id || w.x + w.w > limit(next, room)),
-      );
+    next = tidy(
+      next,
+      room,
+      floats(next, room).filter((w) => w.id === out?.id || w.x + w.w > limit(next, room)),
+    );
   } else if (known?.mode !== 'float') {
-    // Back where it was, unless another one's name is there now, or the chat at the side.
-    next = within(next, room);
+    // Back where it was and as large as it was made, unless another one's name is there now, or the chat at the side.
+    next = within(
+      { ...next, list: next.list.map((w) => (w.id === id && w.own ? { ...w, ...w.own, x: w.x + w.w - w.own.w, y: w.y + w.h - w.own.h, own: undefined } : w)) },
+      room,
+    );
     const back = next.list.filter((w) => w.id === id);
-    const there = known && back.every((w) => w.x + w.w <= dock(next, room) && !floats(next).some((o) => o !== w && (coversHeader(w, o) || hidden(w, o) || hidden(o, w))));
+    const there = known && back.every((w) => w.x + w.w <= dock(next, room) && clearOf(w, floats(next, room).filter((o) => o !== w)));
     if (!there) next = tidy(next, room, back);
   }
   return within(next, room);
@@ -345,8 +377,26 @@ export function changeChatWindow(id: string, patch: Partial<Omit<ChatWindow, 'id
   if (patch.mode === 'away') leaving(id);
   set(change(read(), id, patch, room()));
 }
-/** After the page got smaller (or was loaded again in a smaller one): every window is within reach. */
-export const smaller = (s: WindowsState, room: Room, was = room.w): WindowsState => within(was > room.w ? giveWay(s, room, limit(s, { ...room, w: was })) : s, room);
+/**
+ * After the page got another width: every window is within reach. A chat at the side becomes a window of its own when the
+ * page gets too narrow for it, and takes its place again when there is room.
+ */
+export function smaller(s: WindowsState, room: Room, was = room.w): WindowsState {
+  const side = s.list.find((w) => w.mode === 'side');
+  let next = was > room.w ? giveWay(s, room, limit(s, { ...room, w: was })) : s;
+  if (side && was < SIDE_FROM && room.w >= SIDE_FROM)
+    next = tidy(
+      next,
+      room,
+      floats(next, room).filter((w) => w.x + w.w > limit(next, room)),
+    );
+  if (side && was >= SIDE_FROM && room.w < SIDE_FROM) {
+    next = within(next, room);
+    const now = next.list.filter((w) => w.mode === 'side');
+    if (now.some((w) => !clearOf(w, floats(next, room).filter((o) => o !== w)))) next = tidy(next, room, now);
+  }
+  return within(next, room);
+}
 let width = 0;
 export function keepWithin() {
   const now = room();

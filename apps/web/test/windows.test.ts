@@ -38,7 +38,10 @@ describe('floating chat windows', () => {
     expect([b.y, b.h]).toEqual([a.y, a.h]);
   });
   const over = (o: ChatWindow, w: ChatWindow) => o.x < w.x + w.w && w.x < o.x + o.w && o.y < w.y + 48 && w.y < o.y + o.h;
-  const hidden = (a: ChatWindow, b: ChatWindow) => a.x >= b.x && a.x + a.w <= b.x + b.w && a.y >= b.y && a.y + a.h <= b.y + b.h;
+  /** Behind `b`, less than a dozen pixels of `a` could be seen or clicked. */
+  const hidden = (a: ChatWindow, b: ChatWindow) => a.x > b.x - 12 && a.x + a.w < b.x + b.w + 12 && a.y > b.y - 12 && a.y + a.h < b.y + b.h + 12;
+  /** The windows drawn over the page (a chat at the side is one of them when the page is narrow). */
+  const drawn = (s: WindowsState, w: number) => s.list.filter((x) => x.mode === 'float' || (x.mode === 'side' && w < 1180));
   it('leaves an edge of every window in sight when an older one comes to the front', () => {
     for (const at of [{ w: 1200, h: 800, top: 0, left: 272 }, { w: 1024, h: 768, top: 0, left: 272 }, { w: 1440, h: 900, top: 0, left: 272 }])
       for (const side of [false, true]) {
@@ -83,6 +86,53 @@ describe('floating chat windows', () => {
     const by = change(open(open(empty, id(1), 'side', at), id(2), 'float', at), id(2), { x: 900, y: 100 }, at);
     expect(smaller(by, { ...at, w: 1400 }, at.w).list.find((w) => w.id === id(2))!.x).toBe(900);
   });
+  it('keeps the other chats in sight after the first goes to the side and an older one is clicked', () => {
+    const at = { ...room, left: 272 };
+    let s = empty;
+    for (const i of [1, 2, 3]) s = open(s, id(i), 'float', at);
+    s = front(open(s, id(1), 'side', at), id(2));
+    const [two, three] = [2, 3].map((i) => s.list.find((w) => w.id === id(i))!);
+    expect(hidden(three, two)).toBe(false);
+    expect(hidden(two, three)).toBe(false);
+  });
+  it('moves only what is in the way when the first chat is put away', () => {
+    const at = { ...room, left: 272 };
+    let s = open(open(open(empty, id(1), 'float', at), id(2), 'float', at), id(3), 'float', at);
+    s = change(s, id(2), { x: 300, y: 60, w: 400, h: 400 }, at);
+    s = change(s, id(3), { mode: 'away' }, at);
+    const [one, two] = [1, 2].map((i) => s.list.find((w) => w.id === id(i))!);
+    expect(two).toMatchObject({ x: 300, y: 60 });
+    expect(one.x + one.w).toBeLessThanOrEqual(at.w - RAIL - 12);
+  });
+  it('leaves windows placed by hand alone when there is another place for a new one', () => {
+    const at = { ...room, left: 272 };
+    let s = open(open(empty, id(1), 'float', at), id(2), 'float', at);
+    s = change(change(s, id(1), { x: 700, y: 200 }, at), id(2), { x: 960, y: 420 }, at);
+    const before = s.list.map((w) => ({ x: w.x, y: w.y, w: w.w, h: w.h }));
+    s = open(s, id(3), 'float', at);
+    expect(s.list.slice(0, 2)).toMatchObject(before);
+    expect(covered(s)).toEqual([]);
+  });
+  it('comes back as large as it was made', () => {
+    const at = { w: 1024, h: 700, top: 0, left: 272 };
+    let s = empty;
+    for (let i = 0; i < 5; i++) s = open(s, id(i), 'float', at);
+    const low = s.list.find((w) => w.h < 500)!;
+    for (const w of s.list) if (w.id !== low.id) s = close(s, w.id);
+    s = open(change(s, low.id, { mode: 'away' }, at), low.id, 'float', at);
+    expect(s.list[0].h).toBeGreaterThan(600);
+  });
+  it('treats the chat at the side as a window while the page is too narrow for it', () => {
+    const at = { w: 1200, h: 800, top: 0, left: 272 };
+    const narrow = { ...at, w: 1100 };
+    let s = smaller(open(empty, id(1), 'side', at), narrow, 1200);
+    s = open(s, id(2), 'float', narrow);
+    const [one, two] = [1, 2].map((i) => s.list.find((w) => w.id === id(i))!);
+    expect(over(two, one)).toBe(false);
+    s = smaller(s, at, 1100);
+    const now = s.list.find((w) => w.id === id(2))!;
+    expect(now.x + now.w).toBeLessThanOrEqual(at.w - s.side - 8);
+  });
   // Whatever someone does, in any order. Seeded, so a failure comes back the same.
   for (const at of [{ w: 1024, h: 700, top: 0, left: 272 }, { w: 1200, h: 800, top: 38, left: 272, foot: 130 }, { w: 1440, h: 900, top: 0, left: 272, foot: 130 }, { w: 1920, h: 1080, top: 0, left: 68 }])
     for (const byHand of [false, true])
@@ -95,29 +145,30 @@ describe('floating chat windows', () => {
           let r = at;
           for (let k = 0, n = 0; k < 40; k++) {
             const pick = (l: ChatWindow[]) => l[rnd(l.length)]?.id;
-            const f = s.list.filter((w) => w.mode === 'float');
+            const f = drawn(s, r.w);
             const away = s.list.filter((w) => w.mode === 'away');
-            const op = rnd(byHand ? 12 : 10);
+            const op = rnd(byHand ? 12 : 11);
             let opened: string | undefined;
             if (op < 4) s = open(s, (opened = id(++n)), 'float', r);
             else if (op === 4 && s.list.length) s = close(s, pick(s.list));
             else if (op === 5 && r.w >= 1180) s = open(s, rnd(2) || !s.list.length ? id(++n) : pick(s.list), 'side', r);
             else if (op === 6 && f.length) s = change(s, pick(f), { mode: 'away' }, r);
             else if (op === 7 && away.length) s = open(s, (opened = pick(away)), 'float', r);
-            else if (op === 10 && f.length) s = change(s, pick(f), { x: rnd(at.w), y: rnd(at.h) }, r);
-            else if (op === 11) {
+            else if (op === 10) {
               const was = r.w;
-              r = { ...at, w: at.w - rnd(3) * 60 };
+              r = { ...at, w: Math.max(1024, at.w - rnd(4) * 60) };
               s = smaller(s, r, was);
-            }
+            } else if (op === 11 && f.length) s = change(s, pick(f), { x: rnd(at.w), y: rnd(at.h) }, r);
             else if (f.length) s = front(s, pick(f));
             log.push(`${op}`);
-            const why = `seed ${seed}: ${log.join(' ')}`;
-            const now = s.list.filter((w) => w.mode === 'float');
+            const why = `${at.w} px, seed ${seed}: ${log.join(' ')}`;
+            const now = drawn(s, r.w);
             const one = now.find((w) => w.id === opened);
-            if (one) expect(now.filter((w) => w !== one && over(one, w)), why).toEqual([]);
+            if (one) expect(now.filter((w) => w !== one && (over(one, w) || hidden(w, one) || hidden(one, w))), why).toEqual([]);
             if (one) expect(one.z, why).toBe(Math.max(...now.map((w) => w.z)));
-            for (const w of now) expect(w.x >= 12 && w.y >= r.top + 12 && w.x + w.w <= r.w && w.y + w.h <= r.h && w.w >= MIN_W && w.h >= MIN_H, why).toBe(true);
+            if (!byHand) for (const a of now) for (const b of now) if (a !== b) expect(hidden(a, b), why).toBe(false);
+            const edge = !byHand && r.w >= 1180 && s.list.some((w) => w.mode === 'side') ? r.w - (s.list.some((w) => w.mode === 'away') ? RAIL : 0) - s.side - 8 : r.w;
+            for (const w of now) expect(w.x >= 12 && w.y >= r.top + 12 && w.x + w.w <= edge && w.y + w.h <= r.h && w.w >= MIN_W && w.h >= MIN_H, why).toBe(true);
           }
         }
       });
