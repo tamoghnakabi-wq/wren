@@ -1,4 +1,4 @@
-import { withoutFilesNote } from '../files-note';
+import { messageText, withoutFilesNote } from '../files-note';
 import type { EventRow } from './types';
 import type { Attachment } from './upload';
 
@@ -26,7 +26,14 @@ export function landPending(pending: PendingMessage[], session: string, rows: Ro
   let changed = false;
   const next = pending.map((p) => {
     if (p.session !== session || p.landedAs) return p;
-    const hit = said.find((e) => e.seq > p.afterSeq && !taken.has(e.id) && withoutFilesNote(String(e.data.text ?? '')).trim() === p.text.trim());
+    const hit = said.find((e) => {
+      if (e.seq <= p.afterSeq || taken.has(e.id)) return false;
+      const text = messageText(e.data).trim();
+      // Older rows without attachment metadata can only be matched by their text.
+      if (!Array.isArray(e.data.attachments)) return text === p.text.trim() || withoutFilesNote(text).trim() === p.text.trim();
+      const own = e.data.attachments.filter((a) => !a?.pinned);
+      return text === p.text.trim() && own.length === p.attachments.length && own.every((a, i) => a?.artifactId === p.attachments[i].artifactId);
+    });
     if (!hit) return p;
     taken.add(hit.id);
     changed = true;

@@ -3,7 +3,6 @@
 // same browser never gets them back; the files they name are the account's own uploads, which only it can
 // open. At most MAX_DRAFTS, each for MAX_AGE_MS.
 
-import { MAX_MESSAGE_CHARS } from './paste';
 import type { Attachment } from './upload';
 
 export interface Draft {
@@ -34,7 +33,7 @@ export function readDrafts(store: Store, userId: string, now = Date.now()): Draf
     if (!Array.isArray(list)) return [];
     return list
       .filter((d): d is Draft => !!d && typeof d.text === 'string' && typeof d.at === 'number' && Array.isArray(d.files) && d.files.every(isAttachment) && now - d.at < MAX_AGE_MS)
-      .map((d) => ({ text: d.text.slice(0, MAX_MESSAGE_CHARS), files: d.files.slice(0, 10), ...(d.fromLink === true ? { fromLink: true } : {}), at: d.at }))
+      .map((d) => ({ text: d.text, files: d.files, ...(d.fromLink === true ? { fromLink: true } : {}), at: d.at }))
       .slice(-MAX_DRAFTS);
   } catch {
     return [];

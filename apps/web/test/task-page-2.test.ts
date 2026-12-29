@@ -36,6 +36,18 @@ describe('a message being sent', () => {
     expect(landPending(other, 's', [said(1, 'hi')])).toBe(other);
     expect(waiting(landPending([sending('a', 'Read this', 0)], 's', [said(1, 'Read this\n\n[Attached files: a.txt]')]))).toEqual([]);
   });
+  it('matches identical captions by their actual uploaded files, excluding pinned ones', () => {
+    const file = (artifactId: string) => ({ artifactId, name: 'same.txt', mime: 'text/plain', size: 1 });
+    const pending = ['a', 'b'].map((id) => ({ ...sending(id, 'Read this', 0), attachments: [file(id)] }));
+    const saved = { ...said(1, ''), data: { role: 'user', text: 'Read this\n\n[Attached files: same.txt]', attachments: [file('b'), { ...file('pin'), pinned: true }] } };
+    expect(waiting(landPending(pending, 's', [saved]))).toEqual(['a']);
+  });
+
+  it('keeps a literal file label in text when there is no user attachment', () => {
+    const text = 'Please quote this\n\n[Attached files: x]';
+    const saved = { ...said(1, text), data: { role: 'user', text, attachments: [{ name: 'x', pinned: true }] } };
+    expect(waiting(landPending([sending('a', text, 0)], 's', [saved]))).toEqual([]);
+  });
 });
 
 describe('a message or file that comes back after its box has gone', () => {
@@ -46,7 +58,8 @@ describe('a message or file that comes back after its box has gone', () => {
     expect(mergeUnsent({ text: 'first', files: [file('a')] }, { text: 'then', files: [file('b'), file('a')] })).toEqual({ text: 'first\n\nthen', files: [file('a'), file('b')] });
     expect(mergeUnsent({ text: '', files: [file('a')] }, { text: 'then', files: [file('b')] })).toEqual({ text: 'then', files: [file('b'), file('a')] });
     expect(mergeUnsent({ text: 'only', files: [], fromLink: true })).toEqual({ text: 'only', files: [], fromLink: true });
-    expect(mergeUnsent({ text: '', files: Array.from({ length: 8 }, (_, i) => file(`n${i}`)) }, { text: '', files: [file('a'), file('b'), file('c')] }).files).toHaveLength(10);
+    // An oversized draft can be split before sending. Dropping the eleventh file would lose an upload.
+    expect(mergeUnsent({ text: '', files: Array.from({ length: 8 }, (_, i) => file(`n${i}`)) }, { text: '', files: [file('a'), file('b'), file('c')] }).files).toHaveLength(11);
   });
   it('is kept for the task it was written in, or goes to the box open there now', () => {
     keepUnsent('task', { text: 'typed since', files: [] });
@@ -110,6 +123,20 @@ describe('the browser tab’s name', () => {
 
 describe('a new task written in a window, then opened as a page', () => {
   const file = (n: number) => ({ artifactId: `f${n}`, name: `f${n}.txt`, size: 1, contentType: 'text/plain' }) as never;
+  it('keeps the chosen recipient across remounts, a late upload, a move and a failed send', () => {
+    clearUnsent();
+    keepUnsent('new-window', { text: '', files: [], agentId: 'willow' });
+    expect(unsentFor('new-window')?.agentId).toBe('willow');
+    keepUnsent('new-window', { text: 'for Willow', files: [], agentId: 'willow', also: 'pine' });
+    giveBack('new-window', { text: '', files: [file(1)] }, unsentAccount());
+    keepUnsent('new', { text: 'other', files: [], agentId: 'elm' });
+    moveUnsent('new-window', 'new');
+    expect(unsentFor('new')).toEqual({ text: 'for Willow\n\nother', files: [file(1)], agentId: 'willow', also: 'pine' });
+    giveBack('new', { text: 'failed', files: [], agentId: 'birch' }, unsentAccount());
+    expect(unsentFor('new')?.agentId).toBe('birch');
+    clearUnsent();
+    expect(unsentFor('new')).toBeUndefined();
+  });
   it('takes its text and files along, next to what Home’s box already had', () => {
     clearUnsent();
     keepUnsent('new', { text: 'from Home', files: [file(1)] });

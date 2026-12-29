@@ -10,6 +10,16 @@ const store = () => {
 const file = { artifactId: 'f1', name: 'notes.txt', mime: 'text/plain', size: 5 };
 
 describe('drafts put aside', () => {
+  it('preserves everything after a failed send merged two drafts beyond the single-message limit', () => {
+    const s = store();
+    const text = 'a'.repeat(20_000) + '\n\nNext instruction';
+    const files = Array.from({ length: 11 }, (_, i) => ({ ...file, artifactId: String(i) }));
+    putAside(s, 'u', { text, files });
+    const restored = takeBack(s, 'u')?.draft;
+    expect(restored?.text.endsWith('Next instruction')).toBe(true);
+    expect(restored?.files).toEqual(files);
+  });
+
   it('brings back the newest first, and only to the same account', () => {
     const s = store();
     expect(putAside(s, 'u1', { text: 'first', files: [] }, 1000)).toBe(1);

@@ -8,6 +8,11 @@ const answer = (status: number, body: string, type = 'text/plain') => vi.stubGlo
 afterEach(() => vi.unstubAllGlobals());
 
 describe('errors that aren’t Wren’s own', () => {
+  it.each(['<html>Network sign-in</html>', '', 'null', '{"partial":'])('never acknowledges a task with an invalid success response (%s)', async (reply) => {
+    answer(200, reply);
+    await expect(api('/api/tasks', { body: { text: 'Keep my draft' } })).rejects.toMatchObject({ code: 'invalid_response' });
+  });
+
   it('the platform’s "too large" isn’t shown as it came', async () => {
     answer(413, 'Request Entity Too Large\n\nFUNCTION_PAYLOAD_TOO_LARGE\n\nsyd1::f7vhm-1794298470132-66fe9bea67cd\n');
     const e = await api('/api/files', { form: new FormData() }).catch((x: ApiError) => x);
