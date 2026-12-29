@@ -22,6 +22,7 @@ import { CommandPalette, openPalette, usePaletteRequests } from './command-palet
 import { SHORTCUTS_EVENT, shortcutList, useShortcuts } from './shortcuts';
 import { usePageName } from '@/lib/client/page-name';
 import { notifySettingsLocation } from '@/lib/client/settings-sections';
+import { useBarColour } from '@/lib/client/look';
 import { closeSettings, openSettings } from '@/lib/client/settings-window';
 
 /**
@@ -139,6 +140,7 @@ function useScrollKeys() {
 }
 
 export function Shell({ children }: { children: ReactNode }) {
+  useBarColour();
   const pathname = usePathname();
   const router = useRouter();
   const [drawer, setDrawer] = useState(false);

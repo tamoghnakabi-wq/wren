@@ -45,8 +45,8 @@ export const SETTINGS_INDEX: SettingsSearchItem[] = [
     tab: 'general',
     sectionId: 'appearance',
     title: 'Appearance',
-    description: 'Switch between System, Light, and Dark themes.',
-    keywords: 'theme dark light system mode color black white',
+    description: 'Light, dark, or as your system is, and the theme Wren is in.',
+    keywords: 'theme themes dark light system mode color colour black white graphite midnight evergreen aubergine rosewood espresso blue green purple red brown',
   },
   {
     id: 'about',

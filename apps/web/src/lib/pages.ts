@@ -4,6 +4,8 @@
 // network except for pinned script and font CDNs, and may not submit forms, open windows or move the page
 // around it. Plain module: what goes around the page is tested on its own.
 
+import { TINTS, type Look } from './looks';
+
 export type PageTheme = 'light' | 'dark';
 
 /** Where a page's scripts and fonts may come from. Nothing else on the network is reachable from a page. */
@@ -53,6 +55,17 @@ export const PAGE_TOKENS: Record<PageTheme, Record<string, string>> = {
   dark: { bg: '#0c0c0c', surface: '#131313', text: '#f2f2f0', muted: '#a9a9a5', border: '#1f1f1f', accent: '#f2f2f0', success: '#5be39a', warning: '#ffc266', danger: '#ff8a8a' },
 };
 
+/** The same in one of Wren's other themes (app/looks.css): its card, lines, text and ink. */
+export function pageTokens(theme: PageTheme, look: Look): Record<string, string> {
+  const t = PAGE_TOKENS[theme];
+  if (look === 'graphite') return t;
+  const { h, c, ink } = TINTS[look][theme];
+  const at = (l: number, k: number) => `oklch(${l} ${+(c * k).toFixed(4)} ${h})`;
+  return theme === 'dark'
+    ? { ...t, bg: at(0.214, 1.05), surface: at(0.24, 1.1), text: at(0.955, 0.3), muted: at(0.765, 0.75), border: at(0.282, 1.15), accent: ink }
+    : { ...t, bg: at(0.999, 0.03), surface: at(0.975, 0.35), text: at(0.215, 1.1), muted: at(0.43, 1.2), border: at(0.918, 0.6), accent: ink };
+}
+
 /**
  * The script a page gets first: it tells the frame around it how tall the page is, so the frame fits it.
  * Only a number goes out, to whoever framed it (Wren checks the message came from its own frame). The page's
@@ -61,8 +74,8 @@ export const PAGE_TOKENS: Record<PageTheme, Record<string, string>> = {
 const HEIGHT_SCRIPT = `(function(){var last=0;function send(){var d=document.documentElement,b=document.body;var h=Math.ceil(Math.max(d.getBoundingClientRect().height,b?b.scrollHeight:0));if(h!==last){last=h;parent.postMessage({wrenPage:'height',height:h},'*')}}try{var ro=new ResizeObserver(send);ro.observe(document.documentElement);document.addEventListener('DOMContentLoaded',function(){if(document.body)ro.observe(document.body);send()})}catch(e){}addEventListener('load',send);send()})();`;
 
 /** What goes at the top of a page's head: its theme, Wren's colours as variables, and the height script. */
-export function pageHead(theme: PageTheme): string {
-  const t = PAGE_TOKENS[theme];
+export function pageHead(theme: PageTheme, look: Look = 'graphite'): string {
+  const t = pageTokens(theme, look);
   const vars = Object.entries(t)
     .map(([k, v]) => `--wren-${k}:${v}`)
     .join(';');
@@ -75,8 +88,8 @@ export function pageHead(theme: PageTheme): string {
 }
 
 /** The page as served: what Wren adds goes first in its head, wherever the document starts one. */
-export function pageDocument(html: string, theme: PageTheme): string {
-  const head = pageHead(theme);
+export function pageDocument(html: string, theme: PageTheme, look: Look = 'graphite'): string {
+  const head = pageHead(theme, look);
   const at = (re: RegExp) => {
     const m = re.exec(html);
     return m ? m.index + m[0].length : -1;

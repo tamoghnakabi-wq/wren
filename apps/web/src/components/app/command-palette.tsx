@@ -1,7 +1,7 @@
 'use client';
 
 import { usePathname, useRouter } from 'next/navigation';
-import { Archive, CalendarClock, CornerDownLeft, FolderOpen, Forward, Gauge, Home, Inbox, Keyboard, LayoutGrid, ListChecks, MessageSquare, Sunrise, PanelRight, Pause, PictureInPicture2, Play, Plug, Plus, Search, Settings, Sparkles, Square, Target, type LucideIcon } from 'lucide-react';
+import { Archive, CalendarClock, CornerDownLeft, FolderOpen, Forward, Gauge, Home, Inbox, Keyboard, LayoutGrid, ListChecks, MessageSquare, Palette as PaletteIcon, Sunrise, PanelRight, Pause, PictureInPicture2, Play, Plug, Plus, Search, Settings, Sparkles, Square, Target, type LucideIcon } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AgentAvatar } from '../agent-avatar';
 import { cx, Spinner, timeAgo } from '../ui';
@@ -11,9 +11,11 @@ import { openShortcuts } from './shortcuts';
 import { openWhatsNew } from './whats-new';
 import { StatusPill } from './status';
 import { api } from '@/lib/client/api';
+import { chooseLook, useLook } from '@/lib/client/look';
 import { closeSettings, openSettings } from '@/lib/client/settings-window';
 import { NEW_CHAT, openChatWindow, SIDE_FROM, useRoomFor, WINDOWS_FROM } from '@/lib/client/windows';
 import type { SessionStatus } from '@/lib/client/types';
+import { LOOKS } from '@/lib/looks';
 import { markWords, searchWords, type SearchResult } from '@/lib/search';
 
 // ⌘K / Ctrl+K anywhere in the app, the sidebar's Search, or the phone's search button: jump to a page or an
@@ -134,6 +136,7 @@ function Palette({ onClose }: { onClose: () => void }) {
   const canFloat = useRoomFor(WINDOWS_FROM);
   const canSide = useRoomFor(SIDE_FROM);
   const words = useMemo(() => searchWords(query), [query]);
+  const look = useLook();
 
   // The server's search, a moment after typing stops; an older answer never replaces a newer one.
   useEffect(() => {
@@ -194,6 +197,9 @@ function Palette({ onClose }: { onClose: () => void }) {
     for (const p of pages.slice(0, query ? 5 : PAGES.length)) out.push({ key: p.href, href: p.href, group: 'Go to', title: <Marked text={p.label} words={words} />, lead: <Icon icon={p.icon} /> });
     if (canFloat && query && matches('New task in a floating window', 'start create quick'))
       out.push({ key: 'new-window', group: 'Go to', title: <Marked text="New task in a floating window" words={words} />, lead: <Icon icon={PictureInPicture2} />, run: () => openChatWindow(NEW_CHAT) });
+    // The one it's in isn't offered.
+    for (const l of query ? LOOKS.filter((x) => x.id !== look && matches(`${x.name} theme`, `${x.words} look appearance color colour`)) : [])
+      out.push({ key: `look-${l.id}`, group: 'Theme', title: <Marked text={`${l.name} theme`} words={words} />, lead: <Icon icon={PaletteIcon} />, run: () => chooseLook(l.id) });
     for (const a of people.slice(0, 5)) {
       out.push({ key: `a${a.id}`, href: `/app/agents/${a.id}`, group: 'Agents', title: <Marked text={a.name} words={words} />, lead: <AgentAvatar icon={a.icon} color={a.color} size={24} seed={a.id} /> });
       out.push({ key: `n${a.id}`, href: `/app?compose=1&agent=${a.id}`, group: 'Agents', title: `New task with ${a.name}`, lead: <Icon icon={Plus} /> });
@@ -223,7 +229,7 @@ function Palette({ onClose }: { onClose: () => void }) {
     if (!query || matches('Keyboard shortcuts', 'keys hotkeys help'))
       out.push({ key: 'shortcuts', group: 'Help', title: <Marked text="Keyboard shortcuts" words={words} />, lead: <Icon icon={Keyboard} />, trail: <kbd className="font-sans text-[11px] text-faint">?</kbd>, run: openShortcuts });
     return out;
-  }, [query, words, recent, agents, agentById, result, taskId, taskStatus, canFloat, canSide, openWindow]);
+  }, [query, words, recent, agents, agentById, result, taskId, taskStatus, canFloat, canSide, openWindow, look]);
 
   // The highlighted row stays in range and in view.
   const current = Math.min(active, Math.max(items.length - 1, 0));

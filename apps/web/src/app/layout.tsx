@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from 'next';
 import { Bricolage_Grotesque, Instrument_Sans, JetBrains_Mono } from 'next/font/google';
 import './globals.css';
+import './looks.css';
 import { ThemeWatcher } from '@/components/theme-watcher';
 import { SiteAnalytics } from '@/components/analytics';
 import { PREFS_SCRIPT } from '@/lib/prefs';

@@ -65,8 +65,10 @@
 }
 
 /* Graphite: black and white, so the colour on screen is the agents' own (their characters) and one
-   amber "lamp" that only means "an agent needs you". Every text pair is ≥4.5:1. */
-:root {
+   amber "lamp" that only means "an agent needs you". Every text pair is ≥4.5:1. The other themes are in looks.css;
+   data-sample is Graphite's small picture in Settings, shown whatever theme the app is in. */
+:root,
+[data-sample='graphite'] {
   --bg: #f4f4f3;
   --bg-subtle: #eaeae8;
   --surface: #ffffff;
@@ -101,7 +103,8 @@
   color-scheme: light;
 }
 
-.dark {
+.dark,
+.dark [data-sample='graphite'] {
   --bg: #000000;
   --bg-subtle: #070707;
   --surface: #0c0c0c;
@@ -154,7 +157,8 @@
    blurred by macOS; everywhere else .wren-desk, a still, soft light in the colour of the agent the page is about
    (--agent-light, lib/client/stage-light.ts). Nothing behind the glass moves, so it costs nothing to show.
    Set on .wren-app rather than :root: the site's own pages keep the colours above. */
-.wren-app {
+.wren-app,
+[data-sample='graphite'] {
   --bg: #fdfdfc;
   --bg-subtle: #f1f1ef;
   --surface: #ffffff;
@@ -175,7 +179,8 @@
   --sheet-shadow: 0 0 0 1px rgb(20 20 20 / 0.07), 0 1px 1px rgb(20 20 20 / 0.03), 0 18px 40px -22px rgb(20 20 20 / 0.28);
   --window-shadow: 0 0 0 1px rgb(20 20 20 / 0.09), 0 2px 6px rgb(20 20 20 / 0.05), 0 22px 60px -14px rgb(20 20 20 / 0.32);
 }
-.dark .wren-app {
+.dark .wren-app,
+.dark [data-sample='graphite'] {
   --bg: #0b0b0b;
   --bg-subtle: #191919;
   --surface: #141414;

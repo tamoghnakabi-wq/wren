@@ -1,0 +1,229 @@
+/* Wren's themes (lib/looks.ts has their list). A theme is one hue the app is made of, `--h`, how much of it there is,
+   `--c`, and `--ink`, the colour of what you press, each for the light and the dark version (far less of it in light:
+   more turns to sweets). The blocks under them make every colour from
+   those, on the same steps of lightness for every theme: change a step here and it changes in all of them.
+   test/looks.test.ts reads this file: text stays at 4.5:1 or more.
+
+   data-look is on <html> (lib/prefs.ts) and holds only inside the app: the public pages keep Wren's own black and white.
+   data-sample is a small picture of a theme, in Settings, whatever theme the app is in; its Graphite is in globals.css. */
+:root[data-look='midnight'],
+[data-sample='midnight'] {
+  --h: 262;
+  --c: 0.0135;
+  --ink: oklch(0.36 0.13 270);
+}
+:root.dark[data-look='midnight'],
+.dark [data-sample='midnight'] {
+  --h: 268;
+  --c: 0.034;
+  --ink: oklch(0.86 0.065 275);
+}
+:root[data-look='evergreen'],
+[data-sample='evergreen'] {
+  --h: 145;
+  --c: 0.0105;
+  --ink: oklch(0.37 0.07 163);
+}
+:root.dark[data-look='evergreen'],
+.dark [data-sample='evergreen'] {
+  --h: 165;
+  --c: 0.024;
+  --ink: oklch(0.86 0.08 95);
+}
+:root[data-look='aubergine'],
+[data-sample='aubergine'] {
+  --h: 318;
+  --c: 0.0105;
+  --ink: oklch(0.38 0.12 330);
+}
+:root.dark[data-look='aubergine'],
+.dark [data-sample='aubergine'] {
+  --h: 325;
+  --c: 0.03;
+  --ink: oklch(0.86 0.07 332);
+}
+:root[data-look='rosewood'],
+[data-sample='rosewood'] {
+  --h: 28;
+  --c: 0.0105;
+  --ink: oklch(0.39 0.12 18);
+}
+:root.dark[data-look='rosewood'],
+.dark [data-sample='rosewood'] {
+  --h: 18;
+  --c: 0.028;
+  --ink: oklch(0.87 0.055 38);
+}
+:root[data-look='espresso'],
+[data-sample='espresso'] {
+  --h: 78;
+  --c: 0.0125;
+  --ink: oklch(0.36 0.05 55);
+}
+:root.dark[data-look='espresso'],
+.dark [data-sample='espresso'] {
+  --h: 65;
+  --c: 0.016;
+  --ink: oklch(0.9 0.045 82);
+}
+
+/* The page around the app, and its text, lines and buttons. */
+:root[data-look]:has(> body > .wren-app),
+[data-sample]:not([data-sample='graphite']) {
+  --bg: oklch(0.962 calc(var(--c) * 0.5) var(--h));
+  --bg-subtle: oklch(0.932 calc(var(--c) * 0.75) var(--h));
+  --surface: oklch(0.997 calc(var(--c) * 0.1) var(--h));
+  --surface-2: oklch(0.977 calc(var(--c) * 0.3) var(--h));
+  --border: oklch(0.912 calc(var(--c) * 0.6) var(--h));
+  --border-strong: oklch(0.845 calc(var(--c) * 0.95) var(--h));
+  --text: oklch(0.215 calc(var(--c) * 1.1) var(--h));
+  --text-muted: oklch(0.43 calc(var(--c) * 1.2) var(--h));
+  --text-faint: oklch(0.49 calc(var(--c) * 1.2) var(--h));
+  --primary: var(--ink);
+  --primary-fg: oklch(0.99 calc(var(--c) * 0.1) var(--h));
+  --brand: var(--ink);
+  --brand-soft: oklch(0.915 calc(var(--c) * 1) var(--h));
+  --brand-solid: var(--ink);
+  --brand-ink: var(--ink);
+  --brand-fg: oklch(0.99 calc(var(--c) * 0.1) var(--h));
+  --info: var(--text-muted);
+  --info-soft: oklch(0.94 calc(var(--c) * 0.7) var(--h));
+  --ring: color-mix(in oklab, var(--ink) 24%, transparent);
+  --focus: var(--ink);
+  --shadow: 0 0 0 1px oklch(0.25 calc(var(--c) * 2) var(--h) / 0.02), 0 1px 2px oklch(0.25 calc(var(--c) * 2) var(--h) / 0.06), 0 10px 28px -16px oklch(0.25 calc(var(--c) * 3) var(--h) / 0.24);
+  --shadow-lg: 0 0 0 1px oklch(0.25 calc(var(--c) * 2) var(--h) / 0.04), 0 4px 12px oklch(0.25 calc(var(--c) * 2) var(--h) / 0.07), 0 28px 64px -24px oklch(0.25 calc(var(--c) * 3) var(--h) / 0.38);
+}
+:root.dark[data-look]:has(> body > .wren-app),
+.dark [data-sample]:not([data-sample='graphite']) {
+  --bg: oklch(0.155 calc(var(--c) * 0.9) var(--h));
+  --bg-subtle: oklch(0.18 calc(var(--c) * 0.95) var(--h));
+  --surface: oklch(0.2 calc(var(--c) * 1) var(--h));
+  --surface-2: oklch(0.228 calc(var(--c) * 1) var(--h));
+  --border: oklch(0.275 calc(var(--c) * 1.1) var(--h));
+  --border-strong: oklch(0.345 calc(var(--c) * 1.15) var(--h));
+  --text: oklch(0.955 calc(var(--c) * 0.3) var(--h));
+  --text-muted: oklch(0.765 calc(var(--c) * 0.75) var(--h));
+  --text-faint: oklch(0.68 calc(var(--c) * 0.8) var(--h));
+  --primary: var(--ink);
+  --primary-fg: oklch(0.19 calc(var(--c) * 1.2) var(--h));
+  --brand: var(--ink);
+  --brand-soft: oklch(0.275 calc(var(--c) * 1.35) var(--h));
+  --brand-solid: var(--ink);
+  --brand-ink: var(--ink);
+  --brand-fg: oklch(0.19 calc(var(--c) * 1.2) var(--h));
+  --info: var(--text-muted);
+  --info-soft: oklch(0.26 calc(var(--c) * 1.2) var(--h));
+  --ring: color-mix(in oklab, var(--ink) 28%, transparent);
+  --focus: var(--ink);
+  --shadow: 0 0 0 1px rgb(255 255 255 / 0.015), 0 1px 2px oklch(0.08 calc(var(--c) * 1) var(--h) / 0.35), 0 12px 32px -18px oklch(0.08 calc(var(--c) * 1) var(--h) / 0.7);
+  --shadow-lg: 0 0 0 1px rgb(255 255 255 / 0.03), 0 4px 14px oklch(0.08 calc(var(--c) * 1) var(--h) / 0.35), 0 32px 72px -24px oklch(0.08 calc(var(--c) * 1) var(--h) / 0.75);
+}
+
+/* The app itself: the glass, the sheet on it and what floats over them. */
+:root[data-look] .wren-app,
+[data-sample]:not([data-sample='graphite']) {
+  --bg: oklch(0.989 calc(var(--c) * 0.2) var(--h));
+  --bg-subtle: oklch(0.95 calc(var(--c) * 0.6) var(--h));
+  --surface: oklch(0.999 calc(var(--c) * 0.03) var(--h));
+  --surface-2: oklch(0.975 calc(var(--c) * 0.35) var(--h));
+  --border: oklch(0.918 calc(var(--c) * 0.6) var(--h));
+  --border-strong: oklch(0.85 calc(var(--c) * 0.95) var(--h));
+  --desk-solid: oklch(0.888 calc(var(--c) * 1.5) var(--h));
+  --desk-through: oklch(0.93 calc(var(--c) * 1.5) var(--h) / 0.5);
+  --desk: var(--desk-solid);
+  --desk-light: rgb(255 255 255 / 0.8);
+  --desk-tint: 9%;
+  --glass: rgb(255 255 255 / 0.24);
+  --glass-hover: oklch(0.3 calc(var(--c) * 3) var(--h) / 0.07);
+  --glass-on: rgb(255 255 255 / 0.8);
+  --glass-line: oklch(0.3 calc(var(--c) * 3) var(--h) / 0.1);
+  --glass-edge: rgb(255 255 255 / 0.9);
+  --pop: oklch(0.992 calc(var(--c) * 0.2) var(--h) / 0.86);
+  --pop-line: oklch(0.3 calc(var(--c) * 3) var(--h) / 0.12);
+  --bubble: oklch(0.938 calc(var(--c) * 1) var(--h));
+  --sheet-shadow: 0 0 0 1px oklch(0.3 calc(var(--c) * 3) var(--h) / 0.08), 0 1px 1px oklch(0.3 calc(var(--c) * 3) var(--h) / 0.03), 0 18px 40px -22px oklch(0.25 calc(var(--c) * 3) var(--h) / 0.34);
+  --window-shadow: 0 0 0 1px oklch(0.3 calc(var(--c) * 3) var(--h) / 0.1), 0 2px 6px oklch(0.3 calc(var(--c) * 3) var(--h) / 0.06), 0 22px 60px -14px oklch(0.25 calc(var(--c) * 3) var(--h) / 0.38);
+  --frost: oklch(0.89 calc(var(--c) * 1.4) var(--h) / 0.5);
+  --window-glass: oklch(0.918 calc(var(--c) * 1.1) var(--h));
+}
+:root.dark[data-look] .wren-app,
+.dark [data-sample]:not([data-sample='graphite']) {
+  --bg: oklch(0.178 calc(var(--c) * 1) var(--h));
+  --bg-subtle: oklch(0.245 calc(var(--c) * 1.15) var(--h));
+  --surface: oklch(0.214 calc(var(--c) * 1.05) var(--h));
+  --surface-2: oklch(0.24 calc(var(--c) * 1.1) var(--h));
+  --border: oklch(0.282 calc(var(--c) * 1.15) var(--h));
+  --border-strong: oklch(0.372 calc(var(--c) * 1.25) var(--h));
+  --desk-solid: oklch(0.232 calc(var(--c) * 1.55) var(--h));
+  --desk-through: oklch(0.19 calc(var(--c) * 1.6) var(--h) / 0.62);
+  --desk: var(--desk-solid);
+  --desk-light: oklch(0.8 calc(var(--c) * 2.2) var(--h) / 0.13);
+  --desk-tint: 11%;
+  --glass: rgb(255 255 255 / 0.02);
+  --glass-hover: oklch(0.88 calc(var(--c) * 1.2) var(--h) / 0.075);
+  --glass-on: oklch(0.88 calc(var(--c) * 1.2) var(--h) / 0.13);
+  --glass-line: oklch(0.88 calc(var(--c) * 1.2) var(--h) / 0.1);
+  --glass-edge: oklch(0.92 calc(var(--c) * 1.2) var(--h) / 0.12);
+  --pop: oklch(0.262 calc(var(--c) * 1.25) var(--h) / 0.84);
+  --pop-line: oklch(0.88 calc(var(--c) * 1.2) var(--h) / 0.12);
+  --bubble: oklch(0.278 calc(var(--c) * 1.4) var(--h));
+  --sheet-shadow: 0 0 0 1px oklch(0.88 calc(var(--c) * 1.2) var(--h) / 0.085), 0 1px 0 oklch(0.92 calc(var(--c) * 1) var(--h) / 0.04) inset, 0 20px 50px -20px oklch(0.07 calc(var(--c) * 1) var(--h) / 0.8);
+  --window-shadow: 0 0 0 1px oklch(0.88 calc(var(--c) * 1.2) var(--h) / 0.13), 0 1px 0 oklch(0.92 calc(var(--c) * 1) var(--h) / 0.06) inset, 0 28px 70px -12px oklch(0.07 calc(var(--c) * 1) var(--h) / 0.85);
+  --frost: oklch(0.13 calc(var(--c) * 1) var(--h) / 0.46);
+  --window-glass: oklch(0.262 calc(var(--c) * 1.4) var(--h) / 0.76);
+}
+:root.dark[data-look] :is(.chat-window, .settings-window) {
+  --bg: oklch(0.214 calc(var(--c) * 1.1) var(--h));
+  --surface: oklch(0.25 calc(var(--c) * 1.15) var(--h));
+  --surface-2: oklch(0.272 calc(var(--c) * 1.15) var(--h));
+  --bg-subtle: oklch(0.268 calc(var(--c) * 1.2) var(--h));
+  --border: oklch(0.322 calc(var(--c) * 1.2) var(--h));
+  --bubble: oklch(0.308 calc(var(--c) * 1.35) var(--h));
+}
+/* On a phone the page is the window: the same ground as behind it. */
+@media (max-width: 63.99rem) {
+  :root[data-look] .wren-app,
+  :root.dark[data-look] .wren-app {
+    --bg: inherit;
+  }
+}
+/* In the Mac app the desktop shows through the theme's own glass. */
+@media (min-width: 64rem) and (prefers-reduced-transparency: no-preference) {
+  :root[data-glass='native'][data-look] .wren-app {
+    --desk: var(--desk-through);
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  :root[data-look] .wren-app {
+    --pop: var(--surface);
+    --window-glass: var(--desk);
+    --frost: color-mix(in oklab, var(--desk) 92%, transparent);
+  }
+}
+
+/* A theme's picture in Settings: the app in small (components/app/look-picker.tsx). */
+.look-sample {
+  background:
+    radial-gradient(70% 60% at 0% 0%, var(--desk-light), transparent 75%),
+    var(--desk-solid, var(--desk));
+}
+.look-sheet {
+  box-shadow: var(--sheet-shadow);
+}
+.look-off {
+  box-shadow: 0 0 0 1px var(--glass-line);
+}
+button:hover > .look-off {
+  box-shadow: 0 0 0 1px var(--border-strong), 0 6px 18px -10px rgb(0 0 0 / 0.45);
+}
+/* The ring is the theme's own ink, off its edge by the colour of the card it's on. */
+.look-on {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+/* One theme fades into the next (lib/client/look.ts). */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 0.32s;
+  animation-timing-function: ease;
+}

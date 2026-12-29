@@ -29,6 +29,9 @@ vi.mock('@/lib/client/api', () => ({ api: async () => ({}) }));
 vi.mock('@/lib/client/supabase', () => ({ supabase: () => ({ auth: {} }) }));
 vi.mock('@/lib/client/desktop', () => import('../src/lib/client/desktop'));
 vi.mock('@/lib/client/settings-sections', () => import('../src/lib/client/settings-sections'));
+vi.mock('@/lib/client/look', () => import('../src/lib/client/look'));
+vi.mock('@/lib/looks', () => import('../src/lib/looks'));
+vi.mock('@/lib/client/face-watch', () => import('../src/lib/client/face-watch'));
 vi.mock('@/lib/digest-text', () => import('../src/lib/digest-text'));
 vi.mock('@/components/ui', () => import('../src/components/ui'));
 vi.mock('@/lib/cx', () => import('../src/lib/cx'));
@@ -89,6 +92,9 @@ describe('the theme and panes are put back once React has the page', () => {
     [{ 'wren-theme': 'light' }, true],
     [{ 'wren-theme': 'system', 'wren-sidebar': 'collapsed' }, true],
     [{ 'wren-details': 'hidden', 'wren-sidebar': 'open' }, false],
+    [{ 'wren-look': 'evergreen' }, true],
+    [{ 'wren-look': 'graphite', 'wren-theme': 'light' }, true],
+    [{ 'wren-look': 'nope"]' }, false],
   ];
 
   it('the same way the inline script sets them before the first paint', () => {
@@ -97,6 +103,15 @@ describe('the theme and panes are put back once React has the page', () => {
       applyStoredPrefs(root, { getItem: (k) => stored[k] ?? null }, prefersDark);
       expect(root.state(), JSON.stringify({ stored, prefersDark })).toEqual(runScript(stored, prefersDark));
     }
+  });
+
+  it('a theme is kept, and one Wren doesn’t have is none', () => {
+    expect(runScript({ 'wren-look': 'rosewood' }, false)).toEqual({ dark: false, look: 'rosewood' });
+    for (const none of ['graphite', 'nope', '']) expect(runScript({ 'wren-look': none }, false)).toEqual({ dark: false });
+    const root = fakeRoot();
+    root.dataset.look = 'midnight'; // chosen in another tab, and Graphite since
+    applyStoredPrefs(root, { getItem: () => null }, false);
+    expect(root.state()).toEqual({ dark: false });
   });
 
   it('dark when System is chosen (the default) and the OS is dark, with a collapsed sidebar kept', () => {

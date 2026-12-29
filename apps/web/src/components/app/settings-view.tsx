@@ -38,6 +38,8 @@ import { Badge, Button, buttonClass, Card, cx, Input, Label, Select, Skeleton, S
 import { api } from '@/lib/client/api';
 import { useDesktop, type DesktopPolicy, type DesktopStatus, type WrenDesktop } from '@/lib/client/desktop';
 import { resolveSettingsTarget, searchSettings, SETTINGS_LOC_EVENT, SETTINGS_TABS, visibleTabs, type SettingsSearchItem, type SettingsTab } from '@/lib/client/settings-sections';
+import { chooseBrightness, useBrightness } from '@/lib/client/look';
+import { LookPicker } from './look-picker';
 import { hourText, morningHour } from '@/lib/digest-text';
 import { compareVersions } from '@wren/core/semver';
 
@@ -1344,41 +1346,15 @@ function UpdateRow({ d, status }: { d: WrenDesktop; status: DesktopStatus | null
   );
 }
 
-const THEME_EVENT = 'wren-theme';
-const readTheme = () => {
-  try {
-    return localStorage.getItem('wren-theme') ?? 'system';
-  } catch {
-    return 'system';
-  }
-};
-const subscribeTheme = (cb: () => void) => {
-  window.addEventListener('storage', cb);
-  window.addEventListener(THEME_EVENT, cb);
-  return () => {
-    window.removeEventListener('storage', cb);
-    window.removeEventListener(THEME_EVENT, cb);
-  };
-};
 function noSubscribe() {
   return () => {};
 }
 
 function Appearance() {
-  const d = useDesktop();
-  const theme = useSyncExternalStore(subscribeTheme, readTheme, () => 'system');
-  const apply = (t: 'system' | 'light' | 'dark') => {
-    try {
-      localStorage.setItem('wren-theme', t);
-    } catch {}
-    const dark = t === 'dark' || (t === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
-    document.documentElement.classList.toggle('dark', dark);
-    window.dispatchEvent(new Event(THEME_EVENT));
-    void d?.setTheme?.(t);
-  };
+  const brightness = useBrightness();
   return (
     <Section id="appearance" title="Appearance">
-      <div className="grid grid-cols-3 gap-2 px-4 py-4" role="radiogroup" aria-label="Theme">
+      <div className="grid grid-cols-3 gap-2 px-4 py-4" role="radiogroup" aria-label="Light or dark">
         {(
           [
             { id: 'system', label: 'System', Icon: SunMoon },
@@ -1390,17 +1366,21 @@ function Appearance() {
             key={o.id}
             type="button"
             role="radio"
-            aria-checked={theme === o.id}
-            onClick={() => apply(o.id)}
+            aria-checked={brightness === o.id}
+            onClick={() => chooseBrightness(o.id)}
             className={cx(
               'relative flex flex-col items-center gap-1.5 rounded-xl border py-3 text-sm transition-[border-color,box-shadow,color,background-color] duration-150',
-              theme === o.id ? 'border-brand bg-brand-soft/40 font-medium text-text' : 'border-border text-muted hover:border-border-strong hover:text-text',
+              brightness === o.id ? 'border-brand bg-brand-soft/40 font-medium text-text' : 'border-border text-muted hover:border-border-strong hover:text-text',
             )}
           >
             <o.Icon className="h-5 w-5" aria-hidden /> {o.label}
-            {theme === o.id && <Check className="absolute top-2 right-2 h-3.5 w-3.5 text-brand" aria-hidden />}
+            {brightness === o.id && <Check className="absolute top-2 right-2 h-3.5 w-3.5 text-brand" aria-hidden />}
           </button>
         ))}
+      </div>
+      <div className="px-4 pt-3.5 pb-4">
+        <p className="mb-3 text-sm font-medium">Theme</p>
+        <LookPicker />
       </div>
     </Section>
   );

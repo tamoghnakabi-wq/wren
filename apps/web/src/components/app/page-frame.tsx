@@ -12,19 +12,18 @@ import { isUuid } from '@/lib/markdown-rules';
 
 const subscribeClass = (cb: () => void) => {
   const mo = new MutationObserver(cb);
-  mo.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+  mo.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-look'] });
   return () => mo.disconnect();
 };
-const darkNow = () => document.documentElement.classList.contains('dark');
-
-/** Whether the app is showing its dark theme now. */
-export function useDark(): boolean {
-  return useSyncExternalStore(subscribeClass, darkNow, () => false);
-}
+/** The app's colours now, as the page is asked for them. */
+const coloursNow = () => {
+  const { classList, dataset } = document.documentElement;
+  return `theme=${classList.contains('dark') ? 'dark' : 'light'}${dataset.look ? `&look=${dataset.look}` : ''}`;
+};
 
 export function PageFrame({ id, title, fill, max = 720, className }: { id: string; title: string; /** Fill the space it's given instead of fitting the page. */ fill?: boolean; max?: number; className?: string }) {
   const ref = useRef<HTMLIFrameElement>(null);
-  const dark = useDark();
+  const colours = useSyncExternalStore(subscribeClass, coloursNow, () => 'theme=light');
   const [height, setHeight] = useState(240);
   const valid = isUuid(id);
   useEffect(() => {
@@ -60,7 +59,7 @@ export function PageFrame({ id, title, fill, max = 720, className }: { id: strin
     <iframe
       ref={ref}
       // A new theme loads the page again with Wren's other colours.
-      src={`/api/pages/${id}?theme=${dark ? 'dark' : 'light'}`}
+      src={`/api/pages/${id}?${colours}`}
       sandbox="allow-scripts"
       title={title}
       loading="lazy"
